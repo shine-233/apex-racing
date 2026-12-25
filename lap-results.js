@@ -1,3 +1,7 @@
+import {recordSectorBest,sectorBestSummary} from './timed-sector-best.js'
+import {eventLaps} from './race-format.js'
+import {gridLaunchRecord,gridLaunchSummary} from './grid-start.js'
+import {recordRaceIntervals,raceInterval,raceIntervalText} from './race-intervals.js'
 const raceLaps=new WeakMap()
 const raceDepartures=new WeakMap()
 const raceLeaders=new WeakMap()
@@ -6,6 +10,7 @@ const startingPositions=new WeakMap()
 const rivalCrossings=new WeakMap()
 const timedLaps=new WeakMap()
 const timedSessions=new WeakMap()
+const missingTimedLaps=new WeakMap()
 const currentSplits=new WeakMap()
 const practiceGoals=new WeakMap()
 const practiceRuns=new WeakMap()
@@ -302,8 +307,9 @@ export function recordNearby(game,rival,direction){
   state.game=game;state.clock=game.clock;state.serial=game.resetSerial;state.direction=direction
 }
 
-export function liveTraffic(game,rival,length,location={}){
+export function liveTraffic(game,rival,length,location={},priorDirection){
   location.valid=false
+  location.direction=''
   if(!rival)return
   const {road,side,distance}=rival
   if(!road||!Number.isFinite(distance)||!Number.isFinite(side)||!Number.isFinite(game.progress))return
@@ -312,14 +318,14 @@ export function liveTraffic(game,rival,length,location={}){
   const deltaX=east-game.x,deltaZ=south-game.z
   const range=deltaX*deltaX+deltaZ*deltaZ
   const gap=lapDistance(distance-game.progress,length),along=gap-Math.round(gap/length)*length
-  const direction=game.road?trafficDirection(game,rival,along,east,south,range):''
+  const direction=game.road&&Number.isFinite(range)?trafficDirection(game,rival,along,east,south,range,priorDirection):''
   location.valid=true
   location.east=east;location.south=south;location.range=range
   location.gap=gap;location.along=along;location.direction=direction
   return location
 }
 
-export function trafficDirection(game,rival,along,east,south,range){
+export function trafficDirection(game,rival,along,east,south,range,priorDirection){
   if(!(range<nearbyExit)){
     const distant=(along*.55)**2>=nearbyExit
     if(!overlappingRoads(game.road,rival.road,distant?range:undefined))return ''
@@ -328,7 +334,9 @@ export function trafficDirection(game,rival,along,east,south,range){
   }
   if(separateRoads(game,rival,along,east,south))return null
   const state=nearbyCars.get(rival)
-  const previous=state?.game===game&&state.serial===game.resetSerial&&game.clock>=state.clock&&game.clock-state.clock<=.25?state.direction:''
+  // Independent consumers such as the spotter can supply their own history.
+  // An explicit empty string starts fresh even if the map saw this car earlier.
+  const previous=priorDirection??(state?.game===game&&state.serial===game.resetSerial&&game.clock>=state.clock&&game.clock-state.clock<=.25?state.direction:'')
   const limit=previous?nearbyExit:nearbyRange
   if(range>=limit||!(laneDistance(game,rival,along)<limit))return ''
   return vehicleDirection(game,east-game.x,south-game.z,rival,previous)
@@ -344,14 +352,14 @@ function nearDescription(entry){
   return `${side} · 车心相距 ${nearDistanceLabel(entry.nearDistance)}`
 }
 
-function nearbySummary(entries,length){
+function nearbySummary(entries,length,player,uncertain,reported){
   let nearest=null,count=0,left=0,right=0,finished=0,lapping=0,lapped=0,unknown=0
   let leftCar,rightCar
   for(const entry of entries){
     if(!entry.near)continue
     count++
-    if(entry.unconfirmed)unknown++
-    else if(entry.finished)finished++
+    if(entry.finished||entry.reportedFinish)finished++
+    else if(entry.unconfirmed)unknown++
     else if(entry.gap>=length)lapping++
     else if(entry.gap<=-length)lapped++
     if(entry.near==='左侧并排'){left++;leftCar=entry}
@@ -359,11 +367,10 @@ function nearbySummary(entries,length){
     if(!nearest||entry.nearDistance<nearest.nearDistance||entry.nearDistance===nearest.nearDistance&&entry.driver<nearest.driver)nearest=entry
   }
   if(!nearest)return ''
-  const uncertain=entries.some(entry=>entry.unconfirmed)
   if(count===2&&left===1&&right===1){
     const describe=entry=>{
-      const rank=uncertain?0:entries.indexOf(entry)+1
-      const status=flankStatus(entry.finished,entry.gap,length,rank,entry.driver,entry.unconfirmed)
+      const rank=uncertain?0:entries.indexOf(entry)+1+reported
+      const status=flankStatus(entry.finished||entry.reportedFinish,entry.gap,length,rank,entry.driver,entry.unconfirmed)
       return `${status}，车心相距 ${nearDistanceLabel(entry.nearDistance)}`
     }
     return ` · 两侧并排 · 左侧 ${describe(leftCar)} · 右侧 ${describe(rightCar)}`
@@ -372,15 +379,15 @@ function nearbySummary(entries,length){
   const group=count>1&&count>left+right?` · 近车 ${count} 辆`:''
   const roles=nearbyRoles(count,finished,lapping,lapped,unknown)
   const side=sides?` · ${sides}`:''
-  const rank=uncertain?0:entries.indexOf(nearest)+1
-  const player=entries.findIndex(entry=>!entry.driver)+1
-  const relation=nearest.unconfirmed?'记录待确认':nearest.finished?'已冲线':nearbyRaceRelation(nearest.gap,length,rank,player)
+  const rank=uncertain?0:entries.indexOf(nearest)+1+reported
+  const relation=nearest.unconfirmed?nearest.issue||'记录待确认':nearest.finished?'已冲线':nearbyRaceRelation(nearest.gap,length,rank,player)
   const position=count===1&&sides?'':nearest.near==='近车'?' 紧邻你的车':` 在你的${nearest.near}`
   const label=relation?`（${relation}）`:''
   return `${group}${side}${roles?' · '+roles:''} · ${count>1?'最近的':''}对手 ${nearest.driver}${label}${position}，车心相距 ${nearDistanceLabel(nearest.nearDistance)}`
 }
 
 export function flankStatus(finished,gap,length,rank,driver,unconfirmed=false){
+  if(finished&&unconfirmed)return '对手 '+driver+' 已冲线，用时待确认'
   if(unconfirmed)return `对手 ${driver} 待确认`
   if(finished)return `对手 ${driver} 已冲线`
   const label=rank?`P${rank}`:`对手 ${driver}`
@@ -660,14 +667,14 @@ function notePracticeStop(run,reason){
   persistPracticeHistory(run.key,run.history)
 }
 
-function practiceConditions(settings){
-  return (settings.wet?1:0)+(settings.assist?2:0)+(settings.stability?4:0)+(settings.damage!==false?8:0)+(settings.wear!==false?16:0)
+export function practiceConditions(settings,fuel,car){
+  return (settings.wet?1:0)+(settings.assist?2:0)+(settings.stability?4:0)+(settings.damage!==false?8:0)+(settings.wear!==false?16:0)+(fuel?.enabled===true?32:0)+(car?.cyl&&settings.engineThermalSimulation===true?64:0)
 }
 
 function practiceKey(sim,goal,run){
   const track=goal.path.track
   if(!run.exit||sim.car?.id==null||track?.id==null||typeof sim.settings.wet!=='boolean')return null
-  return JSON.stringify([track.id,track.recordId,goal.length,goal.target,goal.launch,run.entry,run.start,run.end,sim.car.id,practiceConditions(sim.settings)])
+  return JSON.stringify([track.id,track.recordId,goal.length,goal.target,goal.launch,run.entry,run.start,run.end,sim.car.id,practiceConditions(sim.settings,sim.fuel,sim.car)])
 }
 
 function practiceCount(history,goal){
@@ -719,6 +726,7 @@ export function practicePreviewHistory({track,car,settings,step,corner,sim}){
   if(history.best){
     const {latest,best}=history
     parts.push(`${latest===best?'上次有效兼':''}最佳 ${best.timeLabel}（第 ${best.attempt} 次）`)
+    parts.push(`该次弯心 ${practiceKmh(best.apex)}、出弯 ${practiceKmh(best.exitSpeed)} km/h（同条件参考）`)
     if(latest!==best)parts.push(`上次有效 ${latest.timeLabel}（第 ${latest.attempt} 次，较最佳${practiceTimeChange(latest.duration,best.duration)}）`)
     if(count>latest.attempt)parts.push(`其后 ${count-latest.attempt} 次未计成绩`)
     const pattern=practicePattern(history,goal,records)
@@ -769,7 +777,7 @@ function archivePractice(history,record){
 
 function practiceReference(sim,goal){
   if(goal.historyCleared)return
-  const conditions=practiceConditions(sim.settings),car=sim.car?.id
+  const conditions=practiceConditions(sim.settings,sim.fuel,sim.car),car=sim.car?.id
   const track=goal.path.track
   if(typeof sim.settings.wet!=='boolean'||track?.id==null||car==null)return
   let lookup=goal.lookup
@@ -1034,8 +1042,14 @@ export function previousBrakeDistance(sim,goal){
   const {manual,automatic,parking}=run.brakeSamples
   if(manual.active||manual.light||parking.active||parking.light!=null||automatic.light||manual.launchTap||automatic.launchTap||parking.launchTap)return Infinity
   if(manual.first!=null||automatic.first!=null||parking.first!=null||manual.tap!=null||automatic.tap!=null||parking.tap!=null||manual.steps||automatic.steps||parking.steps||manual.launch||automatic.launch||parking.launch)return Infinity
-  if(run.resetSerial!==sim.resetSerial||run.progress!==sim.progress||run.clock!==sim.clock||run.carId!==sim.car?.id||run.conditions!==practiceConditions(sim.settings))return Infinity
+  if(run.resetSerial!==sim.resetSerial||run.progress!==sim.progress||run.clock!==sim.clock||run.carId!==sim.car?.id||run.conditions!==practiceConditions(sim.settings,sim.fuel,sim.car))return Infinity
   return point-sim.progress
+}
+
+export function practiceBrakeCueText(distance,turnDistance,attempt,lineDistance=Infinity){
+  if(!(Number.isFinite(distance)&&Number.isFinite(turnDistance)&&distance>0&&distance<=100&&distance<turnDistance&&distance<lineDistance))return ''
+  const source=Number.isSafeInteger(attempt)&&attempt>0?` #${attempt}`:''
+  return ` · 上次有效${source}刹车 ${Math.ceil(distance)} m`
 }
 
 function recordPracticeSpeed(sim,pedal){
@@ -1073,7 +1087,7 @@ function recordPracticeSpeed(sim,pedal){
 
 function completedPracticeIssue(sim,run){
   if(run.resetSerial!==sim.resetSerial)return '车辆已复位'
-  if(run.carId!==sim.car?.id||run.conditions!==practiceConditions(sim.settings))return '练习条件已改变'
+  if(run.carId!==sim.car?.id||run.conditions!==practiceConditions(sim.settings,sim.fuel,sim.car))return '练习条件已改变'
   if(!Number.isFinite(sim.progress)||!Number.isFinite(sim.clock)||sim.clock<run.finishedAt)return '采样中断'
   return practiceIssue(sim)||(sim.progress<run.end||run.furthest-sim.progress>.1?'车辆倒行':'')
 }
@@ -1123,7 +1137,7 @@ function samplePracticeSpeed(sim,goal,pedal){
     }
     const channel=()=>({steps:0,launchEnd:goal.launch+brakeLaunchMargin})
     run.brakeSamples={manual:channel(),automatic:channel(),parking:channel()}
-    run.conditions=practiceConditions(sim.settings)
+    run.conditions=practiceConditions(sim.settings,sim.fuel,sim.car)
     goal.conditions=run.conditions
     run.carId=sim.car?.id
     goal.practiceCar={id:run.carId,name:sim.car?.name}
@@ -1135,7 +1149,7 @@ function samplePracticeSpeed(sim,goal,pedal){
   if(run.invalid)return
   let checkpoint=!!goal.pendingLine||run.progress<goal.length&&progress>=goal.length
   if(checkpoint)run.crossingPending=true
-  if(run.carId!==sim.car?.id||run.conditions!==practiceConditions(sim.settings)){
+  if(run.carId!==sim.car?.id||run.conditions!==practiceConditions(sim.settings,sim.fuel,sim.car)){
     run.invalid='练习条件已改变'
     return
   }
@@ -1240,7 +1254,7 @@ export function practiceSpeeds(sim,goal){
   if(run.complete&&sim.lap===2&&run.end<goal.length&&sim.clock-run.finishedAt>4.5)return null
   if(run.complete?completedPracticeIssue(sim,run):practiceIssue(sim))return null
   if(!run.complete&&(run.clock!==sim.clock||run.progress!==sim.progress||run.speed!==sim.speed))return null
-  if(run.carId!==sim.car?.id||run.conditions!==practiceConditions(sim.settings))return null
+  if(run.carId!==sim.car?.id||run.conditions!==practiceConditions(sim.settings,sim.fuel,sim.car))return null
   if(!Number.isFinite(run.apex)||!Number.isFinite(run.minimum)||run.minimum<=0)return null
   return run
 }
@@ -1769,7 +1783,7 @@ function currentTiming(sim){
       const stopReason=active?.issue||(!active||active.resetSerial===sim.resetSerial?drivingIssue(sim):'')
       const stopped=active?.interruptedAt??(active?.segments.length??0)+1
       const partial=active?.partial??active?.segments
-      currentSplits.set(sim,{number:sim.lap,stopped,stopReason,partial,outside:timedDeparture(sim),profile:active?.profile,changed:active?.changed,station:lastTimedStation(active)})
+      currentSplits.set(sim,{number:sim.lap,stopped,stopReason,partial,outside:timedDeparture(sim),profile:active?.profile??timingProfile(sim),changed:active?.changed,station:lastTimedStation(active)})
     }else if(timedDeparture(sim))active.outside=true
     return
   }
@@ -1784,22 +1798,24 @@ function splitReference(laps){
 
 function timingProfile(sim){
   const track=sim.path?.track
-  return {track:track?.id,version:track?.recordId,length:track?.length,car:sim.car?.id,conditions:practiceConditions(sim.settings)}
+  return {track:track?.id,version:track?.recordId,length:track?.length,car:sim.car?.id,conditions:practiceConditions(sim.settings,sim.fuel,sim.car)}
 }
 
 function sameTimingProfile(sim,profile){
   const track=sim.path?.track
-  return profile.track===track?.id&&profile.version===track?.recordId&&profile.length===track?.length&&profile.car===sim.car?.id&&profile.conditions===practiceConditions(sim.settings)
+  return profile.track===track?.id&&profile.version===track?.recordId&&profile.length===track?.length&&profile.car===sim.car?.id&&profile.conditions===practiceConditions(sim.settings,sim.fuel,sim.car)
 }
 
 function timingChanges(before,after){
   const changes=[]
   if(before.track!==after.track||before.version!==after.version||before.length!==after.length)changes.push('赛道更换')
   if(before.car!==after.car)changes.push('车辆更换')
-  const start=drivingConditions(before.conditions)
-  drivingConditions(after.conditions).forEach((label,index)=>{
+  const start=drivingConditions(before.conditions&31)
+  drivingConditions(after.conditions&31).forEach((label,index)=>{
     if(label!==start[index])changes.push(`${start[index]}→${label}`)
   })
+  if((before.conditions^after.conditions)&32)changes.push(after.conditions&32?'燃油消耗开':'燃油消耗关')
+  if((before.conditions^after.conditions)&64)changes.push(after.conditions&64?'发动机冷却开':'发动机冷却关')
   return changes.join('、')||'计时条件变化'
 }
 
@@ -1835,6 +1851,10 @@ export function changedSinceOpening(sim){
 
 export function restoredOpening(sim){
   if(!timedSessions.has(sim)||changedSinceOpening(sim))return false
+  return returnedToOpening(sim)
+}
+
+function returnedToOpening(sim){
   const current=currentSplits.get(sim)
   if(current?.number===sim.lap&&(current.changed||current.profile&&!sameTimingProfile(sim,current.profile)))return true
   const prior=timedLaps.get(sim)
@@ -1863,9 +1883,34 @@ export function timedReferenceNumber(sim){
 
 export function timedFocusEntry(sim,next,includeCurrent=false){
   if(!next||!timingActive(sim))return 0
-  const focus=timingHistoryFor(sim)?.focus
+  return focusEntryFor(timingHistoryFor(sim)?.focus,next,includeCurrent)
+}
+
+function focusEntryFor(focus,next,includeCurrent){
   if(includeCurrent&&focus?.index===next-1)return next
   return focus?.index===next?next+1:0
+}
+
+export function timedMapInfo(sim){
+  const active=timingActive(sim)
+  const current=active?timingView(sim):null
+  const next=active?nextSplitFor(current):0
+  const interrupted=next?'':active?interruptionFor(current):timedInterruption(sim)
+  const session=timedSessions.get(sim)
+  const different=!!session&&!sameTimingProfile(sim,session.profile)
+  const restored=!!session&&!different&&returnedToOpening(sim)
+  const opening=different?undefined:session?.time
+  const history=next||interrupted?timingHistoryFor(sim):null
+  const reference=splitReference(history)?.number
+  const focusEntry=next?focusEntryFor(history?.focus,next,true):0
+  const checkpoint=next>1?current.checkpoint||'':''
+  const result={next,interrupted,opening,different,restored,reference,focusEntry,checkpoint,stopDescription:'',returnPoint:0}
+  if(interrupted){
+    const stopped=current??timingView(sim)??currentSplits.get(sim)
+    result.returnPoint=returnPointFor(sim,stopped,true)
+    result.stopDescription=stopDescriptionFor(sim,interrupted,true,stopped,result.returnPoint)
+  }
+  return result
 }
 
 export function timedCheckpoint(sim){
@@ -1877,7 +1922,10 @@ export function timedCheckpoint(sim){
 export function timedInterruption(sim){
   if(sim?.settings?.race!==false||sim.finished||practiceStart(sim))return ''
   if(sim.valid===false)return resetThisLap(sim,timedLaps.get(sim))?'已复位':'本圈无效'
-  const current=timingView(sim)
+  return interruptionFor(timingView(sim))
+}
+
+function interruptionFor(current){
   if(current?.changed||current?.issue==='计时条件已改变')return '计时条件已改变'
   return current?.issue?'分段中断':''
 }
@@ -1890,6 +1938,10 @@ function stoppedSample(sim,current){
 export function timedStopDescription(sim,interruption=timedInterruption(sim),includeSample=false){
   if(!interruption)return ''
   const current=timingView(sim)??currentSplits.get(sim)
+  return stopDescriptionFor(sim,interruption,includeSample,current,returnPointFor(sim,current,true))
+}
+
+function stopDescriptionFor(sim,interruption,includeSample,current,returned){
   const segment=current?.stopped??current?.interruptedAt
   const reason=current?.stopReason||current?.issue
   const stage=segment?`第 ${segment} 段`:''
@@ -1902,7 +1954,6 @@ export function timedStopDescription(sim,interruption=timedInterruption(sim),inc
   const reset=resets>1?`已复位 ${resets} 次，`:resets?'已复位，':''
   const restored=changed&&restoredOpening(sim)?'已恢复发车条件，':''
   const status=sim.valid===false?`${outside}${reset}本圈无效`:changed?`${restored}整圈计时继续，本圈不参与同条件对比`:'整圈计时继续'
-  const returned=timedReturnPoint(sim,true)
   const reminder=returned?`，再过分段 ${returned} 不恢复采样`:''
   const sample=includeSample&&stoppedSample(sim,current)
   const position=sample?.station?`，${sample.station}`:''
@@ -1921,17 +1972,27 @@ function splitStation(lap,length,segment){
   return segment===3?lap*length:(lap-1)*length+length*segment/3
 }
 
+function focusCutoff(sim,laps){
+  const latest=laps.lastComplete.number
+  return latest<sim.lap-1?`截至第 ${latest} 圈，`:''
+}
+
 export function timedPracticeSection(sim){
   if(sim?.settings?.race!==false)return null
-  const focus=timingHistoryFor(sim)?.focus,length=sim.path?.track?.length
+  const laps=timingHistoryFor(sim),focus=laps?.focus,length=sim.path?.track?.length
   if(!focus||!Number.isFinite(length)||length<=0)return null
   const segment=focus.index+1
-  const reason=`第 ${segment} 段 · 同条件下最近 ${focus.count} 个可比圈较第 ${focus.reference} 圈该段慢 ${gapTime(focus.median/1000)}（中位数）`
+  const cutoff=focusCutoff(sim,laps)
+  const reason=`第 ${segment} 段 · ${cutoff}同条件下最近 ${focus.count} 个可比圈较第 ${focus.reference} 圈该段慢 ${gapTime(focus.median/1000)}（中位数）`
   return {segment,start:splitStation(1,length,segment-1),end:splitStation(1,length,segment),reason}
 }
 
 export function timedReturnPoint(sim,includeFollowing=false){
   const current=timingView(sim)??currentSplits.get(sim)
+  return returnPointFor(sim,current,includeFollowing)
+}
+
+function returnPointFor(sim,current,includeFollowing){
   const length=sim.path?.track?.length
   if(current?.number!==sim.lap||!(length>0)||!Number.isFinite(sim.progress)||repeatedStarts(sim,length))return 0
   const stopped=current.stopped??current.interruptedAt??current.segments.length+1
@@ -1980,7 +2041,10 @@ function advanceSplits(current,length,progress,time){
 
 export function nextTimedSplit(sim){
   if(!timingActive(sim))return 0
-  const current=timingView(sim)
+  return nextSplitFor(timingView(sim))
+}
+
+function nextSplitFor(current){
   if(current?.issue)return 0
   return current?current.segments.length+1:1
 }
@@ -2005,7 +2069,7 @@ function splitIssue(sim,current,progress,time){
 function startSplits(sim,length){
   const number=sim.lap
   const current={number,profile:timingProfile(sim),resetSerial:sim.resetSerial,progress:(number-1)*length,time:0,elapsed:0,segments:[]}
-  const laps=timedLaps.get(sim)
+  const laps=missingTimedLaps.get(sim)??timedLaps.get(sim)
   if(number===1&&sim.started===true&&Number.isFinite(sim.clock))current.clock=0
   if(laps?.completed===number-1){
     current.clock=laps.crossing
@@ -2065,7 +2129,8 @@ export function recordTimeSplit(sim,pedal){
   const segment=index===1?` · 单段${formatChange(splitDifference(seconds,best.segments[index]))}`:''
   const cumulative=cumulativeChange(current,best)
   current.checkpoint=`过分段 ${index+1} 时${cumulative}`
-  return `${result}${segment} · 较分段参考第 ${best.number} 圈${cumulative}${guidance}`
+  const target=index===1&&!guidance?finalSplitTarget(sim,history,current.elapsed):''
+  return `${result}${segment} · 较分段参考第 ${best.number} 圈${cumulative}${guidance}${target}`
 }
 
 function completeSplits(sim,number,remaining,dt){
@@ -2109,7 +2174,7 @@ function crossingDistances(sim,remaining,dt,line){
 export function recordRaceLeader(sim,startProgress,dt){
   if(!sim?.settings?.race||sim.started===false||!Array.isArray(sim.rivals))return
   if(sim.valid===false&&Math.abs(sim.side)>sim.road?.width+1.3)raceDepartures.set(sim,sim.lap)
-  if(sim.lap===3&&sim.progress>=3*sim.path?.track?.length-35&&!sim.finished){
+  if(sim.lap===eventLaps(sim)&&sim.progress>=eventLaps(sim)*sim.path?.track?.length-35&&!sim.finished){
     let approach=finishApproaches.get(sim)
     if(!approach){
       approach={sides:[]}
@@ -2121,16 +2186,8 @@ export function recordRaceLeader(sim,startProgress,dt){
     approach.yaw=sim.yaw
     for(let index=0;index<sim.rivals.length;index++)approach.sides[index]=sim.rivals[index]?.side
   }
-  if(sim.clock>0&&sim.clock<=dt+1e-9&&!startingPositions.has(sim)&&Number.isFinite(startProgress)&&sim.rivals.length){
-    const ahead=[]
-    let unknown=0
-    for(const [index,rival] of sim.rivals.entries()){
-      if(!Number.isFinite(rival?.previousDistance))unknown++
-      else if(rival.previousDistance>startProgress)ahead.push(index+1)
-    }
-    if(!unknown)startingPositions.set(sim,{position:ahead.length+1,ahead})
-    else startingPositions.set(sim,{estimate:possibleRank(ahead.length+1,unknown,sim.rivals.length+1,true)})
-  }
+  if(sim.clock>0&&sim.clock<=dt+1e-9&&Number.isFinite(startProgress)&&sim.rivals.length)startingOrder(sim,startProgress)
+  recordRaceIntervals(sim,startProgress,dt)
   recordRivalCrossings(sim,dt,sim.clock)
   if(raceLeaders.has(sim))return
   for(const rival of sim.rivals){
@@ -2138,36 +2195,66 @@ export function recordRaceLeader(sim,startProgress,dt){
   }
 }
 
+function startingOrder(sim,progress){
+  const grid=startingPositions.get(sim)
+  if(grid?.position||!grid&&!Number.isFinite(progress))return grid
+  if(grid&&(sim.clock!==grid.clock||sim.resetSerial!==grid.serial||grid.slots.length!==sim.rivals?.length))return grid
+  const slots=grid?.slots??Array.from(sim.rivals,rival=>({rival,distance:rival?.distance}))
+  const line=grid?.line??progress
+  const ahead=[]
+  let unknown=0
+  for(const [index,slot] of slots.entries()){
+    const rival=sim.rivals[index]
+    if(slot.rival&&slot.rival!==rival)return grid
+    if(!Number.isFinite(slot.start)&&Number.isFinite(rival?.previousDistance)&&sameFinishStep(rival,slot)){
+      slot.rival=rival
+      slot.start=rival.previousDistance
+    }
+    if(!Number.isFinite(slot.start))unknown++
+    else if(slot.start>line)ahead.push(index+1)
+  }
+  const order=unknown?{slots,line,clock:sim.clock,serial:sim.resetSerial,estimate:possibleRank(ahead.length+1,unknown,slots.length+1,true)}:{position:ahead.length+1,ahead}
+  startingPositions.set(sim,order)
+  return order
+}
+
 function rivalCrossingTime(rival,line,dt,clock){
   return clock-dt*((rival.distance-line)/(rival.distance-rival.previousDistance))
 }
 
-function recordRivalCrossings(sim,dt,clock){
+function recordRivalCrossings(sim,dt,clock,updates){
   const length=sim.path?.track?.length
   if(!(length>0&&dt>0&&clock>=dt)||!Number.isFinite(length)||!Number.isFinite(clock)||!Array.isArray(sim.rivals))return
-  for(const rival of sim.rivals){
-    if(!rival||!(rival.distance>rival.previousDistance)||rival.distance<length||rival.distance>=3*length)continue
+  for(const rival of updates?.keys()??sim.rivals){
+    if(!Number.isFinite(rival?.previousDistance)||!Number.isFinite(rival.distance)||rival.distance<=rival.previousDistance||rival.distance<length||rival.distance>=eventLaps(sim)*length)continue
     const number=Math.floor(rival.distance/length)
-    if(number<1||number>2||!Number.isInteger(number))continue
+    if(number<1||number>=eventLaps(sim)||!Number.isInteger(number))continue
     const line=number*length
     if(rival.previousDistance>=line||rival.previousDistance<(number-1)*length)continue
     const elapsed=rivalCrossingTime(rival,line,dt,clock)
     if(!(elapsed>0&&elapsed<=clock))continue
-    let records=rivalCrossings.get(rival)
+    const driver=updates?.get(rival)??rival
+    let records=rivalCrossings.get(driver)
     if(records?.sim!==sim){
-      records={sim,times:[]}
-      rivalCrossings.set(rival,records)
+      records={sim,times:[],steps:[],repeated:[]}
+      rivalCrossings.set(driver,records)
     }
-    records.times[number-1]??=elapsed
+    const slot=number-1
+    if(records.times[slot]==null){
+      records.times[slot]=elapsed
+      records.steps[slot]=clock
+    }else if(clock>records.steps[slot]&&elapsed>records.times[slot])records.repeated[slot]??=elapsed
   }
 }
 
-function captureRaceLeader(sim,startProgress,dt,remaining){
+function captureRaceLeader(sim,startProgress,dt,remaining,snapshot){
   const length=sim.path?.track?.length,end=sim.clock+remaining
-  if(!(length>0)||!Number.isFinite(length*3)||!Number.isFinite(end)||!(dt>0)||!Number.isFinite(dt)||remaining<0||remaining>dt)return
+  const rivals=snapshot?.paths??sim.rivals
+  const progress=snapshot?.progress??sim.progress
+  if(!(length>0)||!Number.isFinite(length*eventLaps(sim))||!Number.isFinite(end)||!(dt>0)||!Number.isFinite(dt)||remaining<0||remaining>dt)return
   let time=sim.finished?sim.clock:Infinity,driver=0
-  for(let index=0;index<sim.rivals.length;index++){
-    const rival=sim.rivals[index]
+  for(let index=0;index<rivals.length;index++){
+    const rival=rivals[index]
     if(typeof rival?.finished!=='boolean')return
     if(!rival.finished)continue
     if(!finishTimeKnown(rival,end))return
@@ -2176,15 +2263,17 @@ function captureRaceLeader(sim,startProgress,dt,remaining){
   const elapsed=end-time
   if(!Number.isFinite(elapsed)||elapsed<0||elapsed>dt+Number.EPSILON*end*8)return
   const offset=Math.min(dt,elapsed)
-  const distances=crossingDistances(sim,offset,dt)
+  const distances=crossingDistances({rivals},offset,dt)
   if(!distances)return
-  const line=3*length
-  const player=sim.finished&&sim.clock===time?line:offset===0?sim.progress:sim.progress+(startProgress-sim.progress)*offset/dt
+  const line=eventLaps(sim)*length
+  const player=sim.finished&&sim.clock===time?line:offset===0?progress:progress+(startProgress-progress)*offset/dt
   const gaps=[player,...distances].map((distance,index)=>{
-    if(index===driver||index&&sim.rivals[index-1].finished&&sim.rivals[index-1].finishTime===time)return 0
+    if(index===driver||index&&rivals[index-1].finished&&rivals[index-1].finishTime===time)return 0
     if(Number.isFinite(distance)&&distance<line)return lapDistance(line-distance,length)
   })
-  raceLeaders.set(sim,{driver,time,gaps})
+  const previous=raceLeaders.get(sim)
+  if(!previous)raceLeaders.set(sim,{driver,time,gaps})
+  else if(previous.driver===driver&&previous.time===time)gaps.forEach((gap,index)=>previous.gaps[index]??=gap)
 }
 
 function aheadAtLine(rival,line,remaining,dt,clock){
@@ -2201,34 +2290,105 @@ function aheadAtLine(rival,line,remaining,dt,clock){
 function positionAtLine(sim,line,remaining,dt,ahead){
   if(!Array.isArray(sim.rivals)||!sim.rivals.length)return {position:null}
   const interpolate=Number.isFinite(line)&&line>0&&Number.isFinite(dt)&&dt>0&&Number.isFinite(remaining)&&remaining>=0&&remaining<=dt
-  let unknown=0
+  const missingDrivers=[]
   for(const [index,rival] of sim.rivals.entries()){
-    const incomplete=typeof rival?.finished!=='boolean'||rival.finished&&!finishTimeKnown(rival,sim.clock)
+    const incomplete=typeof rival?.finished!=='boolean'
     if(incomplete||!rival.finished&&(!Number.isFinite(rival.distance)||interpolate&&remaining>0&&!Number.isFinite(rival.previousDistance))){
-      unknown++
+      missingDrivers.push(index+1)
       continue
     }
     if(interpolate&&aheadAtLine(rival,line,remaining,dt,sim.clock))ahead.push(index+1)
   }
-  if(unknown)return {position:null,estimate:interpolate?possibleRank(ahead.length+1,unknown,sim.rivals.length+1,true):''}
+  if(missingDrivers.length)return {position:null,missingDrivers,estimate:interpolate?possibleRank(ahead.length+1,missingDrivers.length,sim.rivals.length+1,true):''}
   if(interpolate)return {position:ahead.length+1}
   const current=sim.racePosition
   return {position:Number.isSafeInteger(current)&&current>=1&&current<=sim.rivals.length+1?current:null}
 }
 
 function finishersAtLine(sim,crossing){
-  if(sim.finished||!Number.isFinite(crossing)||!Array.isArray(sim.rivals))return
-  let count=0,first=Infinity
-  for(const rival of sim.rivals){
-    if(!rival?.finished||rival.finishTime>crossing)continue
+  if(sim.finished||!(crossing>0)||!Number.isFinite(crossing)||!Array.isArray(sim.rivals))return
+  let count=0,first=Infinity,unknown=0
+  const leaders=[]
+  const missingTimes=[]
+  for(const [index,rival] of sim.rivals.entries()){
+    if(rival?.finished===false)continue
+    if(rival?.finished!==true||!finishTimeKnown(rival,sim.clock)){
+      if(rival?.finished===true)missingTimes.push(index+1)
+      else unknown++
+      continue
+    }
+    if(rival.finishTime>crossing)continue
     count++
-    first=Math.min(first,rival.finishTime)
+    if(rival.finishTime<first){first=rival.finishTime;leaders.length=0}
+    if(rival.finishTime===first)leaders.push(index+1)
   }
-  if(count)return {count,elapsed:timeDifference(crossing,first)}
+  if(count||missingTimes.length)return {count,elapsed:count?timeDifference(crossing,first):null,leaders,uncertain:unknown>0||missingTimes.length>0,missingTimes}
+}
+
+function crossingSnapshot(rival,prior){
+  if(!rival)return
+  const finished=typeof prior?.finished==='boolean'?prior.finished:rival.finished
+  const finishTime=finished===true?rival.finishTime:undefined
+  const distance=Number.isFinite(prior?.distance)?prior.distance:rival.distance
+  const previousDistance=Number.isFinite(prior?.previousDistance)?prior.previousDistance:rival.previousDistance
+  return {finished,finishTime,distance,previousDistance}
+}
+
+function confirmCrossingOrder(sim,lap){
+  const pending=lap?.pendingOrder
+  if(!pending||sim.finished||pending.lap!==sim.lap||pending.clock!==sim.clock||lap.serial!==sim.resetSerial||pending.length!==sim.path?.track?.length)return
+  if(sim.rivals?.length!==pending.drivers.length||pending.drivers.some((rival,index)=>rival&&rival!==sim.rivals[index]))return
+  const {remaining,dt,line,rivals}=pending
+  const missingTimes=lap.leaderFinished?.missingTimes??[]
+  let timingUpdated=false
+  for(const driver of missingTimes){
+    const rival=sim.rivals[driver-1]
+    if(rival?.finished!==true||!finishTimeKnown(rival,sim.clock))continue
+    rivals[driver-1].finishTime=rival.finishTime
+    timingUpdated=true
+  }
+  if(timingUpdated)lap.leaderFinished=finishersAtLine({rivals,clock:sim.clock},lap.crossing)
+  if(!lap.missingDrivers){
+    if(!lap.leaderFinished?.missingTimes.length)delete lap.pendingOrder
+    return
+  }
+  const ahead=[]
+  for(const driver of lap.missingDrivers){
+    const index=driver-1
+    const rival=sim.rivals[index]
+    if(!rival||!sameFinishStep(rival,rivals[index]))continue
+    pending.drivers[index]=rival
+    rivals[index]=crossingSnapshot(rival,rivals[index])
+  }
+  const snapshot={rivals,clock:sim.clock}
+  const {position,estimate,missingDrivers}=positionAtLine(snapshot,line,remaining,dt,ahead)
+  if(missingDrivers?.length===lap.missingDrivers.length){
+    lap.leaderFinished=finishersAtLine(snapshot,lap.crossing)
+    return
+  }
+  const distances=crossingDistances(snapshot,remaining,dt,line)
+  const updated=new Map()
+  for(const driver of lap.missingDrivers){
+    if(missingDrivers?.includes(driver))continue
+    lap.distances[driver-1]=distances[driver-1]
+    updated.set(rivals[driver-1],sim.rivals[driver-1])
+  }
+  lap.missingDrivers=missingDrivers
+  lap.estimate=estimate
+  lap.leaderFinished=finishersAtLine(snapshot,lap.crossing)
+  recordRivalCrossings(sim,dt,sim.clock,updated)
+  if(!position)return
+  lap.position=position
+  lap.ahead=ahead
+  lap.net=positionDelta(lap.prior,position)
+  lap.exchange=pending.previous?positionExchange(pending.previous,ahead):''
+  if(!lap.leaderFinished?.missingTimes.length)delete lap.pendingOrder
 }
 
 function timedResetCount(sim,laps,number=sim.lap){
   const known=sim.driverResetLap===number?1:0
+  const missing=missingTimedLaps.get(sim)
+  if(missing?.completed===number-1)laps=missing
   if(number!==(laps?.completed??0)+1)return known
   const serial=laps?.resetSerial??(sim.practiceTarget!=null?sim.practiceStartSerial:1)
   return Number.isSafeInteger(serial)&&Number.isSafeInteger(sim.resetSerial)?Math.max(known,sim.resetSerial-serial):known
@@ -2246,9 +2406,33 @@ function recordSplitOmission(laps,status,stopped,reason,partial,time){
   return entry
 }
 
+function rememberMissingLap(sim,number,remaining,dt){
+  const previous=missingTimedLaps.get(sim)
+  if(timedLaps.get(sim)?.completed>=number||previous?.completed>=number)return
+  const current=currentSplits.get(sim)
+  const sampled=current?.number===number&&current.profile
+  const changed=sampled&&(current.changed||!sameTimingProfile(sim,current.profile)&&timingChanges(current.profile,timingProfile(sim)))
+  const stopped=sampled?current.stopped??current.interruptedAt??current.segments.length+1:undefined
+  const partial=sampled&&!changed?current.partial??current.segments:undefined
+  const station=sampled&&!changed?current.station??lastTimedStation(current):''
+  const reason=sampled?current.stopReason||current.issue:''
+  const entry={number,status:'缺少完整圈速记录',stopped,partial,station,reason,firstChange:changed}
+  const crossing=Number.isFinite(remaining)&&remaining>=0&&remaining<=dt?sim.clock-remaining:undefined
+  const history=previous&&sameTimingProfile(sim,previous.profile)?[previous.entry,...previous.history].slice(0,4):[]
+  missingTimedLaps.set(sim,{completed:number,entry,history,crossing,profile:timingProfile(sim),resetSerial:sim.resetSerial})
+}
+
 function recordTimedLap(sim,number,remaining,dt,startProgress){
   const prior=timedLaps.get(sim)
-  if(prior?.completed>=number)return
+  const missing=missingTimedLaps.get(sim)
+  if(missing?.completed>number)return
+  const pending=missing?.completed===number?missing:null
+  if(pending&&(!sameTimingProfile(sim,pending.profile)||pending.crossing!=null&&pending.crossing!==sim.clock-remaining))return
+  if(prior?.completed>=number){
+    const last=prior.omissions?.[0]
+    if(prior.completed===number&&prior.invalid&&last?.number===number&&last.time==null&&sim.lastValid===false&&completeLapRecord(sim)&&prior.crossing===sim.clock-remaining)last.time=sim.last
+    return
+  }
   let laps=timingHistoryFor(sim)
   if(laps!==prior||!laps){
     if(!laps){
@@ -2264,21 +2448,24 @@ function recordTimedLap(sim,number,remaining,dt,startProgress){
   if((!prior||laps===prior)&&number>previousNumber+1){
     const start=Math.max(previousNumber+1,number-5)
     const omissions=laps.omissions??=[]
-    for(let skipped=start;skipped<number;skipped++)omissions.unshift({number:skipped,status:'缺少完整圈速记录'})
+    const entries=missing&&sameTimingProfile(sim,missing.profile)?[missing.entry,...missing.history]:[]
+    for(let skipped=start;skipped<number;skipped++)omissions.unshift(entries.find(entry=>entry.number===skipped)??{number:skipped,status:'缺少完整圈速记录'})
     if(omissions.length>5)omissions.length=5
     laps.invalid=0
     laps.resets=0
   }
   const resetCount=timedResetCount(sim,prior,number)
+  if(missing?.completed<=number)missingTimedLaps.delete(sim)
   const reset=resetCount>0
-  const returning=prior!==laps&&prior?.lastComplete?.number===number-1&&laps.lastComplete?.number===laps.completed
+  const returning=!!laps.latest&&(prior!==laps||!!laps.awaitingReturn)
+  if(returning)laps.awaitingReturn=true
   laps.completed=number
   laps.resetSerial=sim.resetSerial
   laps.crossing=Number.isFinite(sim.clock)&&Number.isFinite(remaining)&&remaining>=0&&remaining<=dt?sim.clock-remaining:undefined
   const velocity=Math.hypot(sim.speed,sim.lat??0)
   laps.velocity=Number.isFinite(velocity)?velocity:undefined
   if(sim.practiceTarget!=null&&number===1){
-    laps.practiceReset=reset
+    laps.practiceResets=resetCount
     const goal=practiceGoal(sim)
     const run=goal&&practiceRuns.get(goal)
     if(run&&!goal.interrupted&&!run.complete&&run.crossing==null){
@@ -2289,15 +2476,17 @@ function recordTimedLap(sim,number,remaining,dt,startProgress){
     return
   }
   const current=currentSplits.get(sim)
-  const {segments,issue}=completeSplits(sim,number,remaining,dt)
-  const stopped=current?.number===number?current.stopped??current.interruptedAt??current.segments.length+1:undefined
+  const saved=current?.number!==number?pending?.entry:null
+  const {segments,issue}=saved?{issue:saved.reason||'计时采样中断'}:completeSplits(sim,number,remaining,dt)
+  const stopped=current?.number===number?current.stopped??current.interruptedAt??current.segments.length+1:saved?.stopped
   const sampled=current?.number===number&&current.profile
-  const changed=sampled&&(current.changed||!sameTimingProfile(sim,current.profile)&&timingChanges(current.profile,timingProfile(sim)))
-  const partial=!segments&&!changed&&stopped>1?current.partial??current.segments:undefined
-  laps.station=stopped&&!segments&&!changed?current.station??lastTimedStation(current):''
+  const changed=saved?.firstChange||sampled&&(current.changed||!sameTimingProfile(sim,current.profile)&&timingChanges(current.profile,timingProfile(sim)))
+  const partial=!segments&&!changed&&stopped>1?saved?saved.partial:current.partial??current.segments:undefined
+  laps.station=stopped&&!segments&&!changed?saved?saved.station:current.station??lastTimedStation(current):''
   laps.mixed=sim.lastValid&&changed?recordSplitOmission(laps,'计时条件已改变',stopped,issue==='计时条件已改变'?'':issue,undefined,sim.last):null
   if(laps.mixed){
     laps.mixed.firstChange=changed
+    laps.awaitingReturn=!!laps.latest
     laps.invalid=0
     laps.resets=0
     laps.partial=partial
@@ -2312,19 +2501,21 @@ function recordTimedLap(sim,number,remaining,dt,startProgress){
     }
     laps.stopped=stopped
     laps.partial=partial
-    const earlier=current?.number===number?current.stopReason??current.issue:undefined
+    const earlier=current?.number===number?current.stopReason??current.issue:saved?.reason
     laps.stopReason=earlier||(!reset?drivingIssue(sim):'')
     laps.outside=timedDeparture(sim)||current?.number===number&&current.outside
     laps.lastReset=reset
     laps.resetCount=resetCount
-    const causes=[laps.stopReason,resetCount>1?`车辆复位 ${resetCount} 次`:reset&&'车辆已复位',laps.outside&&'车辆偏出赛道'].filter(Boolean)
-    const invalid=recordSplitOmission(laps,'整圈无效',stopped,[...new Set(causes)].join('、'),partial)
+    const causes=[reset&&laps.stopReason==='车辆已复位'?'':laps.stopReason,resetCount>1?`车辆复位 ${resetCount} 次`:reset&&'车辆已复位',laps.outside&&'车辆偏出赛道'].filter(Boolean)
+    const invalid=recordSplitOmission(laps,'整圈无效',stopped,[...new Set(causes)].join('、'),partial,completeLapRecord(sim)?sim.last:undefined)
     if(changed)invalid.firstChange=changed
     return
   }
   const reference=splitReference(laps)
   laps.previous=laps.latest
-  laps.latest={number,time:sim.last,skipped:laps.invalidSinceValid,resetLaps:laps.resetsSinceValid,segments,issue,partial,station:laps.station,stopped:issue?stopped:undefined}
+  const recoveredTime=number>previousNumber+1&&(!prior||prior===laps)
+  laps.latest={number,time:sim.last,returning,recoveredTime,skipped:laps.invalidSinceValid,resetLaps:laps.resetsSinceValid,segments,issue,partial,station:laps.station,stopped:issue?stopped:undefined}
+  laps.awaitingReturn=false
   laps.invalidSinceValid=0
   laps.resetsSinceValid=0
   if(!segments)recordSplitOmission(laps,'整圈有效，分段不全',stopped,issue,partial,sim.last)
@@ -2343,10 +2534,10 @@ function recordTimedLap(sim,number,remaining,dt,startProgress){
     const last=laps.lastComplete
     if(last&&last.number<number-1){
       laps.latest.recoveredFrom=last.number
-      laps.latest.returning=returning
       if(last!==reference)laps.latest.recoveredChanges=segments.map((seconds,index)=>splitDifference(seconds,last.segments[index]))
     }
     laps.lastComplete=laps.latest
+    laps.rollingSectorBest=recordSectorBest(laps.rollingSectorBest,laps.latest)
     if(!reference||sim.last<reference.time)laps.splitBest=laps.latest
     laps.focus=repeatedSplitLoss(recent,laps.splitBest)
     laps.fastest=segments.map((seconds,index)=>{
@@ -2376,7 +2567,11 @@ export function timedLapComparable(sim){
 }
 
 function completedLapNumber(sim){
-  return sim.finished?3:sim.lap-1
+  return sim.finished?eventLaps(sim):sim.lap-1
+}
+
+function finishRoadPose(road){
+  if(road&&[road.x,road.z,road.rx,road.rz].every(Number.isFinite))return {x:road.x,z:road.z,rx:road.rx,rz:road.rz}
 }
 
 function finishPoses(sim,line,remaining,dt){
@@ -2386,17 +2581,19 @@ function finishPoses(sim,line,remaining,dt){
   const continuous=approach&&approach.serial===sim.resetSerial&&dt>0&&remaining>0&&remaining<=dt&&
     Math.abs(sim.clock-approach.clock-(dt-remaining))<=Number.EPSILON*Math.max(1,sim.clock)*8
   const fraction=continuous?remaining/dt:0
-  return [sim,...sim.rivals].map((vehicle,index)=>{
-    if(!vehicle)return
-    const {side,speed,yaw,previousDistance,distance,road}=vehicle
+  return [sim,...(sim.rivals??[])].map((vehicle,index)=>{
+    const {side,speed,yaw,previousDistance,distance,road}=vehicle??{}
     const from=index?approach?.sides[index-1]:approach?.side
-    const lateral=fraction&&Number.isFinite(from)?side+(from-side)*fraction:side
+    const interpolate=fraction&&Number.isFinite(from)
+    const lateral=interpolate&&Number.isFinite(side)?side+(from-side)*fraction:side
     const turn=!index&&fraction&&Number.isFinite(approach.yaw)?approach.yaw-yaw:0
     const heading=turn?yaw+Math.atan2(Math.sin(turn),Math.cos(turn))*fraction:yaw
-    const roadPose=road&&[road.x,road.z,road.rx,road.rz].every(Number.isFinite)?{x:road.x,z:road.z,rx:road.rx,rz:road.rz}:undefined
+    const roadPose=finishRoadPose(road)
     const crossedLine=previousDistance<line&&distance>=line
     const crossing=crossedLine&&(vehicle.finishTime===sim.clock||vehicle.finishTime>stepStart)
-    return {side:lateral,speed,yaw:heading,road:roadPose,crossing,crossedLine}
+    const pose={side:lateral,speed,yaw:heading,road:roadPose,crossing,crossedLine}
+    if(interpolate&&!Number.isFinite(side))pose.fromSide=from
+    return pose
   })
 }
 
@@ -2406,7 +2603,7 @@ export function raceFinishPosition(sim){
     if(!Number.isFinite(sim.progress))return null
     let position=1
     for(const rival of sim.rivals){
-      if(!liveRankKnown(rival,sim.clock))return null
+      if(rival?.finished!==true&&!liveRankKnown(rival,sim.clock))return null
       if(rival.finished||rival.distance>sim.progress)position++
     }
     return position
@@ -2416,15 +2613,19 @@ export function raceFinishPosition(sim){
 }
 
 export function raceFieldSize(sim){
-  const finishers=sim.finished?raceLaps.get(sim)?.[2]?.finishers:null
-  return finishers?.length??(sim.rivals?.length??0)+1
+  const last=sim.finished?raceLaps.get(sim)?.[eventLaps(sim)-1]:null
+  return last?.finishers?.length??last?.poses?.length??(sim.rivals?.length??0)+1
 }
 
 function pendingSummary(entries){
-  let pending=0,lapped=0,missing=0,unknown=0
+  let pending=0,lapped=0,missing=0,unknown=0,reported=0
   let closest
   for(const entry of entries){
-    if(entry.unconfirmed){unknown++;continue}
+    if(entry.unconfirmed){
+      unknown++
+      if(entry.reportedFinish)reported++
+      continue
+    }
     if(!entry.driver||entry.finished)continue
     pending++
     if(entry.lapsBehind==null)missing++
@@ -2439,8 +2640,9 @@ function pendingSummary(entries){
   if(lapped)groups.push(`已被套圈 ${lapped} 人`)
   if(missing)groups.push(`余程未知 ${missing} 人`)
   const completed=entries.length-pending-unknown
-  const field=unknown?`共 ${entries.length} 人，含你在内 ${completed} 人已确认冲线，${pending} 人未冲线，${unknown} 人记录待确认`:''
-  return {pending,missing,closest,groups:groups.join('，'),unknown,completed,field}
+  const waiting=unknown-reported
+  const field=unknown?['共 '+entries.length+' 人','含你在内 '+(completed+reported)+' 人已冲线',reported&&'其中 '+reported+' 人用时待确认',pending+' 人未冲线',waiting&&waiting+' 人冲线状态待确认'].filter(Boolean).join('，'):''
+  return {pending,missing,closest,groups:groups.join('，'),unknown,reported,completed,field,lapped}
 }
 
 function laterFinishers(entries,player){
@@ -2476,20 +2678,21 @@ export function possibleRank(first,unknown,fieldSize,compact=false){
 export function raceFinishStatus(sim){
   const last=finishRecord(sim)
   if(sim.finished&&last?.status)return last.status
-  const entries=last?.finishers??rankedDrivers(sim,last?.distances)
-  if(!entries)return {position:null,pending:Array.isArray(sim.rivals)?sim.rivals.filter(rival=>rival?.finished===false).length:0,uncertain:true,decision:''}
+  const entries=last?last.finishers:rankedDrivers(sim)
+  if(!entries)return {position:null,pending:last?0:Array.isArray(sim.rivals)?sim.rivals.filter(rival=>rival?.finished===false).length:0,uncertain:true,decision:''}
   const index=entries.findIndex(entry=>!entry.driver)
   if(!sim.finished){
-    const unknown=entries.filter(entry=>entry.unconfirmed).length
+    const {reported,unknown:unconfirmed,completed,knownPending}=liveSummary(entries)
+    const unknown=unconfirmed-reported
     const uncertain=unknown>0
-    const position=uncertain?null:index+1
-    const rankRange=possibleRank(index+1,unknown,entries.length)
-    const compactRange=possibleRank(index+1,unknown,entries.length,true)
-    const pending=entries.filter(entry=>entry.driver&&!entry.finished&&!entry.unconfirmed).length
-    const first=!uncertain&&entries[0].finished?leaderSummary(entries,entries[index],sim.path.track.length):''
-    return {position,pending,groups:'',pursuit:'',uncertain,unknown,rankRange,compactRange,decision:'',first}
+    const position=uncertain?null:index+1+reported
+    const rankRange=possibleRank(index+1+reported,unknown,entries.length)
+    const compactRange=possibleRank(index+1+reported,unknown,entries.length,true)
+    const pending=entries.length-1-completed-unconfirmed+knownPending
+    const first=entries[0].finished&&unconfirmed===knownPending?leaderSummary(entries,entries[index],sim.path.track.length,sim):''
+    return {position,pending,groups:'',pursuit:'',uncertain,unknown,reported,rankRange,compactRange,decision:'',first}
   }
-  const {pending,groups,closest,missing,unknown,field}=pendingSummary(entries)
+  const {pending,groups,closest,missing,unknown,reported,field}=pendingSummary(entries)
   const uncertain=unknown>0
   const rankRange=possibleRank(index+1,unknown,entries.length)
   const compactRange=possibleRank(index+1,unknown,entries.length,true)
@@ -2500,21 +2703,25 @@ export function raceFinishStatus(sim){
     position===1&&entries[1]?.finished&&!decision?`领先第二名 ${gapTime(timeDifference(entries[1].time,entries[0].time))}`:''
   const stage=closest?pendingStage(closest,sim.path.track.length):''
   const lapped=closest?.lapsBehind?`被你套 ${closest.lapsBehind} 圈，尚有 ${closest.unfinished} 圈未完成，`:''
-  const provisional=closest&&!missing&&!uncertain?entries.indexOf(closest)+1:0
-  const remaining=provisional?`约剩 ${distanceGap(-closest.gap,sim.path.track.length)}`:''
-  const pursuit=provisional?`暂列 P${provisional} 的对手 ${closest.driver} ${lapped}${stage?stage+'，':''}${remaining}`:''
-  const compactPursuit=provisional?`暂 P${provisional} ${remaining}`:''
+  const firstPending=closest?entries.indexOf(closest)+1+reported:0
+  const unresolved=missing+unknown-reported
+  const provisional=unresolved?0:firstPending
+  const range=firstPending&&!provisional?possibleRank(firstPending,unresolved,entries.length,true):''
+  const remaining=closest?'约剩 '+distanceGap(-closest.gap,sim.path.track.length):''
+  const label=provisional?'暂列 P'+provisional+' 的对手 '+closest.driver:closest?'对手 '+closest.driver+'（'+range+'）':''
+  const pursuit=closest?label+' '+lapped+(stage?stage+'，':'')+remaining:''
+  const compactPursuit=closest?(provisional?'暂 P'+provisional:'对手 '+closest.driver)+' '+remaining:''
   const lapPursuit=provisional&&closest.lapsBehind?`暂 P${provisional} 被套${closest.lapsBehind}圈 · ${closest.unfinished}圈未完`:''
   const movement=gridChange(sim,position)
   const {adjacent=''}=uncertain?{}:adjacentFinishGap(entries,index)
-  const keyLaps=positionHighlights(raceLaps.get(sim))?.text
+  const keyLaps=positionHighlights(raceLaps.get(sim),eventLaps(sim))?.text
   const lastExchange=last?.exchange?`末圈${netPositionLabel(last.net)}，${last.exchange}`:''
   const finalMove=last?.exchange?`末圈${last.net?netPositionLabel(last.net):'有换位，名次不变'}`:''
-  const sharedLine=provisional?rivalLineGap(sim,closest.driver,true):''
+  const sharedLine=closest?rivalLineGap(sim,closest.driver,true):''
   const pursuitLine=sharedLine?`与对手 ${closest.driver} 最近一次共同过线，${sharedLine}`:''
   const {later='',laterLabel='',coveredByDecision}=laterFinishers(entries,entries[index])
   const margin=position===1&&provisional===2?`冲线时领先约 ${distanceGap(-closest.gap,sim.path.track.length)}`:''
-  const status={position,pending,groups,pursuit,compactPursuit,lapPursuit,pursuitLine,uncertain,unknown,rankRange,compactRange,field,decision,compactDecision,closeFinish,confirmedGap,first,adjacent,movement,keyLaps,lastExchange,finalMove,later,laterLabel,coveredByDecision,margin}
+  const status={position,pending,groups,pursuit,compactPursuit,lapPursuit,pursuitLine,uncertain,unknown,reported,rankRange,compactRange,field,decision,compactDecision,closeFinish,confirmedGap,first,adjacent,movement,keyLaps,lastExchange,finalMove,later,laterLabel,coveredByDecision,margin}
   if(last?.finishers)last.status=Object.freeze(status)
   return status
 }
@@ -2555,14 +2762,18 @@ function finishDecision(entries,index,uncertain){
 }
 
 export function raceFinishDistance(sim,index){
-  const last=finishRecord(sim,index)
+  return finishDistanceFor(sim,index,finishRecord(sim,index))
+}
+
+function finishDistanceFor(sim,index,last){
   const entry=last?.byDriver?.[index+1]
-  if(entry&&!entry.finished&&entry.lapsBehind==null)return
+  if(entry?.simultaneous)return entry.distance
+  if(entry&&!entry.finished&&!entry.reportedFinish&&entry.lapsBehind==null)return
   if(last?.finishers&&!entry)return
-  const time=entry?entry.time:raceFinishTime(sim,index)
+  const time=entry?entry.time:finishTimeFor(sim,index,last)
   if(!entry&&sim.finished&&time==null)return
-  if(sim.finished&&time!=null&&time===(last?.crossing??sim.clock)){
-    const line=3*sim.path?.track?.length
+  if(sim.finished&&time!=null&&Math.abs(time-(last?.crossing??sim.clock))<=1e-9){
+    const line=eventLaps(sim)*sim.path?.track?.length
     if(Number.isFinite(line)&&line>0)return line
   }
   const distance=last?last.distances?.[index]:sim.finished?undefined:sim.rivals?.[index]?.distance
@@ -2570,17 +2781,35 @@ export function raceFinishDistance(sim,index){
 }
 
 export function raceFinishPose(sim,index){
-  const poses=raceLaps.get(sim)?.[2]?.poses
-  if(poses)return poses[index+1]
+  return finishPoseFor(sim,index,finishRecord(sim,index))
+}
+
+function finishPoseFor(sim,index,last){
+  if(last)return last.poses?.[index+1]
+  if(sim.finished&&index>=0)return
   return index<0?sim:sim.rivals?.[index]
 }
 
 export function raceFinishTime(sim,index){
-  const byDriver=finishRecord(sim,index)?.byDriver
-  if(byDriver)return byDriver[index+1]?.time
+  return finishTimeFor(sim,index,finishRecord(sim,index))
+}
+
+function finishTimeFor(sim,index,last){
+  if(last)return index===-1?last.crossing:last.byDriver?.[index+1]?.time
   if(index===-1&&sim.finished)return sim.clock
   const rival=sim.rivals?.[index]
   if(rival?.finished&&finishTimeKnown(rival,sim.clock))return rival.finishTime
+}
+
+export function finishMapDriver(sim,index,driver={}){
+  const last=finishRecord(sim,index)
+  driver.pose=finishPoseFor(sim,index,last)
+  driver.time=finishTimeFor(sim,index,last)
+  if(index>=0){
+    driver.marker=finishMarkerFor(sim,index,last)
+    driver.distance=finishDistanceFor(sim,index,last)
+  }
+  return driver
 }
 
 function finalCorner(track){
@@ -2609,11 +2838,11 @@ function finalCorner(track){
 }
 
 export function finalCornerApproach(sim,track=sim.path?.track){
-  if(!sim.settings?.race||sim.finished||sim.lap!==3||!track||!Number.isFinite(sim.progress)||sim.progress<2*track.length||sim.progress>=3*track.length||reverseMotion(sim))return null
+  if(!sim.settings?.race||sim.finished||sim.lap!==eventLaps(sim)||!track||!Number.isFinite(sim.progress)||sim.progress<(eventLaps(sim)-1)*track.length||sim.progress>=eventLaps(sim)*track.length||reverseMotion(sim))return null
   const corner=finalCorner(track)
   if(!corner?.directed)return null
-  const start=2*track.length
-  const point=corner.atFinish?3*track.length:start+corner.apex
+  const start=(eventLaps(sim)-1)*track.length
+  const point=corner.atFinish?eventLaps(sim)*track.length:start+corner.apex
   if(sim.progress>=point||sim.progress<start+corner.prior)return null
   const apex=corner.entry==null||sim.progress>=start+corner.entry
   const distance=(apex?point:start+corner.entry)-sim.progress
@@ -2630,17 +2859,17 @@ export function finalCornerGuide(sim,track=sim.path?.track){
 }
 
 export function raceRunIn(sim,track=sim.path?.track){
-  if(!sim.settings?.race||sim.finished||sim.lap!==3||!Number.isFinite(track?.length)||track.length<=0||!Number.isFinite(sim.progress)||sim.progress<2*track.length)return Infinity
-  const remaining=3*track.length-sim.progress
+  if(!sim.settings?.race||sim.finished||sim.lap!==eventLaps(sim)||!Number.isFinite(track?.length)||track.length<=0||!Number.isFinite(sim.progress)||sim.progress<(eventLaps(sim)-1)*track.length)return Infinity
+  const remaining=eventLaps(sim)*track.length-sim.progress
   if(!(remaining>0))return Infinity
   const corner=finalCorner(track)
-  if(corner&&!corner.atFinish&&sim.progress>=2*track.length+corner.apex)return remaining
+  if(corner&&!corner.atFinish&&sim.progress>=(eventLaps(sim)-1)*track.length+corner.apex)return remaining
   if(remaining>100||corner?.directed)return Infinity
   return remaining
 }
 
 export function raceLapIssue(sim,number=sim.lap){
-  if(!sim.settings?.race||!Number.isSafeInteger(number)||number<1||number>3)return ''
+  if(!sim.settings?.race||!Number.isSafeInteger(number)||number<1||number>eventLaps(sim))return ''
   const laps=raceLaps.get(sim)
   const recorded=laps?.[number-1]
   if(recorded?.valid!=null)return recorded.valid?'':recorded.issue||''
@@ -2661,9 +2890,32 @@ function raceLapValidity(lap){
 
 function finishRecord(sim,index){
   const laps=raceLaps.get(sim)
-  const recorded=laps?.[2]
-  if(recorded?.pendingFinish&&(index==null||recorded.byDriver[index+1]?.unconfirmed))confirmFinishRecords(sim,laps,recorded,index)
+  const recorded=laps?.[eventLaps(sim)-1]
+  if(recorded?.pendingFinish&&(index==null||needsFinishRecord(recorded,recorded.byDriver[index+1])))confirmFinishRecords(sim,laps,recorded,index)
   return recorded
+}
+
+function needsFinishRecord(recorded,entry){
+  if(!entry?.driver)return false
+  if(entry.unconfirmed||!Number.isFinite(recorded.poses[entry.driver]?.side))return true
+  return recorded.distances&&!entry.simultaneous&&entry.time!==recorded.crossing&&!Number.isFinite(recorded.distances[entry.driver-1])
+}
+
+function completedCrossings(times,crossing,finish){
+  if(!times)return []
+  return times.map(time=>time>0&&time<=crossing&&(finish==null||time<finish)?time:undefined)
+}
+
+function repeatedCrossings(sim,finish,index){
+  if(finish)return finish.repeated?.[index]
+  const records=rivalCrossings.get(sim.rivals?.[index])
+  if(records?.sim===sim)return records.repeated
+}
+
+function sameFinishStep(rival,prior){
+  if(!prior)return true
+  return (!Number.isFinite(prior.distance)||prior.distance===rival.distance)&&
+    (!Number.isFinite(prior.previousDistance)||prior.previousDistance===rival.previousDistance)
 }
 
 function confirmFinishRecords(sim,laps,recorded,index){
@@ -2671,40 +2923,95 @@ function confirmFinishRecords(sim,laps,recorded,index){
   if(!pending||!sim.finished||sim.clock!==recorded.crossing||sim.resetSerial!==recorded.serial||sim.path?.track?.length!==pending.length)return
   if(!Array.isArray(sim.rivals)||sim.rivals.length!==pending.drivers.length)return
   const available=entry=>{
-    if(!entry.unconfirmed)return false
+    if(!needsFinishRecord(recorded,entry))return false
     const rival=sim.rivals[entry.driver-1]
-    if(rival?.finished===true)return finishTimeKnown(rival,recorded.crossing+pending.remaining)
-    return rival?.finished===false
+    if(entry.unconfirmed&&!entry.reportedFinish)return typeof rival?.finished==='boolean'
+    if(rival?.finished!==(entry.finished||!!entry.reportedFinish)||entry.finished&&rival.finishTime!==entry.time)return false
+    if(entry.reportedFinish&&finishTimeKnown(rival,recorded.crossing+pending.remaining))return true
+    const path=pending.paths[entry.driver-1]
+    if(!sameFinishStep(rival,path))return false
+    if(!Number.isFinite(recorded.poses[entry.driver]?.side)&&Number.isFinite(rival.side))return true
+    if(!recorded.distances||Number.isFinite(recorded.distances[entry.driver-1]))return false
+    return !Number.isFinite(path?.distance)&&Number.isFinite(rival.distance)||
+      pending.remaining>0&&!Number.isFinite(path?.previousDistance)&&Number.isFinite(rival.previousDistance)
   }
   if(index==null?!recorded.finishers.some(available):!available(recorded.byDriver[index+1]))return
   if(pending.drivers.some((rival,slot)=>rival!=null&&rival!==sim.rivals[slot]))return
+  const end=recorded.crossing+pending.remaining
   for(const entry of recorded.finishers){
     if(!available(entry))continue
     const {driver}=entry,rival=sim.rivals[driver-1]
     pending.drivers[driver-1]=rival
-    const pose=recorded.poses?.[driver]
-    if(pose?.crossedLine)pose.crossing=rival.finished&&(rival.finishTime===recorded.crossing||rival.finishTime>pending.stepStart)
+    const initial=pending.paths[driver-1]
+    const sameStep=sameFinishStep(rival,initial)
+    const path=sameStep?crossingSnapshot(rival,initial):initial
+    if(sameStep)pending.paths[driver-1]=path
+    const saved=recorded.crossings[driver-1]??=[]
+    const awaiting=rival.finished&&!finishTimeKnown(rival,end)
+    if(sameStep&&recorded.distances&&!Number.isFinite(recorded.distances[driver-1])){
+      const distances=crossingDistances({rivals:[path],clock:end},pending.remaining,pending.dt)
+      if(Number.isFinite(distances?.[0]))recorded.distances[driver-1]=distances[0]
+    }
+    if(sameStep&&recorded.distances&&Number.isFinite(pending.dt)&&pending.dt>0){
+      recordRivalCrossings(sim,pending.dt,end,new Map([[path,rival]]))
+      const finish=rival.finished&&!awaiting?rival.finishTime:undefined
+      const added=completedCrossings(rivalLapTimes(sim,null,driver-1),recorded.crossing,finish)
+      added.forEach((time,slot)=>{
+        if(time>pending.stepStart)saved[slot]??=time
+      })
+      const repeated=recorded.repeated[driver-1]??=[]
+      const repeats=completedCrossings(repeatedCrossings(sim,null,driver-1),recorded.crossing,finish)
+      repeats.forEach((time,slot)=>{
+        if(time>pending.stepStart&&time>saved[slot])repeated[slot]??=time
+      })
+    }
+    const pose=recorded.poses[driver]??={}
+    if(sameStep){
+      if(!Number.isFinite(pose.side)&&Number.isFinite(rival.side)){
+        pose.side=Number.isFinite(pose.fromSide)?rival.side+(pose.fromSide-rival.side)*pending.remaining/pending.dt:rival.side
+        delete pose.fromSide
+      }
+      for(const field of ['speed','yaw']){
+        if(!Number.isFinite(pose[field])&&Number.isFinite(rival[field]))pose[field]=rival[field]
+      }
+      pose.road??=finishRoadPose(rival.road)
+    }
+    pose.crossedLine||=path.previousDistance<eventLaps(sim)*pending.length&&path.distance>=eventLaps(sim)*pending.length
+    if(awaiting){
+      recorded.byDriver[driver]={driver,finished:false,unconfirmed:true,reportedFinish:true,issue:'已冲线，用时待确认'}
+      continue
+    }
+    pose.crossing=pose.crossedLine&&rival.finished&&(rival.finishTime===recorded.crossing||rival.finishTime>pending.stepStart)
+    if(rival.finished){
+      recorded.crossings[driver-1]=completedCrossings(saved,recorded.crossing,rival.finishTime)
+      recorded.repeated[driver-1]=completedCrossings(recorded.repeated[driver-1],recorded.crossing,rival.finishTime)
+    }
     recorded.byDriver[driver]=rival.finished?{driver,finished:true,time:rival.finishTime}:
-      pendingAtFinish(driver,recorded.distances?.[driver-1],pending.length,recorded.crossing,recorded.crossings?.[driver-1])
+      pendingAtFinish(driver,recorded.distances?.[driver-1],pending.length,recorded.crossing,recorded.crossings?.[driver-1],eventLaps(sim))
   }
   recorded.finishers=recorded.byDriver.slice().sort(compareDrivers)
   delete recorded.status
-  if(recorded.finishers.some(entry=>entry.unconfirmed))return
-  delete recorded.pendingFinish
+  if(pending.paths.every(path=>typeof path?.finished==='boolean'))captureRaceLeader(sim,pending.startProgress,pending.dt,pending.remaining,pending)
+  if(!recorded.finishers.some(entry=>needsFinishRecord(recorded,entry)))delete recorded.pendingFinish
+  if(recorded.position!=null||recorded.finishers.some(entry=>entry.unconfirmed))return
   recorded.ahead=recorded.finishers.filter(entry=>entry.finished&&entry.time<recorded.crossing).map(entry=>entry.driver)
   recorded.position=recorded.ahead.length+1
   recorded.net=positionDelta(recorded.prior,recorded.position)
-  recorded.exchange=laps[1]?.ahead?positionExchange(laps[1].ahead,recorded.ahead):''
+  const prior=eventLaps(sim)===1?startingOrder(sim):laps[eventLaps(sim)-2]
+  recorded.exchange=prior?.ahead?positionExchange(prior.ahead,recorded.ahead):''
 }
 
 export function recordRaceLap(sim,remaining,dt,startProgress){
   if(!sim?.settings)return
   const complete=completeLapRecord(sim)
-  if(!complete&&!(sim.settings.race&&Number.isFinite(sim.clock)&&sim.clock>0))return
   const number=completedLapNumber(sim)
   if(!Number.isSafeInteger(number)||number<1)return
+  if(!complete){
+    if(!Number.isFinite(sim.clock)||sim.clock<=0)return
+    if(!sim.settings.race&&sim.lastValid!==false)return rememberMissingLap(sim,number,remaining,dt)
+  }
   if(!sim.settings.race)return recordTimedLap(sim,number,remaining,dt,startProgress)
-  if(number>3)return
+  if(number>eventLaps(sim))return
   let laps=raceLaps.get(sim)
   if(!laps){
     laps=[]
@@ -2712,12 +3019,14 @@ export function recordRaceLap(sim,remaining,dt,startProgress){
   }
   const recorded=laps[number-1]
   if(recorded){
+    if(recorded.pendingOrder)confirmCrossingOrder(sim,recorded)
     if(recorded.pendingFinish)confirmFinishRecords(sim,laps,recorded)
-    if(recorded.valid==null&&complete&&recorded.crossing===(sim.finished?sim.clock:sim.clock-remaining)){
+    const missing=recorded.valid==null||recorded.valid===false&&sim.lastValid===false&&!(Number.isFinite(recorded.time)&&recorded.time>0)
+    if(missing&&complete&&recorded.crossing===(sim.finished?sim.clock:sim.clock-remaining)){
       recorded.time=sim.last
-      recorded.issue=raceLapIssue(sim,number)
+      recorded.issue=recorded.issue||raceLapIssue(sim,number)
       recorded.valid=sim.lastValid
-      if(laps[2]?.status)delete laps[2].status
+      if(laps[eventLaps(sim)-1]?.status)delete laps[eventLaps(sim)-1].status
     }
     return
   }
@@ -2727,27 +3036,33 @@ export function recordRaceLap(sim,remaining,dt,startProgress){
   const finishers=sim.finished?rankedDrivers(sim,distances,distances?remaining:0):undefined
   const byDriver=finishers?[]:undefined
   if(finishers)for(const entry of finishers)byDriver[entry.driver]=entry
-  const poses=finishers?finishPoses(sim,line,remaining,dt):undefined
+  const poses=sim.finished?finishPoses(sim,line,remaining,dt):undefined
   if(finishers&&!raceLeaders.has(sim))captureRaceLeader(sim,startProgress,dt,remaining)
   const ahead=finishers?finishers.filter(entry=>entry.finished&&entry.time<sim.clock).map(entry=>entry.driver):[]
-  const {position,estimate}=sim.finished?
+  const {position,estimate,missingDrivers}=sim.finished?
     {position:finishers&&!finishers.some(entry=>entry.unconfirmed)?finishers.findIndex(entry=>!entry.driver)+1:null}:
     positionAtLine(sim,line,remaining,dt,ahead)
-  const previous=number===1?startingPositions.get(sim):laps[number-2]
+  const previous=number===1?startingOrder(sim):laps[number-2]
   const prior=previous?.position
   const net=positionDelta(prior,position)
   const crossing=sim.finished?sim.clock:distances?sim.clock-remaining:undefined
   const order=position===ahead.length+1&&Number.isFinite(crossing)&&(finishers||Number.isFinite(line)&&line>0&&Number.isFinite(dt)&&dt>0)?ahead:undefined
   const exchange=order&&previous?.ahead?positionExchange(previous.ahead,order):''
-  const leaderFinished=position?finishersAtLine(sim,crossing):undefined
+  const leaderFinished=finishersAtLine(sim,crossing)
   const valid=complete||sim.lastValid===false?sim.lastValid:null
   const issue=valid===false?raceLapIssue(sim,number):''
-  const crossings=finishers?sim.rivals.map(rival=>{
-    const records=rivalCrossings.get(rival)
-    return records?.sim===sim?records.times.slice():[]
-  }):undefined
-  laps[number-1]={time:sim.last,valid,issue,position,estimate,prior,net,ahead:order,exchange,crossing,leaderFinished,distances,finishers,byDriver,poses,crossings,serial:sim.resetSerial}
-  if(finishers&&position==null)laps[number-1].pendingFinish={drivers:sim.rivals.slice(),length:sim.path.track.length,remaining:distances?remaining:0,stepStart:sim.clock+remaining-dt}
+  const crossings=finishers?sim.rivals.map((rival,index)=>completedCrossings(rivalLapTimes(sim,null,index),crossing,byDriver[index+1].time)):undefined
+  const repeated=finishers?sim.rivals.map((rival,index)=>completedCrossings(repeatedCrossings(sim,null,index),crossing,byDriver[index+1].time)):undefined
+  laps[number-1]={isFinal:!!sim.finished,time:sim.last,valid,issue,position,estimate,missingDrivers,prior,net,ahead:order,exchange,crossing,leaderFinished,distances,finishers,byDriver,poses,crossings,repeated,serial:sim.resetSerial}
+  if((missingDrivers||leaderFinished?.missingTimes.length)&&distances&&Number.isFinite(crossing)&&Number.isFinite(line)&&line>0&&dt>0&&Number.isFinite(dt)){
+    laps[number-1].pendingOrder={lap:sim.lap,clock:sim.clock,length:sim.path.track.length,line,remaining,dt,drivers:sim.rivals.slice(),rivals:sim.rivals.map(rival=>crossingSnapshot(rival)),previous:previous?.ahead}
+  }
+  if(finishers&&finishers.some(entry=>needsFinishRecord(laps[number-1],entry))){
+    laps[number-1].pendingFinish={
+      drivers:sim.rivals.slice(),paths:sim.rivals.map(rival=>crossingSnapshot(rival)),length:sim.path.track.length,
+      progress:sim.progress,startProgress,dt,remaining:distances?remaining:0,stepStart:sim.clock+remaining-dt
+    }
+  }
 }
 
 function positionExchange(previous,current){
@@ -2779,14 +3094,14 @@ function crossingPosition(lap,number){
     const estimate=crossingEstimate(lap)
     return ' · 名次待确认'+(estimate?' · '+estimate:'')
   }
-  const place=number===3?'冲线':'过线'
+  const place=lap?.isFinal?'冲线':'过线'
   const start=number===1?'发车':'上圈过线'
   const change=net==null?'':net===0?' · 名次不变':` · 较${start}${netPositionLabel(net)}`
   return ` · ${place} P${position}${change}`
 }
 
-function positionHighlights(laps){
-  if(laps?.length!==3||laps[0]?.net==null||laps[1]?.net==null||laps[2]?.net==null)return
+function positionHighlights(laps,total){
+  if(!laps?.length||laps.length!==total||Array.from(laps).some(lap=>lap?.net==null))return
   const largest=Math.max(...laps.map(lap=>Math.abs(lap.net)))
   if(!largest)return
   const numbers=laps.flatMap((lap,index)=>Math.abs(lap.net)===largest?[index+1]:[])
@@ -2795,7 +3110,7 @@ function positionHighlights(laps){
 }
 
 function gridChange(sim,position){
-  const grid=startingPositions.get(sim)
+  const grid=startingOrder(sim)
   if(grid?.estimate&&position)return `发车名次待确认，${grid.estimate}`
   const start=grid?.position
   const net=positionDelta(start,position)
@@ -2803,7 +3118,7 @@ function gridChange(sim,position){
   if(net)return `较发车 P${start} ${netPositionLabel(net)}`
   const laps=raceLaps.get(sim)
   if(laps?.some(lap=>lap.position&&lap.position!==start))return `回到发车名次 P${start}`
-  if(sim.finished&&laps?.[0]?.net===0&&laps[1]?.net===0&&laps[2]?.net===0)return `三圈过线均为发车名次 P${start}`
+  if(sim.finished&&laps?.length===eventLaps(sim)&&Array.from(laps).every(lap=>lap?.net===0))return (eventLaps(sim)===3?'三圈':eventLaps(sim)+' 圈')+'过线均为发车名次 P'+start
   return sim.finished?`与发车名次 P${start} 相同`:''
 }
 
@@ -2818,20 +3133,25 @@ function raceClock(milliseconds){
   return `${minutes}:${whole}.${String(milliseconds%1000).padStart(3,'0')}`
 }
 
-function lapLeader(lap,index,length){
-  if(index>=2||!lap.distances?.length||!Number.isSafeInteger(lap.position)||!(length>0))return ''
+function lapLeader(lap,index,length,sim){
+  if(index>=eventLaps(sim)-1)return ''
   if(lap.leaderFinished){
-    const {count,elapsed}=lap.leaderFinished
-    const since=elapsed===0?'，首车恰好冲线':`，距首车冲线已过 ${gapTime(elapsed)}`
-    return `当时 ${count} 名对手已冲线${since} · 你还剩 ${2-index} 圈`
+    const {count,elapsed,leaders,uncertain,missingTimes}=lap.leaderFinished
+    const timing=missingTimes.length?'对手 '+missingTimes.join('、')+' 已冲线，用时待确认':''
+    if(!count)return timing+' · 你还剩 '+(eventLaps(sim)-1-index)+' 圈'
+    const source=`对手 ${leaders.join('、')}`
+    const since=elapsed===0?`${source} 恰好冲线`:`${source} ${uncertain?'在已确认的车手中':''}最早冲线，已过 ${gapTime(elapsed)}`
+    return ['当时'+(uncertain?'至少':'')+' '+count+' 名对手已冲线，'+since,timing,'你还剩 '+(eventLaps(sim)-1-index)+' 圈'].filter(Boolean).join(' · ')
   }
+  if(!lap.distances?.length||!Number.isSafeInteger(lap.position)||!(length>0))return ''
   const line=(index+1)*length
   const first=Math.max(...lap.distances)
   if(!Number.isFinite(first))return ''
+  const tolerance=Math.max(1e-6,Math.abs(line)*1e-9)
   const drivers=lap.distances.flatMap((distance,slot)=>distance===first?[slot+1]:[]).join('、')
   if(lap.position>1)return first>line?`过线时距领跑车 ${drivers} ${distanceGap(first-line,length)}`:''
-  if(first>line)return ''
-  if(first===line)return `过线时与对手 ${drivers} 进度相同`
+  if(first>line+tolerance)return ''
+  if(Math.abs(first-line)<=tolerance)return `过线时与对手 ${drivers} 进度相同`
   return `过线时领先对手 ${drivers} ${distanceGap(line-first,length)}`
 }
 
@@ -2839,9 +3159,24 @@ function returnedBeforeLine(lap,driver,line){
   return lap.distances?.[driver-1]<line-Number.EPSILON*line*8
 }
 
+function simultaneousCrossing(sim,lap,index){
+  if(index>=eventLaps(sim)-1||!(lap.crossing>0)||!Number.isFinite(lap.crossing)||!lap.distances?.length)return ''
+  const finish=sim.finished?raceLaps.get(sim)?.[eventLaps(sim)-1]:null
+  const line=(index+1)*sim.path?.track?.length
+  if(!Number.isFinite(line)||line<=0)return ''
+  const tied=[]
+  const tolerance=Math.max(1e-6,Math.abs(line)*1e-9)
+  for(let slot=0;slot<lap.distances.length;slot++){
+    const crossing=rivalLapTimes(sim,finish,slot)?.[index]
+    if(!Number.isFinite(lap.distances[slot])||Math.abs(lap.distances[slot]-line)>tolerance||!Number.isFinite(crossing)||Math.abs(crossing-lap.crossing)>1e-9)continue
+    tied.push(slot+1)
+  }
+  return tied.length?`与对手 ${tied.join('、')} 同时过线，按规则你排在这些对手前面`:''
+}
+
 function lapLeaderTime(sim,lap,index){
-  if(index>=2||!Number.isFinite(lap.crossing)||!lap.position||!lap.distances?.length||lap.distances.length!==raceFieldSize(sim)-1)return ''
-  const finish=sim.finished?raceLaps.get(sim)?.[2]:null
+  if(index>=eventLaps(sim)-1||!Number.isFinite(lap.crossing)||!lap.position||!lap.distances?.length||lap.distances.length!==raceFieldSize(sim)-1)return ''
+  const finish=sim.finished?raceLaps.get(sim)?.[eventLaps(sim)-1]:null
   const cutoff=finish?.crossing??sim.clock
   const line=(index+1)*sim.path?.track?.length
   if(!(line>0))return ''
@@ -2860,9 +3195,9 @@ function lapLeaderTime(sim,lap,index){
     if(time<first){first=time;drivers.length=0}
     if(time===first)drivers.push(rivalIndex+1)
   }
-  if(!drivers.length||lap.position>1&&first>=lap.crossing)return ''
+  if(!drivers.length||lap.position>1&&first>=lap.crossing&&Math.abs(first-lap.crossing)>1e-9)return ''
   const fastest=drivers.join('、')
-  if(first===lap.crossing)return `与对手 ${fastest} 同时过线`
+  if(Math.abs(first-lap.crossing)<=1e-9)return ''
   const change=formatChange(timeDifference(lap.crossing,first),'早','晚')
   if(first<lap.crossing){
     const behind=drivers.filter(driver=>returnedBeforeLine(lap,driver,line))
@@ -2887,10 +3222,10 @@ function raceLapChange(laps,number){
 function lapReview(sim){
   const laps=raceLaps.get(sim)
   if(!laps)return ''
-  const highlights=sim.finished?positionHighlights(laps):null
+  const highlights=sim.finished?positionHighlights(laps,eventLaps(sim)):null
   const best=laps.reduce((fastest,lap)=>lap.valid?Math.min(fastest,lap.time):fastest,Infinity)
   const firstBest=laps.findIndex(lap=>lap?.valid&&lap.time===best)
-  const completed=sim.finished?3:laps.length
+  const completed=sim.finished?eventLaps(sim):laps.length
   const incomplete=laps.filter(lap=>lap.valid!=null).length<completed
   const bestLabel=incomplete?'已确认有效圈中最快':'你的本场最佳'
   const items=Array.from({length:completed},(_,index)=>{
@@ -2902,9 +3237,12 @@ function lapReview(sim){
     const key=highlights?.numbers.includes(index+1)
     const badge=key?`<strong>${highlights.numbers.length>1?'并列':''}关键圈 · 净变化最大</strong>`:''
     const movement=net!=null?netPositionLabel(net):position?`${index?'上圈过线':'发车'}名次未知`:crossingEstimate(lap)
-    const interval=lapLeader(lap,index,sim.path?.track?.length)
+    const tied=simultaneousCrossing(sim,lap,index)
+    const interval=tied&&position===1?'':lapLeader(lap,index,sim.path?.track?.length,sim)
     const crossing=lapLeaderTime(sim,lap,index)
-    const relation=[movement,lap.exchange,badge,interval,crossing].filter(Boolean).map(text=>`<span>${text}</span>`).join('')
+    const missing=lap.missingDrivers?`过线时对手 ${lap.missingDrivers.join('、')} 的记录不全`:''
+    const clock=position&&!Number.isFinite(lap.crossing)?'过线名次已确认，过线时刻缺失':''
+    const relation=[movement,missing,clock,lap.exchange,badge,interval,crossing,tied].filter(Boolean).map(text=>'<span>'+text+'</span>').join('')
     return `<li${time===best&&valid?' class="fastest"':''}>第 ${index+1} 圈 <span class="rank-line">${place}</span><b>${formatRaceTime(time)}</b>${status}${relation}</li>`
   }).join('')
   const precision=sameDisplay(laps.filter(lap=>lap.valid).map(lap=>lap.time))?'<div class="lap-notice">圈速显示到毫秒，最佳圈按未舍入的用时确定。</div>':''
@@ -2921,12 +3259,13 @@ function gapTime(seconds){
 function timedReference({latest,previous}){
   const number=`第 ${previous.number} 圈`
   if(latest.returning)return `上次同条件有效圈（${number}）`
-  return latest.skipped?`上次有效圈（${number}）`:number
+  return latest.number>previous.number+1?`上次有效圈（${number}）`:number
 }
 
 function splitRecovery(lap){
-  if(!lap?.recoveredFrom)return ''
-  return lap.returning?' · 恢复同条件对比':' · 恢复完整分段'
+  if(lap?.returning)return ' · 恢复同条件对比'
+  if(lap?.recoveredTime)return lap.segments?' · 已恢复整圈及分段计时':' · 已恢复整圈计时'
+  return lap?.recoveredFrom?' · 恢复完整分段':''
 }
 
 function timedBestLabel(latest,laps){
@@ -2951,16 +3290,15 @@ function timedComparison(laps,showPrevious=true){
   return `${prior} · 较${source}第 ${best.number} 圈${formatChange(best.change)}`
 }
 
-function splitInterruption(lap){
-  return lap.stopped?`第 ${lap.stopped} 段停止采样（${lap.issue}）`:lap.issue||'分段不全'
+function incompleteNotice(lap){
+  if(!lap||lap.segments)return ''
+  const reason=lap.stopped?`第 ${lap.stopped} 段停止采样（${lap.issue}）`:lap.issue||'分段不全'
+  return ` · ${reason}，不计入分段最佳和失时统计`
 }
 
 function referenceNotice(laps){
   const {latest}=laps,reference=splitReference(laps)
-  if(!latest.segments){
-    const reason=splitInterruption(latest)
-    return reason+(reference?`，沿用第 ${reference.number} 圈分段参考`:'，分段参考待建立')
-  }
+  if(!latest.segments)return reference?`沿用第 ${reference.number} 圈分段参考`:'分段参考待建立'
   if(reference===latest)return `第 ${latest.number} 圈${latest.reference?'更新':'建立'}分段参考`
   return `分段参考第 ${reference.number} 圈`
 }
@@ -2968,25 +3306,27 @@ function referenceNotice(laps){
 function splitSourceReview(laps,showPrevious){
   const {latest,best}=laps
   const reference=splitReference(laps)
-  const reason=latest.segments?'':`第 ${latest.number} 圈`
+  if(!latest.segments&&(!reference||reference===best))return ''
   const time=reference&&reference!==latest&&reference!==best?` <b>${formatRaceTime(reference.time)}</b>`:''
   const compared=showPrevious&&reference===latest&&latest.priorBest?.number===best.number
   const difference=reference&&reference!==best&&!compared?` · 参考圈较整圈最佳${segmentChange(reference.time,best.time)}`:''
   if(!showPrevious)return `<span>${reference?`分段参考第 ${reference.number} 圈${time}${difference}`:'尚无完整分段参考'}</span>`
-  return `<span>${reason}${referenceNotice(laps)}${time}${difference}</span>`
+  return `<span>${referenceNotice(laps)}${time}${difference}</span>`
 }
 
 function invalidStreak(laps){
   const {completed,invalid,resets}=laps
   const range=invalid===1?`第 ${completed} 圈无效`:`第 ${completed-invalid+1} 至 ${completed} 圈连续无效`
-  const reason=laps.stopReason?`（${laps.stopReason}）`:''
+  const reason=laps.stopReason&&!(laps.lastReset&&laps.stopReason==='车辆已复位')?`（${laps.stopReason}）`:''
   const stopped=laps.stopped?` · ${invalid===1?'':'最近一圈'}第 ${laps.stopped} 段停止采样${reason}`:''
   const reset=resets&&invalid>1?`（其中 ${resets} 圈曾复位）`:''
   const causes=[laps.outside&&(!stopped||laps.stopReason!=='车辆偏出赛道')?'偏出赛道':'',laps.resetCount>1?`复位 ${laps.resetCount} 次`:laps.lastReset?'曾复位':''].filter(Boolean).join('、')
   const detail=causes?`${stopped?'，':' · '}${invalid>1&&!stopped?'最近一圈':''}${causes}`:''
   const last=laps.omissions?.[0]
   const conditions=last?.number===completed?firstChange(last):''
-  return range+reset+stopped+detail+conditions
+  const time=last?.number===completed?(last.time?formatRaceTime(last.time):'用时未记录'):''
+  const timing=time?` · ${invalid>1&&!stopped?'最近一圈':''}${time}`:''
+  return range+reset+stopped+detail+timing+conditions
 }
 
 export function lapFeedback(sim,personalBest){
@@ -2994,7 +3334,8 @@ export function lapFeedback(sim,personalBest){
   const number=completedLapNumber(sim)
   const completed=`第 ${number} 圈${sim.finished?'（末圈）':''}`
   if(sim.practiceTarget!=null&&sim.lap===2&&!sim.settings.race){
-    const prefix=laps?.practiceReset?'起步段复位不影响本圈 · ':'起步段不计圈速 · '
+    const resets=laps?.practiceResets
+    const prefix=resets>1?`起步段复位 ${resets} 次，不影响本圈 · `:resets?'起步段复位不影响本圈 · ':'起步段不计圈速 · '
     const goal=practiceGoal(sim)
     const run=goal&&!goal.interrupted?practiceRuns.get(goal):null
     let target=''
@@ -3043,7 +3384,7 @@ export function lapFeedback(sim,personalBest){
   const updated=last===splitReference(laps)
   const separate=updated&&last!==laps.best&&laps.best===laps.previous?` · 整圈最佳第 ${laps.best.number} 圈`:''
   const notice=updated?` · ${last.reference?'已更新':'已建立'}分段参考${separate}`:' · '+referenceNotice(laps)
-  if(!last.segments)return summary+notice+nextTarget
+  if(!last.segments)return summary+' · 整圈有效'+incompleteNotice(last)+notice+nextTarget
   if(!last.reference)return summary+` · 末段 ${formatRaceTime(last.segments[2])}`+notice
   const change=formatChange(last.changes[2])
   const basis=updated?`第 ${last.reference} 圈`:`分段参考第 ${last.reference} 圈`
@@ -3065,7 +3406,7 @@ function partialTimes(segments){
 
 function partialReview(number,segments,station){
   if(!segments?.length&&!station)return ''
-  const measured=segments?.length?`${partialTimes(segments)}。仅供复盘，不计入分段最佳。`:''
+  const measured=segments?.length?`${partialTimes(segments)}。仅供复盘。`:''
   return `<span style="flex-basis:100%">第 ${number} 圈停采前 · ${station?station+'。':''}${measured}</span>`
 }
 
@@ -3105,6 +3446,17 @@ function splitLocation(track,index){
   return `${range} · 弯心 ${turns}`
 }
 
+function sectorBestReview(group){
+  const summary=sectorBestSummary(group)
+  if(!summary)return ''
+  const {time,gain,best,sectors,count}=summary
+  const source=sectors.map(({number,seconds},index)=>
+    '第 '+(index+1)+' 段 '+formatRaceTime(seconds)+'（第 '+number+' 圈）').join(' · ')
+  const difference=gain>1e-7?'比实际最快第 '+best.number+' 圈快 '+gapTime(gain):'实际最快第 '+best.number+' 圈已达到这一用时'
+  return '<p style="margin:4px 0 6px"><b>滚动圈理论最快 '+formatRaceTime(time)+'</b> · '+difference+
+    '<br>本场同条件 '+count+' 个完整有效滚动圈 · '+source+'<br>各段用时相加，仅供练习参考。</p>'
+}
+
 function completeSplitReview(laps,track){
   const {lastComplete:last,fastest,splitBest:best}=laps
   const common=best.segments.every((seconds,index)=>splitDifference(seconds,fastest[index].seconds)===0)
@@ -3137,8 +3489,8 @@ function repeatedSplitLoss(recent,reference){
   losses.sort((first,second)=>second.median-first.median)
   const {index,slower,median,typical}=losses[0]
   if(median<=0||median===losses[1].median||slower.length<=sample.length/2)return
-  const numbers=slower.map(lap=>lap.number).reverse().join('、')
-  return {index,numbers,median,typical,count:sample.length,reference:reference.number,seconds:reference.segments[index]}
+  const lapNumbers=records=>records.map(lap=>lap.number).reverse().join('、')
+  return {index,numbers:lapNumbers(slower),sample:lapNumbers(sample),median,typical,count:sample.length,reference:reference.number,seconds:reference.segments[index]}
 }
 
 function focusTarget(focus){
@@ -3151,28 +3503,30 @@ function focusResult(focus,seconds){
 
 function focusReview(sim,laps){
   if(!timingActive(sim))return ''
-  const current=currentSplits.get(sim)
+  const current=timingView(sim)
   const focus=laps?.focus
-  if(!focus||current?.issue||current?.stopped||current&&!sameTimingProfile(sim,current.profile))return ''
+  if(!focus||current?.issue)return ''
   const completed=current?.segments.length??0
   const stage=completed>focus.index?'已通过':completed===focus.index?'当前':'稍后'
   const result=completed>focus.index?focusResult(focus,current.segments[focus.index]):''
-  const evidence=`近 ${focus.count} 个可比圈的中位数慢 ${gapTime(focus.median/1000)}`
+  const scope=focusCutoff(sim,laps)
+  const evidence=`${scope}近 ${focus.count} 个可比圈的中位数慢 ${gapTime(focus.median/1000)}`
   return `<span style="flex-basis:100%"><b>${stage}重点段 · 第 ${focus.index+1} 段</b> · ${evidence} · 第 ${focus.reference} 圈参考 ${formatRaceTime(focus.seconds)}${result}</span>`
 }
 
 function splitLossReview(focus,track){
   if(!focus)return ''
-  const {index,numbers,median,count,reference}=focus
+  const {index,numbers,sample,median,count,reference}=focus
   const location=splitLocation(track,index)
   const section=`第 ${index+1} 段${location?`（${location}）`:''}`
-  return `<div><b>反复失时 · ${section}</b><br>与最快完整圈（第 ${reference} 圈）相比，最近 ${count} 个可比圈中，第 ${numbers} 圈在这一段较慢。失时中位数为 ${gapTime(median/1000)}，三段中最大。</div>`
+  const slower=numbers===sample?'全部':`其中第 ${numbers} 圈`
+  return `<div><b>反复失时 · ${section}</b><br>以最快完整圈（第 ${reference} 圈）为参考，统计最近 ${count} 个可比圈（第 ${sample} 圈）。${slower}在这一段较慢，失时中位数为 ${gapTime(median/1000)}，三段中最大。</div>`
 }
 
 function recentSplitReview({recent,focus:priority,splitBest},track){
   if(!recent||recent.length<3)return ''
-  const rangeOf=times=>splitDifference(Math.max(...times),Math.min(...times))
-  const ranges=recent[0].segments.map((seconds,index)=>rangeOf(recent.map(lap=>lap.segments[index])))
+  const rangeOf=(times,split=false)=>timeDifference(Math.max(...times),Math.min(...times),split)
+  const ranges=recent[0].segments.map((seconds,index)=>rangeOf(recent.map(lap=>lap.segments[index]),true))
   const spread=ranges.map(changeMilliseconds)
   const largest=Math.max(...spread)
   const segments=spread.flatMap((value,index)=>value===largest?[index+1]:[])
@@ -3192,7 +3546,7 @@ function recentSplitReview({recent,focus:priority,splitBest},track){
   const range=rangeOf(recent.map(lap=>lap.time))
   const footer=[...ranges,range].map(seconds=>`<td>${seconds?gapTime(seconds):'持平'}</td>`).join('')
   const loss=splitLossReview(priority,track)
-  const exclusion=priority&&referenceInTable?'失时统计不含参考圈。':''
+  const exclusion=priority&&referenceInTable?'极差包含参考圈，失时统计不含参考圈。':''
   return `<div role="region" aria-label="近期完整圈对照表" tabindex="0" style="width:100%;min-width:0;overflow-x:auto"><table style="width:100%;table-layout:auto;text-align:center;font-size:12px;white-space:nowrap"><caption style="white-space:normal">同条件下最近 ${recent.length} 个完整有效圈 · ${focus}${exclusion}</caption><thead><tr><th scope="col">圈次</th><th scope="col">第 1 段</th><th scope="col">第 2 段</th><th scope="col">第 3 段</th><th scope="col">整圈</th></tr></thead><tbody>${rows}</tbody><tfoot><tr><th scope="row">极差</th>${footer}</tr></tfoot></table></div>${loss}`
 }
 
@@ -3225,11 +3579,12 @@ function mixedLapReview(lap){
   return `第 ${lap.number} 圈 ${formatRaceTime(lap.time)} · 计时条件已改变${firstChange(lap)}${stopStage(lap)}，该圈不参与同条件对比。`
 }
 
-function splitOmissionReview(laps){
-  if(!laps?.omissions?.length)return ''
-  const earliest=laps.recent?.length===5?laps.recent.at(-1).number:0
-  const recent=laps.omissions.filter(entry=>entry.number>earliest)
-  const omitted=recent.filter(entry=>entry.number!==laps.completed&&entry.number!==laps.latest?.number)
+function splitOmissionReview(laps,pending=[]){
+  if(!laps?.omissions?.length&&!pending.length)return ''
+  const earliest=laps?.recent?.length===5?laps.recent.at(-1).number:0
+  const records=pending.length?[...pending,...laps?.omissions??[]].slice(0,5):laps.omissions
+  const recent=records.filter(entry=>entry.number>earliest)
+  const omitted=recent.filter(entry=>entry.number!==laps?.completed&&entry.number!==laps?.latest?.number)
   if(!omitted.length)return ''
   const repeated=[]
   for(const entry of recent){
@@ -3243,7 +3598,7 @@ function splitOmissionReview(laps){
   ).join('')
   const rows=omitted.map(entry=>{
     const {number,status,partial,time,station}=entry
-    const result=Number.isFinite(time)&&number!==laps.best?.number?` ${formatRaceTime(time)}`:''
+    const result=Number.isFinite(time)&&number!==laps?.best?.number?` ${formatRaceTime(time)}`:''
     const details=[station,partial?.length&&partialTimes(partial)].filter(Boolean).join(' · ')
     const sampled=details?`<br>停采前 · ${details}`:''
     return `<li>第 ${number} 圈${result} · ${status}${firstChange(entry)}${stopStage(entry)}${sampled}</li>`
@@ -3251,13 +3606,13 @@ function splitOmissionReview(laps){
   return `<div style="flex-basis:100%">${pattern}此前未计入分段对比的圈次（最近 ${omitted.length} 条）<ul style="margin:4px 0;padding-inline-start:1.3em">${rows}</ul></div>`
 }
 
-function timingHistory(laps,history,track){
+function timingHistory(laps,history,track,pending){
   const fastest=laps?.fastest
-  const omissions=splitOmissionReview(laps)
+  const omissions=splitOmissionReview(laps,pending)
   if(!fastest&&!history&&!omissions)return ''
   const title=fastest?'圈速历史与各段最佳':'圈速历史'
   const precision=laps&&timingPrecision(laps)?'<span>用时显示到毫秒，快慢按舍入前的用时判定。</span>':''
-  const record=fastest?completeSplitReview(laps,track)+recentSplitReview(laps,track):''
+  const record=fastest?completeSplitReview(laps,track)+sectorBestReview(laps.rollingSectorBest)+recentSplitReview(laps,track):''
   return `<details class="race-order" style="flex-basis:100%;min-width:0;font-size:13px"><summary>${title}</summary><div style="display:flex;flex-wrap:wrap;gap:5px 12px">${history}${precision}${record}${omissions}</div></details>`
 }
 
@@ -3272,18 +3627,18 @@ function finalSplitTarget(sim,laps,elapsed,review=false){
     return over>0?` · 本圈用时已超过${source} ${gapTime(over)}`:` · 本圈用时已达到${source}`
   }
   const target=timeDifference(time,elapsed)
-  const remaining=review&&sim.time-elapsed>=.001?`，现在还剩 ${gapTime(timeDifference(time,sim.time))}`:''
-  return ` · 追平${source}需末段${target<.001?'不足 1 毫秒':`约 ${formatRaceTime(target)}`}${remaining}`
+  const remaining=review&&sim.time-elapsed>=.001?`，末段已用 ${gapTime(timeDifference(sim.time,elapsed))}，还剩 ${gapTime(timeDifference(time,sim.time))}`:''
+  return ` · 追平${source}需末段总用时${target<.001?'不足 1 毫秒':`约 ${formatRaceTime(target)}`}${remaining}`
 }
 
 function splitReview(sim,laps){
   const current=timingView(sim),best=splitReference(laps),last=laps?.lastComplete
   const active=current?.segments.length>0
-  const next=nextTimedSplit(sim)
+  const next=timingActive(sim)?nextSplitFor(current):0
   const distance=timedSplitDistance(sim,sim.path?.track?.length,next)
   const repeated=repeatedTimingLine(sim,sim.path?.track?.length,next)
   const repeats=repeatedStarts(sim)
-  const crossed=repeated&&!repeats?timedReturnPoint(sim,true):0
+  const crossed=repeated&&!repeats?returnPointFor(sim,current,true):0
   const retreat=repeats?' · '+returnLineNotice(repeats):crossed?` · 再次通过分段 ${crossed} 不会重复计时`:''
   const ahead=retreat+(next&&distance>0&&Number.isFinite(distance)&&!drivingBackwards(sim)?` · 距${next===3?'计时线':`分段 ${next}`} ${Math.ceil(distance)} m`:'')
   const waiting=next===1&&(sim.started||best)
@@ -3330,7 +3685,7 @@ function practiceName(sim,corner){
 }
 
 function drivingConditions(conditions){
-  return [conditions&1?'湿地':'干地',conditions&2?'辅助制动':'自主制动',conditions&4?'稳定辅助开':'稳定辅助关',conditions&8?'车损开':'车损关',conditions&16?'胎耗开':'胎耗关']
+  return [conditions&1?'湿地':'干地',conditions&2?'辅助制动':'自主制动',conditions&4?'稳定辅助开':'稳定辅助关',conditions&8?'车损开':'车损关',conditions&16?'胎耗开':'胎耗关',...(conditions&32?['燃油消耗开']:[]),...(conditions&64?['发动机冷却开']:[])]
 }
 
 function otherTimedConditions(sim,prior,laps){
@@ -3343,10 +3698,13 @@ function otherTimedConditions(sim,prior,laps){
     const {best,latest,profile}=record
     const reference=splitReference(record)
     const source=reference&&reference===best?'兼分段参考':reference?`分段参考第 ${reference.number} 圈`:'未建立分段参考'
-    const result=best?`最佳第 ${best.number} 圈 <b>${formatRaceTime(best.time)}</b> · ${source}`:'尚无同条件有效圈'
+    const result=best?`整圈最佳第 ${best.number} 圈 <b>${formatRaceTime(best.time)}</b>${best!==latest&&!best.segments?'（分段不全）':''} · ${source}`:'尚无同条件有效圈'
     const recent=latest===best?'':` · 最近有效第 ${latest.number} 圈 ${formatRaceTime(latest.time)}`
+    const incomplete=incompleteNotice(latest)
     const last=record===prior?'':record.mixed?mixedLapReview(record.mixed):record.invalid?invalidStreak(record):''
-    return `<li>${timingChanges(current,profile)}<br>${result}${recent}${last?`<br>${last}`:''}</li>`
+    const samples=(record.invalid?partialReview(record.completed,record.partial,record.station):'')+partialReview(latest?.number,latest?.partial,latest?.station)
+    const omitted=splitOmissionReview(record)
+    return `<li>${timingChanges(current,profile)}<br>${result}${recent}${incomplete}${last?`<br>${last}`:''}${samples?`<div style="display:grid">${samples}</div>`:''}${omitted}</li>`
   }).join('')
   return `<details class="race-order" style="flex-basis:100%;min-width:0;font-size:13px"><summary>其他条件下的本场记录（${records.length} 组）</summary>仅列出相对当前设置的变化，各组独立计时。中途更改条件的圈次按过线时的设置归组。<ul style="margin:4px 0;padding-inline-start:1.3em">${rows}</ul></details>`
 }
@@ -3360,7 +3718,7 @@ function practiceContext(name,conditions){
 function practiceArchiveContext(sim,goal,key){
   let identity
   try{identity=JSON.parse(key)}catch{}
-  if(!Array.isArray(identity)||identity.length!==10)return {conditions:goal.conditions??practiceConditions(sim.settings),details:''}
+  if(!Array.isArray(identity)||identity.length!==10)return {conditions:goal.conditions??practiceConditions(sim.settings,sim.fuel,sim.car),details:''}
   const track=sim.path?.track
   const car=goal.practiceCar??sim.car
   const trackId=identity[0],recordId=identity[1],length=identity[2]
@@ -3377,7 +3735,7 @@ function practiceArchiveContext(sim,goal,key){
     ?` · 采样 ${point(start)}→${point(end)} m${phase?`（${phase}）`:''}`:''
   const labels=[trackName!=null&&`赛道 ${escape(trackName)}`,carName!=null&&`车辆 ${escape(carName)}`].filter(Boolean).join(' · ')
   const details=labels||sample?`<div style="font-size:12px;color:var(--muted);margin-bottom:6px">${labels}${sample}</div>`:''
-  return {conditions:Number.isSafeInteger(conditions)?conditions:goal.conditions??practiceConditions(sim.settings),details}
+  return {conditions:Number.isSafeInteger(conditions)?conditions:goal.conditions??practiceConditions(sim.settings,sim.fuel,sim.car),details}
 }
 
 function practiceReview(sim){
@@ -3449,7 +3807,8 @@ function timedReview(sim){
   const point=practiceTargetInfo(sim,goal)
   const target=point&&!point.exit?`${drivingBackwards(sim)?'沿赛道正向，':''}距${point.crossing&&!point.line?'跨线':''}${point.point} ${point.remaining} m。`:''
   if(practiceStart(sim)){
-    const reset=resetThisLap(sim,prior)?'起步段已复位。':''
+    const count=timedResetCount(sim,prior)
+    const reset=count>1?`起步段已复位 ${count} 次。`:count?'起步段已复位。':''
     const timing=point?.line?`${point.line}。`:timingDistance(sim)
     const start=repeatedStarts(sim)?'进入第 2 圈后开始完整圈计时':'首次过线后开始完整圈计时（第 2 圈）'
     const practice=goal?.window.exit&&!goal.interrupted?'练习段用时单独统计。':''
@@ -3463,11 +3822,14 @@ function timedReview(sim){
   const switched=changed||resumed||prior!==laps||laps?.profiles.length>1
   const storage=changed?'与发车条件不同，完整有效圈只在本场同条件下比较，不更新发车时的个人最佳。':'仅对比同条件圈速。'
   const conditionTitle=resumed&&timedInterruption(sim)!=='计时条件已改变'?'已恢复发车条件':'当前条件'
-  const conditions=switched?`<span style="flex-basis:100%">${conditionTitle} · ${drivingConditions(practiceConditions(sim.settings)).join(' · ')}。${storage}</span>`:''
+  const conditions=switched?`<span style="flex-basis:100%">${conditionTitle} · ${drivingConditions(practiceConditions(sim.settings,sim.fuel,sim.car)).join(' · ')}。${storage}</span>`:''
   if(sim.started===false&&!invalid&&!laps?.completed)return `<div style="margin-bottom:10px;font-size:13px">等待起步，起步后开始整圈计时并采集三段用时。${conditions}${personal}</div>`
   const establishing=timingActive(sim)&&!reference&&!timingView(sim)?.issue
   const lastNumber=sim.lap-1
-  const missing=lastNumber>(prior?.completed??(sim.practiceTarget!=null?1:0))&&Number.isSafeInteger(lastNumber)&&!completeLapRecord(sim)?`第 ${lastNumber} 圈缺少完整圈速记录，未计入最佳圈。`:''
+  const lost=missingTimedLaps.get(sim)
+  const entry=lost?.completed===lastNumber&&sameTimingProfile(sim,lost.profile)?lost.entry:null
+  const missing=lastNumber>(prior?.completed??(sim.practiceTarget!=null?1:0))&&Number.isSafeInteger(lastNumber)&&!completeLapRecord(sim)?
+    sim.lastValid===false?`第 ${lastNumber} 圈无效，用时未记录。`:`第 ${lastNumber} 圈缺少完整圈速记录${entry?firstChange(entry)+stopStage(entry):''}，未计入最佳圈。`:''
   if(!conditions&&!laps?.latest&&!laps?.omissions?.length&&!prior?.invalid&&!prior?.mixed&&!splits.live&&!invalid&&!establishing&&!target&&!missing)return ''
   const current=Number.isSafeInteger(sim.lap)?`第 ${sim.lap} 圈`:'本圈'
   const pending=establishing&&!personal?'三段齐全且整圈有效后建立分段参考。':''
@@ -3486,18 +3848,19 @@ function timedReview(sim){
   const latest=laps?.latest,best=laps?.best
   const showPrevious=latest?.number===sim.lap-1&&!invalid
   const comparison=latest?timedComparison(laps,showPrevious):''
-  const incomplete=latest&&!latest.segments?` · ${splitInterruption(latest)}`:''
+  const incomplete=latest&&!latest.segments?`${incompleteNotice(latest)} · ${referenceNotice(laps)}`:''
   const restored=showPrevious?splitRecovery(latest):''
   const record=latest?timedBestLabel(latest,laps)+(latest===best?personalMilestone(latest,openingBest(sim)):''):''
   const scope=switched?'同条件下':''
-  const summary=latest?`<span>${scope}最近有效圈 · 第 ${latest.number} 圈 <b>${formatRaceTime(latest.time)}</b>${incomplete}${record}${restored}</span>`:''
+  const summary=latest?`<span>${scope}最近有效圈 · 第 ${latest.number} 圈 <b>${formatRaceTime(latest.time)}</b>${record}${restored}${incomplete}</span>`:''
   const change=comparison?`<span>第 ${latest.number} 圈${comparison}</span>`:''
   const benchmark=best&&best!==latest?`<span>${scope}本场整圈最佳 · 第 ${best.number} 圈 <b>${formatRaceTime(best.time)}</b>${best.segments?'':'（分段不全）'}</span>`:''
   const source=latest?splitSourceReview(laps,showPrevious):''
   const lastIssue=laps?.mixed?mixedLapReview(laps.mixed):laps?.invalid?invalidStreak(laps):''
   const earlier=prior!==laps&&lastIssue?`<span style="flex-basis:100%">上次使用当前条件时，${lastIssue}</span>`:''
-  const sampled=earlier+(laps?.invalid?partialReview(laps.completed,laps.partial,laps.station):'')+partialReview(latest?.number,latest?.partial,latest?.station)
-  const history=timingHistory(laps,(reference?personal:'')+skippedHistory+change+benchmark+source+sampled+splits.history,sim.path?.track)
+  const lostSample=missing&&entry?partialReview(lastNumber,entry.partial,entry.station):''
+  const sampled=lostSample+earlier+(laps?.invalid?partialReview(laps.completed,laps.partial,laps.station):'')+partialReview(latest?.number,latest?.partial,latest?.station)
+  const history=timingHistory(laps,(reference?personal:'')+skippedHistory+change+benchmark+source+sampled+splits.history,sim.path?.track,entry?lost.history:undefined)
   const others=otherTimedConditions(sim,prior,laps)
   return `<div style="display:flex;flex-wrap:wrap;gap:2px 12px;margin-bottom:10px;font-size:13px;font-variant-numeric:tabular-nums">${notice}${conditions}${splits.live}${focusReview(sim,laps)}${partial}${status}${summary}${reference?'':personal}${history}${others}</div>`
 }
@@ -3541,7 +3904,7 @@ function leaderComparison(entry,leader,player,length,gaps){
   return details.join(' · ')
 }
 
-function leaderSummary(entries,player,length){
+function leaderSummary(entries,player,length,sim){
   const leader=entries[0]
   if(leader.finished){
     const tied=entries.filter(entry=>entry.finished&&entry.time===leader.time)
@@ -3550,8 +3913,8 @@ function leaderSummary(entries,player,length){
     if(!player.finished){
       const elapsed=timeDifference(player.time,leader.time)
       const since=elapsed>0?`，距今 ${gapTime(elapsed)}`:''
-      const remaining=length*3-player.distance
-      const distance=player.lap===3||remaining<=length?`${Math.ceil(remaining)} m`:distanceGap(remaining,length)
+      const remaining=length*eventLaps(sim)-player.distance
+      const distance=player.lap===eventLaps(sim)||remaining<=length?`${Math.ceil(remaining)} m`:distanceGap(remaining,length)
       return `${names}${same?'同时':''}率先冲线${since}，你当前还剩 ${distance}`
     }
     if(leader===player){
@@ -3573,13 +3936,14 @@ function leaderSummary(entries,player,length){
 
 export function raceDistanceLeft(sim){
   const length=sim.path?.track?.length
-  const remaining=3*length-sim.progress
+  const remaining=eventLaps(sim)*length-sim.progress
   if(!sim.settings?.race||sim.finished||!(length>0)||!Number.isFinite(remaining)||remaining<=0)return ''
-  const distance=sim.lap===3?`${Math.ceil(remaining)} m`:distanceGap(remaining,length)
+  const distance=sim.lap===eventLaps(sim)?`${Math.ceil(remaining)} m`:distanceGap(remaining,length)
   return (reverseMotion(sim)?'沿赛道正向还剩 ':'你还剩 ')+distance
 }
 
 const raceMarkers={
+  reported:{color:'#ffdc57',label:'已冲线，用时待确认',layer:0,shape:'ring',uncertain:true,reported:true},
   uncertain:{color:'#aebac9',label:'成绩待确认',layer:0,shape:'dot',uncertain:true},
   finished:{color:'#aebac9',label:'已冲线',layer:0,shape:'ring'},
   chasing:{color:'#ff9a44',label:'未冲线，同圈追赶',layer:2,shape:'dot'},
@@ -3601,6 +3965,8 @@ function rivalMarker(finished,gap,length,lapping=false){
 }
 
 function finishMarker(entry){
+  if(entry.reportedFinish)return raceMarkers.reported
+  if(entry.reportedPending)return raceMarkers.missing
   if(entry.unconfirmed)return raceMarkers.uncertain
   if(entry.finished)return raceMarkers.finished
   if(entry.lapsBehind==null)return raceMarkers.missing
@@ -3657,25 +4023,36 @@ export function nearbyLapGap(gap,speed,length,remaining){
   if(Math.abs(along)<=Math.min(60,length/4)||Number.isFinite(blueFlagGap(Math.abs(gap),speed,length,remaining)))return along
 }
 
-export function mapRivalMarker(sim,index,length){
+export function mapRivalMarker(sim,index,length,location){
   const rival=sim.rivals?.[index]
   if(!sim.finished){
-    if(!liveRankKnown(rival,sim.clock))return raceMarkers.uncertain
-    const gap=lapDistance(rival.distance-sim.progress,length)
-    const remaining=3*length-Math.max(rival.distance,sim.progress)
-    const lapping=Math.abs(gap)<length&&nearbyLapGap(gap,gap>0?rival.speed:sim.speed,length,remaining)!==undefined
-    return rivalMarker(rival.finished,gap,length,lapping)
+    if(location)location.lapGap=undefined
+    if(!liveRankKnown(rival,sim.clock))return rival?.finished===true?raceMarkers.reported:rival?.finished===false?raceMarkers.missing:raceMarkers.uncertain
+    if(rival.finished)return raceMarkers.finished
+    const gap=location?.gap??lapDistance(rival.distance-sim.progress,length)
+    if(Math.abs(gap)<length/2)return raceMarkers.racing
+    const remaining=eventLaps(sim)*length-Math.max(rival.distance,sim.progress)
+    const lapGap=nearbyLapGap(gap,gap>0?rival.speed:sim.speed,length,remaining)
+    if(location)location.lapGap=lapGap
+    return rivalMarker(false,gap,length,lapGap!==undefined)
   }
-  const last=finishRecord(sim,index)
+  return finishMarkerFor(sim,index,finishRecord(sim,index))
+}
+
+function finishMarkerFor(sim,index,last){
   const recorded=last?.byDriver?.[index+1]
   if(recorded)return finishMarker(recorded)
-  if(typeof rival?.finished!=='boolean'||rival.finished&&!finishTimeKnown(rival,sim.clock))return raceMarkers.uncertain
+  if(last)return raceMarkers.uncertain
+  const rival=sim.rivals?.[index]
+  if(typeof rival?.finished!=='boolean')return raceMarkers.uncertain
+  if(rival.finished&&!finishTimeKnown(rival,sim.clock))return raceMarkers.reported
   return rival.finished?raceMarkers.finished:raceMarkers.missing
 }
 
 function pendingStage(entry,length){
-  if(!Number.isInteger(entry.unfinished)||entry.unfinished<1||entry.unfinished>3||!Number.isFinite(entry.distance))return ''
-  const number=4-entry.unfinished
+  if(!Number.isInteger(entry.unfinished)||entry.unfinished<1||entry.unfinished>entry.total||!Number.isFinite(entry.distance))return ''
+  if(entry.simultaneous)return '你冲线时恰好完成第 '+entry.simultaneous+' 圈'
+  const number=entry.total+1-entry.unfinished
   if(entry.returned){
     const repeated=Math.ceil(lapDistance(entry.returnDistance,length)/length)
     return `第 ${number} 圈，已退回本圈起点前 ${Math.ceil(entry.returnDistance)} m，${returnLineNotice(repeated)}`
@@ -3687,7 +4064,7 @@ function pendingStage(entry,length){
   return `第 ${number} 圈已跑${percent}`
 }
 
-function comparison(entry,player,length,ahead,leader){
+function comparison(entry,player,length,ahead,leader,distance,aheadDistance){
   if(!entry.driver){
     const time=`<span class="player-time">${formatRaceTime(player.time)}</span>`
     if(!player.finished)return player.time>0?'已用时 '+time:'等待起步'
@@ -3709,23 +4086,22 @@ function comparison(entry,player,length,ahead,leader){
     return `${status}${nearby}<small class="finish-detail">${detail}</small>`
   }
   const gap=entry.gap
-  if(entry.unconfirmed)return '冲线记录待确认'+(entry.near?`<small class="finish-detail">${nearDescription(entry)}</small>`:'')
+  if(entry.unconfirmed)return (entry.issue||'冲线记录待确认')+(entry.near?'<small class="finish-detail">'+nearDescription(entry)+'</small>':'')
   if(player.finished&&entry.lapsBehind==null)return '未冲线 · 余程未知'
-  const distance=distanceGap(Math.abs(gap),length)
   if(player.finished){
     const stage=pendingStage(entry,length)
-    const complete=entry.lapsBehind?`已完成 ${3-entry.unfinished} 圈，尚有 ${entry.unfinished} 圈未完成`:''
+    const complete=entry.lapsBehind&&!entry.simultaneous?`已完成 ${entry.total-entry.unfinished} 圈，尚有 ${entry.unfinished} 圈未完成`:''
     const laps=`<small class="finish-detail">${[stage,complete].filter(Boolean).join(' · ')}</small>`
     const status='未冲线 · 约剩 '+distance+laps
     if(ahead?.lapsBehind==null)return status
     const interval=lapDistance(ahead.distance-entry.distance,length)
-    if(interval>=1&&distanceGap(Math.abs(ahead.gap),length)!==distance)return status
+    if(interval>=1&&aheadDistance!==distance)return status
     const separation=interval===0?'与前一名进度相同':'落后前一名 '+distanceGap(interval,length)
     return `${status}<small class="finish-detail">${separation}</small>`
   }
   const status=gap===0?'进度相同':(gap>0?'领先 ':'落后 ')+distance
   const details=[]
-  if(ahead?.driver&&!ahead.finished&&!ahead.unconfirmed&&Math.sign(ahead.gap)===Math.sign(gap)&&distanceGap(Math.abs(ahead.gap),length)===distance){
+  if(ahead?.driver&&!ahead.finished&&!ahead.unconfirmed&&Math.sign(ahead.gap)===Math.sign(gap)&&aheadDistance===distance){
     const interval=ahead.distance-entry.distance
     details.push(interval===0?'与前一名进度相同':'落后前一名 '+distanceGap(interval,length))
   }
@@ -3745,48 +4121,56 @@ function liveRankKnown(rival,clock){
   return rival?.finished===true?finishTimeKnown(rival,clock):rival?.finished===false&&Number.isFinite(rival.distance)
 }
 
-function pendingAtFinish(driver,distance,length,clock,times){
-  if(!Number.isFinite(distance)||distance>=3*length)return {driver,finished:false}
-  const gap=lapDistance(distance-3*length,length)
+function pendingAtFinish(driver,distance,length,clock,times,total){
+  // Reversing past a previously crossed line does not forfeit a completed lap.
+  let simultaneous=0,recorded=0
+  for(let i=0;i<Math.min(total-1,times?.length??0);i++){
+    if(times[i]>0&&times[i]<=clock)recorded=i+1
+    if(clock>0&&times[i]===clock)simultaneous=i+1
+  }
+  if(simultaneous)distance=simultaneous*length
+  if(!Number.isFinite(distance)||distance>=total*length)return {driver,finished:false}
+  const gap=lapDistance(distance-total*length,length)
   const lapsBehind=fullLaps(-gap,length)
-  const remainingLaps=Math.min(3,lapsBehind+(-gap>lapsBehind*length?1:0))
-  const recorded=times?.[1]<=clock?2:times?.[0]<=clock?1:0
-  const unfinished=Math.min(remainingLaps,3-recorded)
+  const remainingLaps=Math.min(total,lapsBehind+(-gap>lapsBehind*length?1:0))
+  const unfinished=Math.min(remainingLaps,total-recorded)
   const returned=unfinished<remainingLaps
-  const returnDistance=returned?Math.max(0,(3-unfinished)*length-distance):0
-  return {driver,finished:false,distance,gap,lapsBehind,unfinished,returned,returnDistance}
+  const returnDistance=returned?Math.max(0,(total-unfinished)*length-distance):0
+  return {driver,total,finished:false,distance,gap,lapsBehind,unfinished,returned,returnDistance,simultaneous}
 }
-
 function rankedDrivers(sim,distances,remaining=0){
   if(!Array.isArray(sim.rivals)||!sim.rivals.length)return
   const {clock}=sim,length=sim.path?.track?.length
-  if(!Number.isFinite(clock)||clock<0||(sim.finished&&clock===0)||!Number.isFinite(length)||length<=0||!Number.isFinite(length*3))return
+  if(!Number.isFinite(clock)||clock<0||(sim.finished&&clock===0)||!Number.isFinite(length)||length<=0||!Number.isFinite(length*eventLaps(sim)))return
   if(!sim.finished&&(!sim.settings?.race||!Number.isFinite(sim.progress)))return
   const latest=sim.finished&&Number.isFinite(remaining)&&remaining>0?clock+remaining:clock
-  const entries=[{driver:0,lap:sim.lap,finished:!!sim.finished,time:clock,distance:sim.finished?length*3:sim.progress}]
-  for(const [index,rival] of sim.rivals.entries()){
-    const traffic=sim.finished||!rival?null:liveTraffic(sim,rival,length)
+  const entries=[{driver:0,lap:sim.lap,finished:!!sim.finished,time:clock,distance:sim.finished?length*eventLaps(sim):sim.progress}]
+  const location={}
+  for(let index=0;index<sim.rivals.length;index++){
+    const rival=sim.rivals[index]
+    const traffic=sim.finished||!rival?null:liveTraffic(sim,rival,length,location)
     const near=clock&&traffic?.direction||''
     const nearDistance=near?Math.sqrt(traffic.range):undefined
     if(typeof rival?.finished!=='boolean'||rival.finished&&!finishTimeKnown(rival,latest)){
-      entries.push({driver:index+1,finished:false,unconfirmed:true,near,nearDistance})
+      const issue=rival?.finished===true?'已冲线，用时待确认':'冲线状态待确认'
+      entries.push({driver:index+1,finished:false,unconfirmed:true,reportedFinish:rival?.finished===true,issue,near,nearDistance})
       continue
     }
     if(rival.finished){
       entries.push({driver:index+1,finished:true,time:rival.finishTime,near,nearDistance})
     }else{
       if(sim.finished){
-        entries.push(pendingAtFinish(index+1,distances?.[index],length,clock,rivalLapTimes(sim,null,index)))
+        entries.push(pendingAtFinish(index+1,distances?.[index],length,clock,rivalLapTimes(sim,null,index),eventLaps(sim)))
         continue
       }
       const atLine=Number.isFinite(distances?.[index])
       const distance=atLine?distances[index]:rival.distance
       if(!Number.isFinite(distance)){
-        entries.push({driver:index+1,finished:false,unconfirmed:true})
+        entries.push({driver:index+1,finished:false,unconfirmed:true,reportedPending:true,issue:'未冲线，累计里程待确认'})
         continue
       }
       const gap=!atLine&&traffic?traffic.gap:lapDistance(distance-entries[0].distance,length)
-      const remaining=3*length-Math.max(distance,entries[0].distance)
+      const remaining=eventLaps(sim)*length-Math.max(distance,entries[0].distance)
       const along=nearbyLapGap(gap,gap>0?rival.speed:sim.speed,length,remaining)
       entries.push({driver:index+1,finished:false,distance,gap,along,near,nearDistance,separate:traffic?.direction===null})
     }
@@ -3807,7 +4191,13 @@ export function chaseChange(sim,entry,length,compact=false){
   const previous=raceLaps.get(sim)?.[sim.lap-2]
   const distance=previous?.distances?.[entry.driver-1]
   if(!previous?.valid||previous.serial!==sim.resetSerial||!Number.isFinite(distance)||sim.progress<(sim.lap-1)*length)return ''
-  const before=lapDistance(distance-(sim.lap-1)*length,length)
+  const line=(sim.lap-1)*length
+  const current=sim.rivals?.[entry.driver-1]?.distance
+  if(current<line-Number.EPSILON*line*8){
+    const time=rivalLapTimes(sim,null,entry.driver-1)?.[sim.lap-2]
+    if(time>0&&time<=sim.clock)return compact?'对手已退回线前':`对手已完成第 ${sim.lap-1} 圈，现已退回该圈计时线前 ${distanceGap(line-current,length)}`
+  }
+  const before=lapDistance(distance-line,length)
   const now=entry.gap
   if(!before&&!now)return ''
   if(!now)return compact?'本圈追平里程':`上次过线时你${before>0?'落后':'领先'} ${distanceGap(Math.abs(before),length)}，现已追平里程`
@@ -3831,11 +4221,11 @@ function comparableRaceLaps(lap,previous){
   return lap?.valid&&previous?.valid&&previous.serial===lap.serial&&previous.crossing>0&&lap.crossing>previous.crossing
 }
 
-function crossingTrend(lap,time,previousLap,previousTime,finish=false){
+function crossingTrend(lap,time,previousLap,previousTime,finish=false,number=2){
   if(!comparableRaceLaps(lap,previousLap)||!(previousTime>0&&time>previousTime))return ''
   const previous=timeDifference(previousLap.crossing,previousTime)
   const current=timeDifference(lap.crossing,time)
-  const stage=finish?'末圈':'第 2 圈'
+  const stage=finish?'末圈':'第 '+number+' 圈'
   if(previous*current<0){
     const gained=gapTime(Math.abs(timeDifference(current,previous)))
     return ` · ${stage}${current<0?`你追回 ${gained}，转为先过线`:`对手追回 ${gained}，转为先过线`}`
@@ -3845,11 +4235,11 @@ function crossingTrend(lap,time,previousLap,previousTime,finish=false){
   const delta=Math.abs(current)-Math.abs(previous)
   const tolerance=Number.EPSILON*Math.max(lap.crossing,time)*8
   const change=Math.abs(delta)<=tolerance?0:splitDifference(Math.abs(current),Math.abs(previous))
-  return ` · ${finish?'末圈':'较首圈'}时差${formatChange(change,'缩小','扩大')}`
+  return ` · ${finish?'末圈':number===2?'较首圈':'较上圈'}时差${formatChange(change,'缩小','扩大')}`
 }
 
 function rivalLapTimes(sim,finish,index){
-  if(finish?.crossings)return finish.crossings[index]
+  if(finish)return finish.crossings?.[index]
   const records=rivalCrossings.get(sim.rivals?.[index])
   if(records?.sim===sim)return records.times
 }
@@ -3861,48 +4251,53 @@ function crossingValidity(lap){
 
 function sharedCrossing(sim,laps,driver,times,index){
   const lap=laps[index],time=times?.[index]
-  const deadline=sim.finished?laps[2]?.crossing:sim.clock
+  const deadline=sim.finished?laps[eventLaps(sim)-1]?.crossing:sim.clock
   if(!(time>0&&lap?.crossing>0&&time<=deadline&&lap.crossing<=deadline&&Number.isFinite(deadline)))return
   const difference=timeDifference(lap.crossing,time)
   const line=(index+1)*sim.path?.track?.length
   const returned=difference>0&&returnedBeforeLine(lap,driver,line)
+  const secondPass=repeatedCrossings(sim,sim.finished?laps[eventLaps(sim)-1]:null,driver-1)?.[index]
+  const repeated=secondPass>time&&secondPass<=deadline
   const change=formatChange(difference,'早','晚','同时过线')
-  const detail=returned?`首次过线你${change}`:difference===0?'与你同时过线':`你${change}过线`
+  const detail=!difference?(repeated?'首次':'')+'与你同时过线':returned||repeated?'首次过线你'+change:'你'+change+'过线'
   const validity=crossingValidity(lap)
-  const status=returned?'，你过线时对手已退回线前':''
+  const retreat=returned?'，你过线时对手已退回线前':''
+  const status=retreat+(repeated?'，对手退回线前并在首次过线 '+gapTime(timeDifference(secondPass,time))+' 后再次通过，仍按首次计时':'')
   const text=`第 ${index+1} 圈${validity} · ${detail}${status}`
   const tag=lap.valid==null?' · 圈速缺失':lap.valid?'':' · 圈速无效'
-  const compact=`第 ${index+1} 圈${difference===0?'同时过线':`${returned?'首次':''}过线你${change}`}${tag}`
+  const compact='第 '+(index+1)+' 圈'+(returned||repeated?'首次':'')+(difference===0?'同时过线':'过线你'+change)+tag
   return {text,compact,time}
 }
 
 export function rivalLineGap(sim,driver,compact=false){
   const laps=raceLaps.get(sim)
   if(!laps)return ''
+  if(!sim.finished)confirmCrossingOrder(sim,laps[sim.lap-2])
   const finish=sim.finished?finishRecord(sim,driver-1):null
   const times=rivalLapTimes(sim,finish,driver-1)
   if(!times)return ''
   const entry=finish?.byDriver?.[driver]
   if(entry?.unconfirmed)return ''
-  for(let index=1;index>=0;index--){
+  for(let index=Math.min(eventLaps(sim)-2,laps.length-1);index>=0;index--){
     const shared=sharedCrossing(sim,laps,driver,times,index)
     if(!shared)continue
     if(compact)return shared.compact
     const lap=laps[index],time=shared.time
-    const finishTime=index===1?entry?.time:undefined
-    const trend=index!==1?'':Number.isFinite(finishTime)&&Number.isFinite(laps[2]?.crossing)?
-      crossingTrend(laps[2],finishTime,lap,time,true):crossingTrend(lap,time,laps[0],times[0])
+    const finishTime=index===eventLaps(sim)-2?entry?.time:undefined
+    const trend=Number.isFinite(finishTime)&&Number.isFinite(laps[eventLaps(sim)-1]?.crossing)?
+      crossingTrend(laps[eventLaps(sim)-1],finishTime,lap,time,true):index>0?crossingTrend(lap,time,laps[index-1],times[index-1],false,index+1):''
     return shared.text+trend
   }
   return ''
 }
 
 function pendingProgress(sim,entry,laps){
-  if(entry.finished||entry.lapsBehind==null||!comparableRaceLaps(laps[2],laps[1]))return ''
+  if(entry.finished||entry.lapsBehind==null||!comparableRaceLaps(laps[eventLaps(sim)-1],laps[eventLaps(sim)-2]))return ''
+  if(entry.returned)return ''
   const length=sim.path.track.length
-  const distance=laps[1]?.distances?.[entry.driver-1]
+  const distance=laps[eventLaps(sim)-2]?.distances?.[entry.driver-1]
   if(!Number.isFinite(distance))return ''
-  const before=lapDistance(2*length-distance,length)
+  const before=lapDistance((eventLaps(sim)-1)*length-distance,length)
   const change=-entry.gap-before
   if(before<0)return `你进入末圈时落后 ${distanceGap(-before,length)}，冲线时已领先`
   if(!before)return '你进入末圈时双方累计里程相同'
@@ -3912,11 +4307,14 @@ function pendingProgress(sim,entry,laps){
 
 function duelSnapshot(sim,laps,entry,index){
   const lap=laps[index],length=sim.path.track.length
-  if(!(lap?.crossing>0&&lap.crossing<laps[2].crossing))return ''
+  if(!(lap?.crossing>0&&lap.crossing<laps[eventLaps(sim)-1].crossing))return ''
   if(entry.finished&&entry.time<=lap.crossing){
     const elapsed=timeDifference(lap.crossing,entry.time)
     return elapsed?`你过线时对手已冲线 ${gapTime(elapsed)}`:'你过线时对手恰好冲线'
   }
+  const times=rivalLapTimes(sim,laps[eventLaps(sim)-1],entry.driver-1)
+  const simultaneous=times?.findIndex(time=>Number.isFinite(time)&&Math.abs(time-lap.crossing)<=1e-9)
+  if(simultaneous>=0&&simultaneous!==index)return `你过线时对手恰好完成第 ${simultaneous+1} 圈`
   const distance=lap.distances?.[entry.driver-1]
   if(!Number.isFinite(distance))return ''
   const gap=lapDistance((index+1)*length-distance,length)
@@ -3929,50 +4327,60 @@ function rivalPace(time,previous){
   return `对手本圈 ${formatRaceTime(time-previous)}`
 }
 
-function duelLap(shared,snapshot,entry,index,trend,pace,crossed){
+function duelLap(shared,snapshot,entry,index,trend,pace,crossed,total){
   if(shared)return [shared.text+trend,pace,snapshot].filter(Boolean).join(' · ')
-  const pending=!crossed&&entry.unfinished>=3-index
+  const pending=!crossed&&entry.unfinished>=total-index
   const missing=pending?'你冲线时对手还未跑完此圈':crossed?'缺少你的过线记录，时差未知':'共同过线时差未知'
   return [`第 ${index+1} 圈`,missing,pace,snapshot].filter(Boolean).join(' · ')
 }
 
 function duelReview(sim,entry,adjacent){
-  const laps=raceLaps.get(sim)
-  if(!entry.driver||entry.unconfirmed||!laps?.[2])return ''
-  const times=rivalLapTimes(sim,laps[2],entry.driver-1)
-  const first=sharedCrossing(sim,laps,entry.driver,times,0)
-  const second=sharedCrossing(sim,laps,entry.driver,times,1)
-  const opening=duelSnapshot(sim,laps,entry,0)
-  const middleSnapshot=duelSnapshot(sim,laps,entry,1)
-  const progress=pendingProgress(sim,entry,laps)
-  const completedAt=time=>time>0&&time<=laps[2].crossing&&(!entry.finished||time<entry.time)?time:undefined
-  const firstTime=completedAt(times?.[0])
-  const secondTime=completedAt(times?.[1])
-  const recorded=firstTime||secondTime
-  const reason=!recorded&&entry.unfinished===3?'对手尚未完成首圈':'共同过线时差未知'
-  if(!recorded&&!opening&&!middleSnapshot)return adjacent?`<small class="finish-detail">${reason}</small>`:''
-  const middle=first&&second?crossingTrend(laps[1],second.time,laps[0],first.time):''
-  const final=second&&entry.finished?crossingTrend(laps[2],entry.time,laps[1],second.time,true):''
-  const latest=second??first
-  const summary=!latest?`${recorded?'对手过线记录':'逐圈里程差'} · ${reason}`:adjacent?latest.text+(entry.finished?final:middle):`逐圈对比 · ${latest.compact}`
-  const rows=[duelLap(first,opening,entry,0,'',rivalPace(firstTime,0),firstTime),duelLap(second,middleSnapshot,entry,1,middle,rivalPace(secondTime,firstTime),secondTime)]
-  const finish='终点'+crossingValidity(laps[2])
-  if(entry.finished)rows.push([finish,finishGap(timeDifference(entry.time,laps[2].crossing))+final,rivalPace(entry.time,secondTime)].filter(Boolean).join(' · '))
-  else rows.push([finish,'你冲线时对手未冲线，暂无完赛时差',progress].filter(Boolean).join(' · '))
+  const laps=raceLaps.get(sim),total=eventLaps(sim),finishLap=laps?.[total-1]
+  if(!entry.driver||entry.unconfirmed||!finishLap)return ''
+  const times=rivalLapTimes(sim,finishLap,entry.driver-1)
+  let latest=null,prior=null,lastTrend='',evidence=!!entry.finished
+  const rows=[]
+  for(let i=0;i<total-1;i++){
+    const shared=sharedCrossing(sim,laps,entry.driver,times,i)
+    const snapshot=duelSnapshot(sim,laps,entry,i)
+    const pace=rivalPace(times?.[i],i?times?.[i-1]:0)
+    const trend=shared&&prior?crossingTrend(laps[i],shared.time,laps[i-1],prior.time,false,i+1):''
+    if(shared||snapshot||times?.[i])evidence=true
+    if(shared){latest=shared;lastTrend=trend}
+    rows.push(duelLap(shared,snapshot,entry,i,trend,pace,times?.[i],total))
+    prior=shared
+  }
+  const reason=!times?.some(Boolean)&&entry.unfinished===total?'对手尚未完成首圈':'共同过线时差未知'
+  if(!evidence&&total>1)return adjacent?'<small class="finish-detail">'+reason+'</small>':''
+  const final=prior&&entry.finished?crossingTrend(finishLap,entry.time,laps[total-2],prior.time,true,total):''
+  const progress=total>1?pendingProgress(sim,entry,laps):''
+  const finish='终点'+crossingValidity(finishLap)
+  const finalGap=entry.finished?finishGap(timeDifference(entry.time,finishLap.crossing)):'你冲线时对手未冲线，暂无完赛时差'
+  rows.push([finish,finalGap+final,entry.finished?rivalPace(entry.time,total===1?0:times?.[total-2]):progress].filter(Boolean).join(' · '))
+  const summary=total===1?'终点 · '+finalGap:!latest?(times?.some(Boolean)?'对手过线记录':'逐圈里程差')+' · '+reason:adjacent?latest.text+(entry.finished?final:lastTrend):'逐圈对比 · '+latest.compact
   const label=(latest&&adjacent&&!entry.finished?'共同过线记录 · ':'')+summary
-  return `<details class="race-duel"><summary aria-label="与对手 ${entry.driver} 的逐圈对比，${label}"><span class="duel-driver" aria-hidden="true">对手 ${entry.driver} · </span>${label}</summary>${rows.map(text=>`<small class="finish-detail">${text}</small>`).join('')}</details>`
+  return '<details class="race-duel"><summary aria-label="与对手 '+entry.driver+' 的逐圈对比，'+label+'"><span class="duel-driver" aria-hidden="true">对手 '+entry.driver+' · </span>'+label+'</summary>'+rows.map(text=>'<small class="finish-detail">'+text+'</small>').join('')+'</details>'
+}
+function pendingGroups(rows,entries){
+  const groups=new Map()
+  entries.forEach((entry,index)=>{
+    if(!entry.unconfirmed)return
+    const title=entry.reportedFinish?'已冲线 · 用时待确认':entry.reportedPending?'未冲线 · 里程待确认':'冲线状态待确认'
+    if(!groups.has(title))groups.set(title,[])
+    groups.get(title).push(rows[index])
+  })
+  return [...groups].map(([title,items])=>'<tbody><tr class="race-group"><th scope="rowgroup" colspan="3">'+title+' · '+items.length+' 人</th></tr>'+items.join('')+'</tbody>').join('')
 }
 
-function standingsBody(rows,completed,unknown,pending){
+function standingsBody(rows,entries,completed,unknown,pending){
   if(!pending&&!unknown)return `<tbody>${rows.join('')}</tbody>`
-  const confirmed=rows.slice(0,completed)
-  const waiting=rows.slice(completed,completed+pending)
-  const review=rows.slice(completed+pending)
-  const section=(items,title)=>items.length?`<tbody><tr class="race-group"><th scope="rowgroup" colspan="3">${title} · ${items.length} 人</th></tr>${items.join('')}</tbody>`:''
-  return section(confirmed,'已冲线（含你）')+section(waiting,'未冲线 · 你冲线时的余程')+section(review,'冲线记录待确认')
+  const section=(title,start,end)=>end>start?`<tbody><tr class="race-group"><th scope="rowgroup" colspan="3">${title} · ${end-start} 人</th></tr>${rows.slice(start,end).join('')}</tbody>`:''
+  const confirmed=pending==null?'冲线用时已确认':unknown?'冲线用时已确认（含你）':'已冲线（含你）'
+  const waiting=pending==null?'未冲线（含你）':'未冲线 · 你冲线时的余程'
+  return section(confirmed,0,completed)+section(waiting,completed,rows.length-unknown)+(unknown?pendingGroups(rows,entries):'')
 }
 
-function adjacentRaceSummary(entries,index,length){
+function adjacentRaceSummary(entries,index,length,sim){
   const ahead=entries[index-1],behind=entries[index+1]
   const front=ahead&&!ahead.finished?ahead.gap:Infinity
   const back=behind?-behind.gap:Infinity
@@ -3982,7 +4390,8 @@ function adjacentRaceSummary(entries,index,length){
   const place=front<=back?index:index+2
   const rank=`P${place}`
   const distance=distanceGap(gap,length)
-  const interval=gap===0?`与 ${rank} 进度相同`:`${front<=back?'落后':'领先'} ${rank} ${distance}`
+  const measured=raceIntervalText(raceInterval(sim,sim.rivals[closest.driver-1]))
+  const interval=measured?`与 ${rank} 计时点差 ${measured}`:gap===0?`与 ${rank} 进度相同`:`${front<=back?'落后':'领先'} ${rank} ${distance}`
   const side=closest.separate||closest.near?undefined:closest.along
   if(side===undefined)return interval
   const location=side===0?'与你处于赛道同一里程点':`在赛道${side>0?'前':'后'}方 ${distanceGap(Math.abs(side),length)}`
@@ -4000,75 +4409,215 @@ function currentMovement(sim,entries,index){
   return `较上次过线 P${prior.position} ${change}，${exchange}`
 }
 
+function finishLocationNote(last,entry){
+  const tied=entry.finished&&Number.isFinite(entry.time)&&Number.isFinite(last.crossing)&&Math.abs(entry.time-last.crossing)<=1e-9
+  const known=Number.isFinite(last.poses?.[entry.driver]?.side)
+  if(tied){
+    const playerSide=last.poses?.[0]?.side
+    if(!known||!Number.isFinite(playerSide))return '横向间距未知，合并在你的赛道图标记外圈'
+    const offset=last.poses[entry.driver].side-playerSide
+    if(offset===0)return '横向位置相同，合并在你的赛道图标记外圈'
+    return '按赛道正向看，在你'+(offset<0?'左':'右')+'侧 '+nearDistanceLabel(Math.abs(offset))
+  }
+  if(!entry.simultaneous&&!Number.isFinite(last.distances?.[entry.driver-1]))return '缺少你冲线时的里程记录'
+  return known?'':'缺少你冲线时的横向位置'
+}
+
+function standingsRank(first,last,total,confirmed=false){
+  if(first===last)return confirmed?first:'暂 '+first
+  return first===1&&last===total?'待定':'可能 '+first+'–'+last
+}
+
+function liveSummary(entries){
+  let unknown=0,reported=0,completed=0,knownPending=0
+  for(const entry of entries){
+    if(entry.finished)completed++
+    if(entry.unconfirmed)unknown++
+    if(entry.reportedFinish)reported++
+    if(entry.reportedPending)knownPending++
+  }
+  return {unknown,reported,completed,knownPending}
+}
+
+const positiveRaceTime=value=>Number.isFinite(value)&&value>0?value:0
+function recordedRivalDuration(entry,times,slot,total){
+  if(entry.unconfirmed)return 0
+  const finish=entry.finished?positiveRaceTime(entry.time):0
+  const crossing=slot===total-1?finish:positiveRaceTime(times?.[slot])
+  const prior=slot===0?0:positiveRaceTime(times?.[slot-1])
+  return (slot===0||prior>0)&&crossing>prior?crossing-prior:0
+}
+
+function fastestRecordedRaceLap(sim,entries,last){
+  const total=eventLaps(sim),laps=raceLaps.get(sim)
+  let best=Infinity,winners=[]
+  for(const entry of entries){
+    const {driver}=entry
+    const times=driver&&!entry.unconfirmed?rivalLapTimes(sim,last,driver-1):undefined
+    for(let slot=0;slot<total;slot++){
+      const lap=laps?.[slot]
+      const seconds=driver?recordedRivalDuration(entry,times,slot,total):lap?.valid===true?positiveRaceTime(lap.time):0
+      if(!seconds)continue
+      const milliseconds=displayMilliseconds(seconds)
+      if(milliseconds>best)continue
+      if(milliseconds<best){best=milliseconds;winners=[]}
+      winners.push({driver,number:slot+1})
+    }
+  }
+  if(!winners.length)return ''
+  const describe=({driver,number})=>(driver?'对手 '+driver:'你')+' 第 '+number+' 圈'
+  const names=winners.slice(0,3).map(describe).join('、')
+  const more=winners.length>3?' 等 '+winners.length+' 圈':''
+  return `<div class="lap-notice">全场最快已记录圈 · ${raceClock(best)} · ${names}${more}</div>`
+}
+
+// Keep the downloaded sheet in the exact order and rank ranges shown on screen.
+// This is the finish snapshot. A car still on track has no predicted finish time.
+function finishDownload(sim,entries,ranks,last){
+  const total=eventLaps(sim),laps=raceLaps.get(sim)
+  const track=sim.path.track,car=sim.car,grid=startingOrder(sim),settings=sim.settings
+  const trackName=track.title||track.name||track.id||''
+  const carName=[car?.brand,car?.name].filter(Boolean).join(' ')||car?.id||''
+  const surface=settings.wet===true?'湿地':settings.wet===false?'干地':''
+  const settingLabel=value=>value===true?'开':value===false?'关':''
+  const launch=gridLaunchRecord(sim)
+  const launchKind={held:'灯灭时已预踩',response:'灯灭后踩下',missed:'5 秒内未踩下',interrupted:'油门反应计时中断'}[launch?.kind]??''
+  const context=[trackName,carName,surface,settingLabel(settings.assist),settingLabel(settings.stability),
+    settingLabel(settings.damage),settingLabel(settings.wear),settingLabel(sim.fuel?.enabled)]
+  // A partially restored result can briefly omit the player row while rival
+  // records are already available. Keep the download usable and leave player
+  // dependent fields blank until the next result snapshot supplies it.
+  const player=entries.find(entry=>!entry.driver)??{time:NaN}
+  const header=['车手','名次或暂列范围','冲线状态','完赛用时 (s)','较玩家晚 (s)','玩家冲线时余程 (m)','被玩家套圈数','比赛圈数']
+  for(let index=1;index<=total;index++)header.push('第 '+index+' 圈用时 (s)','第 '+index+' 圈记录')
+  header.push('赛道','玩家车辆','路面','玩家辅助制动','玩家稳定辅助','车损','胎耗','玩家燃油消耗','玩家发车名次或范围','玩家发动机冷却')
+  header.push('玩家发车油门状态','玩家发车油门反应 (s)')
+  header.push('玩家灯灭至 60 km/h (s)','玩家灯灭至 100 km/h (s)')
+  header.push('玩家灯灭至 60 km/h 空转 (s)','玩家灯灭至 60 km/h 牵引力控制介入 (s)')
+  header.push('玩家灯灭至松刹车 (s)','玩家灯灭至 1 km/h (s)','玩家灯灭至首次升挡 (s)','玩家首次升挡车速 (km/h)')
+  header.push('竞速风况')
+  const cooling=car?.cyl>0?settingLabel(settings.engineThermalSimulation):''
+  const rows=[header]
+  const positive=value=>Number.isFinite(value)&&value>0?value:''
+  entries.forEach((entry,index)=>{
+    const {driver,finished,unconfirmed}=entry
+    const status=unconfirmed?entry.issue||'冲线状态待确认':finished?'已冲线':entry.lapsBehind==null?'未冲线，余程未知':'未冲线'
+    const time=finished?positive(entry.time):''
+    const measured=!finished&&!unconfirmed&&entry.lapsBehind!=null&&Number.isFinite(entry.gap)
+    const playerTime=positive(player.time)
+    const row=[driver?'对手 '+driver:'你',ranks[index],status,time,
+      time!==''&&playerTime!==''?time-player.time:'',measured?-entry.gap:'',measured?entry.lapsBehind:'',total]
+    // Derive a rival's lap only from two consecutive confirmed crossings.
+    // An absent crossing must not turn two laps into a single long one.
+    const times=driver&&!unconfirmed?rivalLapTimes(sim,last,driver-1):undefined
+    for(let slot=0;slot<total;slot++){
+      if(!driver){
+        const lap=laps?.[slot]
+        row.push(positive(lap?.time),!lap?'过线记录缺失':lap.valid==null?'圈速记录不完整':lap.valid?'有效':raceLapValidity(lap))
+        continue
+      }
+      const crossing=slot===total-1?time:positive(times?.[slot])
+      const duration=recordedRivalDuration(entry,times,slot,total)||''
+      const pending=!finished&&entry.unfinished>=total-slot&&crossing===''
+      row.push(duration,unconfirmed?'待确认':duration!==''?'已计时':pending?'尚未完成':'过线记录缺失')
+    }
+    rows.push([...row,...context,grid?.position??grid?.estimate??'',cooling,
+      launchKind,launch?.kind==='response'?launch.seconds.toFixed(3):'',
+      launch?.to60?.toFixed(3)??'',launch?.to100?.toFixed(3)??'',
+      launch?.spin60?.toFixed(3)??'',launch?.tc60?.toFixed(3)??'',
+      launch?.brakeRelease?.toFixed(3)??'',launch?.to1?.toFixed(3)??'',
+      launch?.upshift?.toFixed(3)??'',launch?.upshiftSpeed?.toFixed(1)??'',sim.wind?.label??''])
+  })
+  const cell=value=>typeof value==='string'&&/[",\r\n]/.test(value)?'"'+value.replaceAll('"','""')+'"':value
+  const csv=rows.map(row=>row.map(cell).join(',')).join('\r\n')
+  // This small, bounded table (at most 30 laps) needs no object URL lifetime.
+  const href='data:text/csv;charset=utf-8,'+encodeURIComponent('\uFEFF'+csv)
+  return '<div class="race-download"><a download="apex-results-'+total+'-laps.csv" href="'+href+'">保存比赛成绩 CSV</a><small>包含所有车手的逐圈用时。未确认的数值留空，时差为正表示比你晚冲线。</small></div>'
+}
+
 function standings(sim,history=''){
-  const last=sim.finished?raceLaps.get(sim)?.[2]:null
-  const entries=last?.finishers??rankedDrivers(sim,last?.distances)
+  const last=sim.finished?raceLaps.get(sim)?.[eventLaps(sim)-1]:null
+  const entries=last?last.finishers:rankedDrivers(sim)
   if(!entries){
     const missing=sim.finished?'已冲线，车手成绩数据不完整，名次待确认。':sim.rivals?.length?'当前比赛记录不完整，名次待确认。':''
     return history+(missing?`<div class="lap-notice">${missing}</div>`:'')
   }
   const length=sim.path.track.length
-  const player=entries.find(entry=>!entry.driver)
-  const playerIndex=entries.indexOf(player)
-  const {pending,missing,groups,field,unknown,completed}=player.finished?pendingSummary(entries):{
-    completed:entries.filter(entry=>entry.finished).length,unknown:entries.filter(entry=>entry.unconfirmed).length
-  }
+  const playerIndex=entries.findIndex(entry=>!entry.driver)
+  const player=entries[playerIndex]
+  const {pending,missing,groups,field,unknown,reported,completed,knownPending=0,lapped}=player.finished?pendingSummary(entries):liveSummary(entries)
   const uncertain=unknown>0
-  const pendingOrderUnknown=player.finished&&(missing>0||uncertain)
-  const rankRange=possibleRank(playerIndex+1,unknown,entries.length)
-  const progress=uncertain?'':gridChange(sim,playerIndex+1)
+  const pendingOrderUnknown=player.finished&&(missing>0||unknown>reported)
+  const uncertainFinish=unknown-knownPending
+  const firstPending=completed+reported+1
+  const playerFirst=playerIndex+1+(player.finished?0:reported)
+  const unsettled=player.finished?unknown:unknown-reported
+  const rankRange=possibleRank(playerFirst,unsettled,entries.length)
+  const progress=unsettled?'':gridChange(sim,playerFirst)
   const movement=uncertain?'':currentMovement(sim,entries,playerIndex)
-  const leader=!uncertain&&entries[0].finished?entries[0]:null
+  const leader=!uncertainFinish&&entries[0].finished?entries[0]:null
   const snapshot=raceLeaders.get(sim)
   const gaps=leader&&snapshot?.driver===leader.driver&&snapshot.time===leader.time?snapshot.gaps:null
-  const summary=uncertain?'':leaderSummary(entries,player,length)
+  const summary=uncertain&&!leader?'':leaderSummary(entries,player,length,sim)
+  let previousDistance,close=false,timeTie=false,progressTie=false,traffic=false
+  const ranks=sim.finished?[]:null
   const rows=entries.map((entry,index)=>{
     const {driver,finished}=entry
+    const ahead=entries[index-1]
+    if(finished&&ahead?.finished){
+      if(ahead.time===entry.time)timeTie=true
+      else if(!close&&displayMilliseconds(entry.time)===displayMilliseconds(ahead.time))close=true
+    }
+    if(!finished&&!entry.unconfirmed&&Number.isFinite(entry.distance)&&!ahead?.finished&&ahead?.distance===entry.distance)progressTie=true
+    if(entry.along!==undefined||entry.near)traffic=true
     const unresolved=entry.unconfirmed||!finished&&pendingOrderUnknown||!driver&&uncertain
-    const rank=unresolved?'待定':finished&&!uncertain?index+1:'暂 '+(index+1)
+    let rank='待定'
+    if(finished)rank=standingsRank(index+1,index+1+uncertainFinish,entries.length,true)
+    else if(entry.reportedFinish)rank=standingsRank(1,completed+uncertainFinish,entries.length)
+    else if(entry.reportedPending||player.finished&&!entry.unconfirmed&&entry.lapsBehind==null)rank=standingsRank(firstPending,entries.length,entries.length)
+    else if(!entry.unconfirmed){
+      const first=index+1+reported
+      rank=standingsRank(first,first+(missing??0)+unknown-reported,entries.length)
+    }
+    if(ranks)ranks.push(rank)
     const gap=entry.gap??0
-    const marker=player.finished?finishMarker(entry):entry.unconfirmed?raceMarkers.uncertain:rivalMarker(finished,gap,length,entry.along!==undefined)
+    const marker=player.finished||entry.unconfirmed?finishMarker(entry):rivalMarker(finished,gap,length,entry.along!==undefined)
     const adjacent=!uncertain&&!unresolved&&Math.abs(playerIndex-index)===1
     const active=adjacent&&!player.finished&&!finished&&player.time>0
     const relationText=active&&Math.abs(gap)<length/2?(index<playerIndex?'前一名':'后一名'):raceRelation(entry,length)
     const relation=relationText?`<small class="finish-detail">${relationText}</small>`:''
     const label=driver?`<span class="race-marker ${marker.shape}" style="color:${marker.color}" role="img" aria-label="${marker.label}" title="${marker.label}"></span>对手 ${driver}${relation}`:'你'
-    const result=comparison(entry,player,length,unresolved||uncertain?null:entries[index-1],leader)
+    const distance=driver&&!finished&&!entry.unconfirmed&&(!player.finished||entry.lapsBehind!=null)?distanceGap(Math.abs(gap),length):undefined
+    const result=comparison(entry,player,length,unresolved||uncertain?null:ahead,leader,distance,previousDistance)
+    previousDistance=distance
     const change=adjacent?chaseChange(sim,entry,length):''
     const shared=adjacent&&!player.finished?rivalLineGap(sim,entry.driver):''
     const crossing=shared?`共同过线记录 · ${shared}`:''
     const duel=player.finished?duelReview(sim,entry,adjacent):''
     const first=leaderComparison(entry,leader,player,length,gaps)
-    const detail=[first,change,crossing,driver?'':movement,driver?'':progress].filter(Boolean).join(' · ')
+    const location=last&&driver&&(finished||entry.reportedFinish||entry.lapsBehind!=null)?finishLocationNote(last,entry):''
+    const detail=[first,change,crossing,location,driver?'':movement,driver?'':progress].filter(Boolean).join(' · ')
     const trend=detail?`<small class="finish-detail">${detail}</small>`:''
     return `<tr${driver?'':' class="player"'}><td>${rank}</td><th scope="row">${label}</th><td>${result}${trend}${duel}</td></tr>`
   })
-  let body
-  if(!player.finished&&uncertain){
-    const confirmed=rows.length-unknown
-    const section=(title,start,end)=>end>start?`<tbody><tr class="race-group"><th scope="rowgroup" colspan="3">${title} · ${end-start} 人</th></tr>${rows.slice(start,end).join('')}</tbody>`:''
-    body=section('已冲线',0,completed)+section('未冲线（含你）',completed,confirmed)+section('冲线记录待确认',confirmed,rows.length)
-  }else body=standingsBody(rows,completed,unknown,pending)
+  const body=standingsBody(rows,entries,completed,unknown,pending)
   const heading=sim.finished?'完赛用时及与你的时差'+(pending?' / 余程':''):completed?'完赛用时及冲线后经过时间 / 与你的累计里程差':'用时 / 与你的累计里程差'
   const {closeFinish:decision,early}=player.finished?finishDecision(entries,playerIndex,uncertain):{}
   const leaderIncluded=playerIndex===1&&early
-  const close=entries.some((entry,index)=>{
-    const ahead=entries[index-1]
-    return entry.finished&&ahead?.finished&&entry.time!==ahead.time&&displayMilliseconds(entry.time)===displayMilliseconds(ahead.time)
-  })
   const precision=close?'用时显示到毫秒，名次按未舍入的冲线时间确定。':''
   const {later,coveredByDecision}=laterFinishers(entries,player)
   const timing=later?(coveredByDecision?'':`${later}，已按实际用时${uncertain?'暂列名次':'排名'}。`)+'地图上的位置取自你冲线的一刻。':''
-  const incomplete=pending&&entries.some(entry=>entry.lapsBehind)?'被套圈数按落后的完整圈距计算，未完成圈数包含正在跑的这一圈。':''
-  const remaining=pending?`${groups}。${pendingOrderUnknown?'记录不全，未冲线车手的名次待定。':'未冲线车手按你冲线时的累计里程暂列名次。'}余程为估算值，未冲线车手没有完赛时差。${incomplete}`:''
-  const timeTie=entries.some((entry,index)=>entry.finished&&entries[index-1]?.time===entry.time)
-  const progressTie=!pendingOrderUnknown&&entries.some((entry,index)=>!entry.finished&&!entry.unconfirmed&&Number.isFinite(entry.distance)&&!entries[index-1]?.finished&&entries[index-1]?.distance===entry.distance)
+  const incomplete=lapped?'被套圈数按落后的完整圈距计算，未完成圈数包含正在跑的这一圈。':''
+  const rangeNote=pendingOrderUnknown&&completed+reported+1<entries.length?'缺少余程或冲线记录时，列出未冲线车手可能的名次范围。':''
+  const remaining=pending?groups+'。未冲线车手按你冲线时的累计里程暂列名次。'+rangeNote+'余程为估算值，未冲线车手没有完赛时差。'+incomplete:''
   const tieRule=[timeTie&&'冲线时间完全相同',progressTie&&'累计进度相同'].filter(Boolean).join('或')
   const precedence=timeTie&&player.finished||progressTie&&!player.finished?'玩家优先，':''
   const order=tieRule?`${tieRule}时，${precedence}对手按编号升序排列。${progressTie&&!player.finished?'并排提示按车身位置判断。':''}`:''
-  const provisional=field?`你的名次待定${completed>1?'，其他已冲线车手按已确认的用时暂列':''}。`:uncertain?`${unknown} 名车手的记录待确认，排名仅供参考。`:''
+  const missingStatus=unsettled-knownPending
+  const waiting=[reported&&reported+' 人已冲线，用时待确认',knownPending&&knownPending+' 人未冲线，里程待确认',missingStatus&&missingStatus+' 人冲线状态待确认'].filter(Boolean).join('，')
+  const provisional=field?`你的名次待定${completed>1?'，其他已冲线车手按已确认的用时暂列':''}。`:waiting?waiting+'。':''
   const elapsed=!player.finished&&completed?'“冲线已过”表示从该车手冲线到暂停经过的时间。你冲线后再计算完赛时差。':''
-  const lapping=!player.finished&&entries.some(entry=>entry.along!==undefined||entry.near)?'领先和落后按累计里程计算，赛道前后方以赛道正向为准，近车方位以你的车头为准。':''
+  const lapping=!player.finished&&traffic?'领先和落后按累计里程计算，赛道前后方以赛道正向为准，近车方位以你的车头为准。':''
   const historyNote=player.finished&&last?.distances&&history?'逐圈对比中，时差取双方首次过线时间，里程差取你过线时的车位。换位仅比较相邻两次排名，不统计圈内反复超车。':''
   const explanation=provisional+(rankRange?rankRange+'。':'')+precision+timing+remaining+elapsed+order+lapping+historyNote
   const caption=explanation?`<caption>${explanation}</caption>`:''
@@ -4077,33 +4626,66 @@ function standings(sim,history=''){
     <thead><tr><th scope="col">名次</th><th scope="col">车手</th><th scope="col">${heading}</th></tr></thead>
     ${body}</table></div>`
   const lead=summary&&!leaderIncluded?`<div class="lap-notice">${summary}</div>`:''
-  if(sim.finished)return lead+(decision?`<div class="lap-notice">${decision}</div>`:'')+table
+  if(sim.finished)return lead+(decision?`<div class="lap-notice">${decision}</div>`:'')+fastestRecordedRaceLap(sim,entries,last)+table+finishDownload(sim,entries,ranks,last)
   const index=playerIndex
-  const estimate=possibleRank(index+1,unknown,entries.length,true)
+  const estimate=possibleRank(playerFirst,unsettled,entries.length,true)
   const possible=estimate?' · '+estimate:''
   if(player.time===0)return `<details class="race-order"><summary>发车位置 · ${uncertain?'待确认'+possible:`第 ${index+1} 名`}</summary>${table}</details>`
   const ahead=entries[index-1],behind=entries[index+1]?.unconfirmed?null:entries[index+1]
-  const lateral=nearbySummary(entries,length)
-  const retreat=sim.lap===3&&repeatedStarts(sim,length)>0
+  const lateral=nearbySummary(entries,length,playerFirst,unsettled>0,reported)
+  const retreat=sim.lap===eventLaps(sim)&&repeatedStarts(sim,length)>0
   const runIn=raceRunIn(sim)
   const finishLabel=reverseMotion(sim)?'沿赛道正向距终点':'距终点'
   const guide=Number.isFinite(runIn)?`${finishLabel} ${Math.ceil(runIn)} m`:finalCornerGuide(sim)
   const finish=guide?' · '+guide:''
-  const leaders=completed?` · ${completed} 名对手已冲线`:''
-  if(uncertain)return `<details class="race-order"><summary>${unknown} 人记录待确认${possible}${leaders}${lateral}${finish} · 查看排名</summary>${table}</details>`
+  const leaders=completed+reported?' · '+(completed+reported)+' 名对手已冲线'+(reported?'（其中 '+reported+' 人用时待确认）':''):''
+  if(uncertain){
+    const place=unsettled?unsettled+' 人记录待确认'+possible:'当前第 '+playerFirst+' 名'
+    return '<details class="race-order"><summary>'+place+leaders+lateral+finish+' · 查看排名</summary>'+lead+table+'</details>'
+  }
   if(ahead?.finished&&!behind){
-    const remaining=length*3-sim.progress
+    const remaining=length*eventLaps(sim)-sim.progress
     const status=retreat?'查看排名':guide||(remaining>0?raceDistanceLeft(sim):'即将冲线')
     return `<details class="race-order"><summary>当前第 ${index+1} 名${leaders}${lateral} · ${status}</summary>${lead}${table}</details>`
   }
-  const nearest=adjacentRaceSummary(entries,index,length)
+  const nearest=adjacentRaceSummary(entries,index,length,sim)
   const distanceLeft=completed&&!finish&&!retreat?raceDistanceLeft(sim):''
   const distance=distanceLeft?' · '+distanceLeft:''
   return `<details class="race-order"><summary>当前第 ${index+1} 名${leaders}${lateral}${finish}${distance} · ${nearest}</summary>${lead}${table}</details>`
 }
 
+function launchReview(sim){
+  const launch=gridLaunchRecord(sim)
+  if(!launch)return ''
+  if(launch.to1===undefined)return '<div class="lap-notice">发车 · '+gridLaunchSummary(sim)+'</div>'
+  const rows=[]
+  const add=(label,value)=>rows.push('<div><dt>'+label+'</dt><dd>'+value+'</dd></div>')
+  const seconds=value=>value.toFixed(3)+' 秒'
+  add('油门',launch.kind==='response'?seconds(launch.seconds):launch.kind==='held'?'灯灭时已预踩':
+    launch.kind==='interrupted'?'反应计时中断':'5 秒内未踩下')
+  if(launch.brakeRelease!==undefined)add('松刹车',seconds(launch.brakeRelease))
+  add('达到 1 km/h',seconds(launch.to1))
+  if(launch.to60!==undefined)add('达到 60 km/h',seconds(launch.to60))
+  if(launch.to100!==undefined)add('达到 100 km/h',seconds(launch.to100))
+  if(launch.upshift!==undefined)add('首次升挡',seconds(launch.upshift)+' · '+launch.upshiftSpeed.toFixed(1)+' km/h')
+  // Keep segment durations separate from timestamps measured at lights out.
+  const timing='<dl>'+rows.join('')+'</dl>'
+  rows.length=0
+  if(launch.to60!==undefined)add('1 至 60 km/h',seconds(launch.to60-launch.to1))
+  if(launch.to60!==undefined&&launch.to100!==undefined)add('60 至 100 km/h',seconds(launch.to100-launch.to60))
+  if(launch.spin60!==undefined){
+    add('灯灭至 60 km/h 空转',seconds(launch.spin60))
+    add('灯灭至 60 km/h 牵引力控制介入',seconds(launch.tc60))
+  }
+  const speed=launch.to100!==undefined?100:launch.to60!==undefined?60:1
+  const time=launch.to100??launch.to60??launch.to1
+  return '<details class="lap-notice launch-review"><summary>发车 · 灯灭至 '+speed+' km/h 用时 '+seconds(time)+'</summary>'+
+    '<strong>从灯灭开始计时</strong>'+timing+(rows.length?'<strong>分段与持续时间</strong><dl>'+rows.join('')+'</dl>':'')+'</details>'
+}
+
 export function finishResults(sim){
-  return sim?.finished?raceReview(sim):''
+  if(!sim?.finished)return ''
+  return (sim.settings?.race?launchReview(sim):'')+raceReview(sim)
 }
 
 export function raceReview(sim){
@@ -4112,9 +4694,10 @@ export function raceReview(sim){
   if(sim.finished)finishRecord(sim)
   const invalidCurrent=sim.settings?.race&&!sim.finished&&sim.valid===false
   const laps=raceLaps.get(sim)
+  if(!sim.finished)confirmCrossingOrder(sim,laps?.[sim.lap-2])
   const invalid=laps?.flatMap((lap,index)=>lap.valid===false?[index+1]:[])??[]
   if(invalidCurrent)invalid.push(sim.lap)
-  if(sim.finished&&laps?.[2]?.valid==null&&sim.lastValid===false)invalid.push(3)
+  if(sim.finished&&laps?.[eventLaps(sim)-1]?.valid==null&&sim.lastValid===false)invalid.push(eventLaps(sim))
   const cause=invalidCurrent?raceLapIssue(sim):''
   const reason=cause?`本圈${cause}。`:''
   const notice=invalid.length?`<div class="lap-notice">${reason}第 ${invalid.join('、')} 圈无效，计入比赛总用时，不参与最佳圈评选。</div>`:''
@@ -4122,7 +4705,7 @@ export function raceReview(sim){
   const validity=latest?.valid==null?'（圈速记录不完整）':latest.valid?'':` · ${raceLapValidity(latest)}`
   const lastTime=latest?`<div class="lap-notice">上圈 · 第 ${sim.lap-1} 圈 <b>${formatRaceTime(latest.time)}</b>${validity}${crossingPosition(latest,sim.lap-1)}${raceLapChange(laps,sim.lap-1)}</div>`:''
   const repeats=returnLineNotice(repeatedStarts(sim))
-  const retreat=repeats?`已退回本圈起点之前，${repeats}。沿赛道正向再跑 ${Math.ceil(sim.lap*sim.path.track.length-sim.progress)} m ${sim.lap===3?'才会完赛':'才会进入下一圈'}。`:''
+  const retreat=repeats?`已退回本圈起点之前，${repeats}。沿赛道正向再跑 ${Math.ceil(sim.lap*sim.path.track.length-sim.progress)} m ${sim.lap===eventLaps(sim)?'才会完赛':'才会进入下一圈'}。`:''
   const motion=!sim.finished&&sim.started?reverseMotion(sim):''
   const reverseNote=sim.settings?.race&&drivingBackwards(sim)?'反向移动不会减少已完成圈数，比赛计时仍继续。':''
   const direction=motion||retreat?`<div class="lap-notice">${motion?motion+'。':''}${reverseNote}${retreat}</div>`:''
@@ -4140,6 +4723,9 @@ export function raceReview(sim){
     .race-order{margin:0 0 12px}
     .race-order summary{cursor:pointer;color:var(--accent);font-size:clamp(12px,3.4vw,14px);padding:5px 0;text-wrap:balance}
     .race-ranking{max-width:100%;overflow-x:auto;container-type:inline-size}
+    .race-download{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;margin:0 0 12px;font-size:13px}
+    .race-download a{display:inline-flex;align-items:center;min-height:36px;color:var(--accent);font-weight:700;text-underline-offset:3px}
+    .race-download small{flex:1 1 16em;font-size:12px;color:var(--muted)}
     .finish-results{width:100%;min-width:16em;border-collapse:collapse;margin:0 0 16px;font-size:clamp(12px,2.4vw,14px);line-height:1.45;font-variant-numeric:tabular-nums}
     .finish-results caption{caption-side:bottom;text-align:left;color:var(--muted);padding-top:6px;font-size:12px}
     .finish-results :is(.finish-time,.player-time){display:inline-block;white-space:nowrap}

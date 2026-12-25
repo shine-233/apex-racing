@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,roadHandle,roadInterior,honeycomb,marking,blend,roadDuct,coupeWing,wingEndplate,lampHousing,lampGlass,coveredProjector,diffuserBlade,wrappedTail,roofSpoiler,serviceCover,flankDuct,hoodLouvers} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,roadHandle,roadInterior,honeycomb,marking,blend,roadDuct,coupeWing,wingEndplate,lampHousing,lampGlass,coveredProjector,roundGrid,diffuserBlade,wrappedTail,roofSpoiler,serviceCover,flankDuct,hoodLouvers} from './coachkit.js'
 
 const civic={
   body:[
@@ -193,15 +193,15 @@ export function compact(config){
         const angle=around*2*Math.PI,span=ratio*Math.sin(angle)
         return cap(side,-1.812+.148*ratio*Math.cos(angle)+.049*span,.745+.168*span,.009+lift)
       }
-      grid(lens,64,19,head).name='covered-head-bed'
+      roundGrid(grid,lens,64,19,head,true).name='covered-head-bed'
       trim(black,0.009,around=>head(around,1),64)
       trim(white,.009,around=>head(.035+.789*around,.76,.016),48).name='covered-daylight'
       const projector=(around,ratio,lift=0)=>head(around,ratio*.465,.011+lift)
       if(config.low)kit.headlamp(projector,white)
       else{
         coveredProjector(config.parent,kit,grate,white,projector,.018)
-        grid(clear,64,19,(around,ratio)=>head(around,ratio,.03+.025*(1-ratio**2))).name='covered-head-cover'
-        grid(carbon,64,5,(around,ratio)=>head(around,1,.03-.045*ratio)).name='fit-head-wall'
+        roundGrid(grid,clear,64,19,(around,ratio)=>head(around,ratio,.03+.025*(1-ratio**2)),true).name='covered-head-cover'
+        roundGrid(grid,carbon,64,5,(around,ratio)=>head(around,1,.03-.045*ratio)).name='fit-head-wall'
         trim(smoke,.003,around=>head(around,1,.03),64)
         trim(grate,.002,around=>head(around,.691,.007),52)
       }

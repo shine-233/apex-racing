@@ -4,7 +4,7 @@ import {TessellateModifier} from 'three/addons/modifiers/TessellateModifier.js'
 import {alloyFinish,compoundColors,contactPatch,formulaCompound,frictionTrack,lockFinish,markFitting,sidewallFlex,wheelSurface} from './wheelSurface.js'
 import {brakeBell,formulaCaliper,formulaShield} from './wheelBrake.js'
 import {racingCarbon} from './brakes.js'
-import {tyreShell} from './roadTyre.js'
+import {raceTread,tyreShell} from './roadTyre.js'
 
 const turn=Math.PI*2
 const letterFaces=new Map()
@@ -201,6 +201,31 @@ export function spokeGeometry(vertices,side){
   geometry.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
   geometry.setIndex(indices)
   geometry.computeVertexNormals()
+  // Give each section the same weight regardless of spacing between samples.
+  // GPU pipelines consume the same normals. The two end caps above remain flat.
+  // Using area-weighted triangle normals here causes a visible diagonal through
+  // each polished strip, particularly near a fork or a sharp change of width.
+  const {position,normal}=geometry.attributes
+  const center=new T.Vector3(),before=new T.Vector3(),after=new T.Vector3()
+  const run=new T.Vector3(),rim=new T.Vector3(),axis=new T.Vector3()
+  for(let i=0;i<first;i++){
+    const j=i%8
+    center.fromBufferAttribute(position,i)
+    before.fromBufferAttribute(position,i<8?i:i-8).sub(center).normalize()
+    after.fromBufferAttribute(position,i+8>=first?i:i+8).sub(center).normalize()
+    run.subVectors(after,before)
+    before.fromBufferAttribute(position,j===0?i+7:i-1).sub(center)
+    after.fromBufferAttribute(position,j===7?i-7:i+1).sub(center)
+    // Soften a rolled edge without letting its deep sidewall swallow the
+    // narrow highlight on the front chamfer of the forging.
+    before.multiplyScalar(1/Math.sqrt(Math.max(1e-8,before.length())))
+    after.multiplyScalar(1/Math.sqrt(Math.max(1e-8,after.length())))
+    rim.subVectors(after,before)
+    axis.crossVectors(run,rim)
+    if(axis.lengthSq()<1e-14)continue
+    axis.normalize().multiplyScalar(side)
+    normal.setXYZ(i,axis.x,axis.y,axis.z)
+  }
   return geometry
 }
 
@@ -221,7 +246,12 @@ function splitSpoke(side,face,angle,branch){
 function trackRubber(side,front){
   const width=2048,height=384,data=new Uint8Array(width*height)
   const response=Uint8Array.from({length:128},(_,level)=>Math.min(255,Math.round(2550*((level/255+0.055)/1.055)**2.4)))
-  const wave=Float32Array.from({length:width},(_,index)=>Math.sin(2*turn*index/width+0.7*side))
+  const half=width/2
+  const wave=Float32Array.from({length:half},(_,index)=>Math.sin(2*turn*index/width+0.7*side))
+  const sine=Float64Array.from(wave,Math.sin),cosine=Float64Array.from(wave,Math.cos)
+  const detailSine=Float64Array.from(wave,angle=>Math.sin(0.4*angle))
+  const detailCosine=Float64Array.from(wave,angle=>Math.cos(0.4*angle))
+  const streaks=new Float64Array(half)
   let seed=front?1340:3288
   const random=()=>{
     seed=(Math.imul(seed,1664525)+1013904223)>>>0
@@ -230,10 +260,15 @@ function trackRubber(side,front){
   for(let row=0;row<height;row++){
     const shoulder=Math.abs(row/(height-1)*2-1)**3
     const grain=(random()-0.5)*5-shoulder*9
-    for(let column=0;column<width;column++){
-      const streak=Math.sin(0.9*row+wave[column])+Math.sin(0.245*row+0.4*wave[column])
-      const shade=39+grain+streak*1.7+(random()-0.5)*(15+shoulder*8)
-      data[row*width+column]=shade
+    const bandSin=Math.sin(0.9*row),bandCos=Math.cos(0.9*row)
+    const detailSin=Math.sin(0.245*row),detailCos=Math.cos(0.245*row)
+    for(let column=0;column<half;column++){
+      const band=bandSin*cosine[column]+bandCos*sine[column]
+      const detail=detailSin*detailCosine[column]+detailCos*detailSine[column]
+      streaks[column]=39+grain+(band+detail)*1.7
+    }
+    for(let start=row*width;start<(row+1)*width;start+=half){
+      for(let column=0;column<half;column++)data[start+column]=streaks[column]+(random()-0.5)*(15+shoulder*8)
     }
   }
   for(let mark=0;mark<880;mark++){
@@ -261,6 +296,7 @@ export function formulaChannels(front){
 
 function rainPattern(dry,width,height,side,drains){
   const data=dry.slice(),blocks=48,pitch=width/blocks
+  const repeat=width/16
   for(let row=0;row<height;row++){
     const across=row/(height-1)*2-1,span=Math.abs(across)
     if(span>0.94)continue
@@ -269,16 +305,17 @@ function rainPattern(dry,width,height,side,drains){
     const sweep=span*(2.27-span*0.95)+(across<0?0.46:0)
     const shoulder=T.MathUtils.smoothstep(span,0.46,0.79)
     const tip=T.MathUtils.smoothstep(span,0.052,0.125)*(1-T.MathUtils.smoothstep(span,0.864,0.94))
-    for(let column=0;column<width;column++){
+    for(let column=0;column<repeat;column++){
       const phase=(column+0.5)/pitch+side*sweep
       const cross=Math.abs(phase-Math.round(phase))*1024/blocks
       const fork=Math.abs(phase-0.5-Math.round(phase-0.5))*1024/blocks
       const shoulderCut=span>0.6&&span<0.895?fork-0.94*shoulder:99
       const trench=Math.min(ribs*96-1.9,tip>0?cross-(1.14+shoulder*0.78)*tip:99,shoulderCut)
-      const index=row*width+column
       if(trench>1.3)continue
       const relief=0.18+1.06*T.MathUtils.smoothstep(trench,-0.15,0.79)-0.24*T.MathUtils.smoothstep(trench,0.79,1.3)
-      data[index]=Math.min(255,Math.round(data[index]*relief*relief))
+      for(let index=row*width+column;index<(row+1)*width;index+=repeat){
+        data[index]=Math.min(255,Math.round(data[index]*relief*relief))
+      }
     }
   }
   return data
@@ -300,7 +337,10 @@ export function slick(pivot,axle,side,depth,radius,front,car){
   graphite.name='wheel-rim'
   graphite.userData.fittings=true
   function mesh(geometry,finish,distance=0,level=0,south=0,parent=axle){
-    if(finish===graphite)markFitting(geometry)
+    if(parent===axle&&(finish===bore||finish===steel)){
+      markFitting(geometry,finish===bore?1:4)
+      finish=graphite
+    }else if(finish===graphite)markFitting(geometry)
     const part=new T.Mesh(geometry,finish)
     part.position.set(distance*side,level,south);parent.add(part)
     return part
@@ -358,7 +398,12 @@ export function slick(pivot,axle,side,depth,radius,front,car){
   }
   const halfTread=[[edge,face-0.006],[radius-0.021,shoulder+crown*0.91],[radius-0.013,shoulder+crown*0.72],
     [radius-0.007,shoulder+crown*0.46],[radius-0.003,shoulder+crown*0.19],[radius-0.002,shoulder]]
+  const treadOwner=pivot.parent??pivot
+  const treadKey=[legacy,front,depth,radius].join('|')
   function makeTread(wet){
+    return raceTread(treadOwner,treadKey+'|'+wet,()=>buildTread(wet))
+  }
+  function buildTread(wet){
     const profile=[...halfTread]
     if(wet){
       const trench=face*halfGap
@@ -473,7 +518,7 @@ export function slick(pivot,axle,side,depth,radius,front,car){
     const wet=!!state?.wetTyre
     if(wet===wetBadge.visible)return
     if(wet&&!rain)rain=rainPattern(dry,texture.image.width,texture.image.height,side,drains)
-    surface.geometry.dispose()
+    const previous=surface.geometry
     surface.geometry=makeTread(wet)
     if(wet)compound.userData.drainage.value.set(grooveDepth,rainCrown,shoulder)
     else compound.userData.drainage.value.setScalar(0)
@@ -481,6 +526,7 @@ export function slick(pivot,axle,side,depth,radius,front,car){
     texture.needsUpdate=true
     ink.color.setHex(wet?compoundColors[4]:compoundColor)
     wetBadge.visible=wet;dryBadge.visible=!wet
+    previous.dispose()
   }
   lathe(disc,[[root,rotorPlane],[rotor-0.002,rotorPlane],[rotor,rotorPlane-0.002],[rotor,back+0.002],[rotor-0.002,back],[root,back],[root,rotorPlane]])
   brakeBell(axle,side,rotorPlane,face,root,disc,true)

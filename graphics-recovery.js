@@ -1,6 +1,13 @@
-import {EquirectangularReflectionMapping,HalfFloatType,PMREMGenerator,UnsignedByteType} from 'three'
+import {EquirectangularReflectionMapping,HalfFloatType,PMREMGenerator,UnsignedByteType,WebGLCubeRenderTarget} from 'three'
+import {installVolumetricWeather} from './volumetric-weather.ts'
+import {daylightPanorama,installDaylight} from './daylight.js'
+import {acquireSkyLighting,retireSkyLighting,clearSkyLighting} from './sky-lighting-cache.js'
 
-const sources=new WeakMap(),filters=new WeakMap()
+import {skySources as sources,environmentSource} from './sky-sources.js'
+export {environmentSource}
+
+const filters=new WeakMap(),backgrounds=new WeakMap()
+const retiringSky=new WeakSet()
 
 class ByteEnvironment extends PMREMGenerator{
   _allocateTargets(){
@@ -10,41 +17,105 @@ class ByteEnvironment extends PMREMGenerator{
   }
 }
 
-function filteredSky(renderer,source){
+function filteredSky(renderer,source,upload,floating){
   let cache=filters.get(renderer)
   if(!cache){
     cache=new Map()
     filters.set(renderer,cache)
   }
   if(cache.has(source))return cache.get(source).texture
-  const generator=new ByteEnvironment(renderer)
+  const lighting=acquireSkyLighting(renderer,source,floating)
+  let result=lighting?.target
+  if(!result){
+    const generator=floating?new PMREMGenerator(renderer):new ByteEnvironment(renderer)
+    try{result=generator.fromEquirectangular(upload)}finally{generator.dispose()}
+  }
+  function release(){
+    cache.delete(source)
+    source.removeEventListener('dispose',release)
+    // Raw texture disposal and context recovery must release immediately.
+    retireSkyLighting(retiringSky.has(result.texture)?lighting:null,result)
+  }
+  source.addEventListener('dispose',release)
+  cache.set(source,result)
+  sources.set(result.texture,source)
+  return result.texture
+}
+
+function skyBackground(renderer,source,upload){
+  let cache=backgrounds.get(renderer)
+  if(!cache){
+    cache=new WeakMap()
+    backgrounds.set(renderer,cache)
+  }
+  if(cache.has(source))return cache.get(source).texture
+  const target=new WebGLCubeRenderTarget(source.image.height,{depthBuffer:false})
+  const filter=upload.minFilter
+  const previous=renderer.getRenderTarget()
+  const face=renderer.getActiveCubeFace()
+  const level=renderer.getActiveMipmapLevel()
+  const xrEnabled=renderer.xr.enabled
   try{
-    const result=generator.fromEquirectangular(source)
-    const release=()=>{
-      cache.delete(source)
-      source.removeEventListener('dispose',release)
-      result.dispose()
-    }
-    source.addEventListener('dispose',release)
-    cache.set(source,result)
-    sources.set(result.texture,source)
-    return result.texture
+    target.fromEquirectangularTexture(renderer,upload)
+  }catch(error){
+    renderer.xr.enabled=xrEnabled
+    renderer.setRenderTarget(previous,face,level)
+    if(renderer.properties.get(target).__webglFramebuffer)target.dispose()
+    throw error
   }finally{
-    generator.dispose()
+    upload.minFilter=filter
+  }
+  function release(){
+    cache.delete(source)
+    source.removeEventListener('dispose',release)
+    target.dispose()
+  }
+  source.addEventListener('dispose',release)
+  cache.set(source,target)
+  sources.set(target.texture,source)
+  return target.texture
+}
+
+export function releaseEnvironment(scene){
+  const source=environmentSource(scene?.environment)
+  if(source?.mapping!==EquirectangularReflectionMapping)return
+  const map=scene.environment
+  if(!source.userData?.driveSky||!scene.userData?.sun){source.dispose();return}
+  retiringSky.add(map)
+  try{source.dispose()}finally{retiringSky.delete(map)}
+}
+
+export function releaseShowroom(studio){
+  studio.environment=environmentSource(studio.environment)
+  releaseEnvironment(studio)
+  studio.userData.mirror.getRenderTarget().dispose()
+  for(const light of studio.children){
+    if(!light.isLight||!light.shadow?.map)continue
+    light.shadow.dispose()
+    light.shadow.needsUpdate=true
   }
 }
 
-export function environmentSource(texture){
-  return sources.get(texture)??texture
-}
-
-export function configureEnvironment(renderer,scene){
+export function configureEnvironment(renderer,scene,precompute=false){
   if(!scene?.environment)return
+  if(renderer?.isWebGLRenderer)installVolumetricWeather(renderer,scene)
   const source=environmentSource(scene.environment)
   if(source.mapping!==EquirectangularReflectionMapping)return
   const background=environmentSource(scene.background)
-  scene.environment=renderer.extensions.has('EXT_color_buffer_float')?source:filteredSky(renderer,source)
-  if(background===source)scene.background=scene.backgroundBlurriness>0?scene.environment:source
+  const floating=renderer.extensions.has('EXT_color_buffer_float')
+  const daylight=precompute&&background===source&&!(scene.backgroundBlurriness>0)&&source.userData.sunElevation!=null
+  const upload=daylight?daylightPanorama(source):precompute?source.clone():source
+  let owned=false
+  try{
+    scene.environment=floating&&!precompute?source:filteredSky(renderer,source,upload,floating)
+    if(background===source){
+      if(scene.backgroundBlurriness>0)scene.background=scene.environment
+      else if(source.userData.sunElevation!=null)owned=installDaylight(scene,source,daylight?upload:null)
+      else scene.background=skyBackground(renderer,source,upload)
+    }
+  }finally{
+    if(precompute&&!owned)upload.dispose()
+  }
 }
 
 export function configureShowroomMirror(renderer,studio){
@@ -53,6 +124,7 @@ export function configureShowroomMirror(renderer,studio){
 }
 
 export function releaseContextResources(renderer,...scenes){
+  clearSkyLighting(renderer)
   const released=new Set(),materials=new Set()
   function release(resource){
     if(!resource||released.has(resource))return
@@ -95,6 +167,7 @@ export function releaseContextResources(renderer,...scenes){
     if(!scene)continue
     texture(scene.environment)
     texture(scene.background)
+    for(const map of scene.userData?.contextTextures??[])texture(map)
     scene.traverse(visit)
   }
   const cache=filters.get(renderer)

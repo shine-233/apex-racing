@@ -1,4 +1,5 @@
 const {chromium}=require('playwright-core')
+const previewPath=require('./qa/preview-path.cjs')
 const {pathToFileURL}=require('url')
 async function inspect(){
  const browser=await chromium.launch({channel:'msedge',headless:true,args:['--enable-unsafe-swiftshader']})
@@ -8,7 +9,7 @@ async function inspect(){
  page.on('console',message=>{if(message.type()==='error')process.exitCode=1;if(message.type()!=='log')console.log(message.text().slice(0,600))})
  page.setDefaultTimeout(60000)
  await page.goto(pathToFileURL(process.env.APEX_FILE||'dist/APEX.html').href)
- const snap=async name=>{await page.waitForTimeout(850);await page.screenshot({path:name+'.jpg',quality:92})}
+ const snap=async name=>{await page.waitForTimeout(850);await page.screenshot({path:previewPath(name),quality:92})}
  await page.locator('#loading').waitFor({state:'hidden'})
  const variant=['touring','gt3'].find(name=>process.argv.includes(name))
  if(variant){

@@ -1,0 +1,384 @@
+# 入口与兼容性
+Addons|从三维示例扩展目录集中转出常用模块，是 three/addons 的入口|可按名导入多项工具，未转出的模块需使用具体子路径
+capabilities/WebGL|探测浏览器对 WebGL 2 的支持并提供不可用时的提示元素|启动赛车前提示玩家所需的图形环境
+capabilities/WebGPU|探测 WebGPU 适配器可用性并生成不支持提示|为高级雨滴计算或后端选择提供依据，具体硬件特性另行判断
+# 动画
+animation/AnimationClipCreator|按参数生成旋转、缩放、抖动、脉动、显隐和变色动画片段|快速制作发车灯闪烁和维修站设备动作
+animation/CCDIKSolver|采用循环坐标下降求解骨链逆运动学，并能显示辅助线|把车手手掌对准转动的方向盘，需要提供骨链与约束
+animation/MMDAnimationHelper|协调 MMD 角色动画、相机、音频、IK 和物理更新|仅在采用 MMD 车手或赛场表演资源时使用
+animation/MMDPhysics|为 MMD 骨架建立 Ammo 刚体和关节并同步姿态|人物服饰和头发可用，要求加载 Ammo 及相应 MMD 数据
+# 控制器
+controls/OrbitControls|让相机围绕目标旋转、平移和缩放，支持阻尼与角度范围|在车库拖动查看车身，开启阻尼后每帧调用 update
+controls/MapControls|以地图式平移、缩放为主的轨道控制器，使用不同按键和触摸映射|适合查看赛道全图及维修区平面布置
+controls/TrackballControls|模拟虚拟轨迹球旋转，允许相机上方向随旋转改变|从任意角度查看赛车底盘，无固定地平线
+controls/ArcballControls|围绕焦点按弧球方式旋转、缩放，可切换焦点和显示操作辅助|适合精细检查车轮和机械零件
+controls/TransformControls|在场景中显示可拖动的平移、旋转和缩放操作柄|编辑检查点和出生位，拖动时避免与轨道控制器同时响应
+controls/DragControls|用射线选择指定对象并随指针拖动，可用于平移或旋转|拖放车库配件或布置路锥，地面对齐需另行约束
+controls/FirstPersonControls|用键盘移动和指针视角构造第一人称浏览器|可步行勘察维修区，车辆动力学由其他逻辑驱动
+controls/FlyControls|提供前后、侧移、升降以及俯仰、偏航、滚转的飞行控制|自由航拍赛道或检查高架路段
+controls/PointerLockControls|绑定指针锁定接口，以鼠标位移控制视线并提供平移方法|座舱自由观察需用户手势取得指针锁定
+# 级联阴影
+csm/CSM|按视锥深度分割多段定向光阴影贴图并为 WebGL 材质接入级联采样|长直道兼顾近车与远景阴影，需随相机更新并控制级联数量
+csm/CSMFrustum|生成、分割和变换级联阴影使用的视锥角点|定制跟车镜头各级阴影覆盖的距离
+csm/CSMHelper|显示每一级视锥和阴影包围范围|排查近车阴影跳变以及赛道远端缺失
+csm/CSMShader|提供级联阴影需要注入的 WebGL 光照着色器片段|自定义车漆接入 CSM 时参考，与具体渲染器版本关联
+csm/CSMShadowNode|为节点渲染管线构建多级定向光阴影|在 WebGPU 节点材质的广阔赛道中分配近远阴影分辨率
+# 曲线与建模
+curves/CurveExtras|提供螺线、多种纽结和其他参数曲线示例|可快速生成表演赛道原型，仍需控制坡度和弯道半径
+curves/NURBSCurve|按阶次、节点向量和带权控制点定义非均匀有理 B 样条曲线|高精度拟合道路中心线或车身轮廓
+curves/NURBSSurface|在双参数控制网格上求取 NURBS 曲面点|生成车壳曲面或弯道拱面，实际绘制需离散成三角网格
+curves/NURBSUtils|计算样条区间、基函数、导数和有理曲线曲面点|编写赛道参数化编辑器时复用数学操作
+curves/NURBSVolume|在三个参数维度的带权控制网格中求 NURBS 体内点|用于复杂车体形变的体坐标映射
+geometries/BoxLineGeometry|直接生成长方体各面上的规则线段网格|标记车辆容积、车库工位和包围范围
+geometries/ConvexGeometry|将三维点集的凸包三角化为可渲染几何体|制作车辆简化外形，凹口会被凸包填平
+geometries/DecalGeometry|把投影盒中的网格三角形裁切，建立带 UV 的贴花几何体|在车门添加车号或局部泥点，贴花需随目标对象变换
+geometries/InstancedPointsGeometry|为实例化点面片准备共享几何与逐实例位置和颜色|配合 InstancedPointsNodeMaterial 制作大型扬尘粒子
+geometries/ParametricGeometries|提供克莱因瓶、莫比乌斯带等参数化曲面示例|参考环形或扭转赛道的参数曲面构建
+geometries/ParametricGeometry|将用户给出的二维参数函数按网格采样成几何体|用纵向里程和横向距离生成带路拱的赛道
+geometries/RoundedBoxGeometry|生成带圆角、分段和相应法线的长方体|制作车载仪表外壳、护栏块和箱体
+geometries/TeapotGeometry|根据经典茶壶曲面数据创建可调细分的模型|适合调试材质和灯光，不含车辆或赛道资源
+geometries/TextGeometry|按 Three.js 字体轮廓挤出三维文字|制作发车门立体标题，需先加载包含所需字形的字体
+# 立体与绘制效果
+effects/AnaglyphEffect|将左右眼画面按颜色矩阵合成为红青立体图|用配套眼镜观看赛事回放，会改变原始颜色
+effects/AsciiEffect|按渲染后图像亮度排列字符，在 DOM 中显示字符画|可做复古赛车菜单，像素读取与 DOM 更新成本较高
+effects/OutlineEffect|用沿法线外扩的背面轮廓为指定网格描边|给卡通车壳增加描线，避免薄片边缘出现裂缝
+effects/ParallaxBarrierEffect|按像素列交错左右眼视图形成视差屏障画面|仅适用于具有匹配视差屏障的立体显示设备
+effects/PeppersGhostEffect|将物体四个方向画面排列成适合反射棱镜的布局|可在展示台以棱镜反射展示车模，需要实体光学装置
+effects/StereoEffect|将双眼相机画面并排绘制|制作双目并排赛道预览，双视图增加绘制成本
+environments/DebugEnvironment|提供有明确方向色块与灯光的调试环境场景|查看车漆反射方向、立方体面序和粗糙度
+environments/RoomEnvironment|构建用于图像照明的简化室内灯箱场景|经 PMREM 生成车库展示用的柔和反光
+# 辅助显示
+helpers/LightProbeHelper|以球面显示光照探针的球谐辐照度|直观看到隧道探针对车辆各方向的补光
+helpers/LightProbeHelperGPU|用节点材质将光照探针的辐照度显示为球体|供 WebGPU 车库场景调试探针朝向和强度
+helpers/OctreeHelper|显示八叉树分区的包围盒线框|排查赛道静态碰撞分区和过密三角形
+helpers/PositionalAudioHelper|以线框显示位置声源的内外发声锥|调整喇叭和排气声的主要传播方向
+helpers/RectAreaLightHelper|显示矩形面光源的尺寸、位置和颜色|定位车库中会映到车壳的灯条
+helpers/TextureHelper|用面片、立方体或切片布局显示不同类型的纹理|调试三维烟雾场、贴图数组和六面环境图
+helpers/TextureHelperGPU|用节点材质预览二维、立方体或多层纹理|在 WebGPU 管线中查看 GPU 计算出的密度切片
+helpers/VertexNormalsHelper|为各顶点绘制法线方向线段|定位弯道路面接缝和车壳翻面
+helpers/VertexTangentsHelper|显示每个顶点的切线方向|检查胎纹和拉丝金属的切线空间
+helpers/ViewHelper|提供可点击的视角方向坐标部件，可动画切换到轴向观察|赛道编辑时快速切到俯视图和侧视图
+# 交互
+interactive/HTMLMesh|把一部分 HTML 内容绘制到纹理面片，并映射相关交互事件|在座舱或 VR 世界呈现简化菜单，复杂 CSS 支持有限
+interactive/InteractiveGroup|把指针及 XR 控制器射线事件分发给组内三维对象|让玩家用鼠标或手柄按下车内虚拟按钮
+interactive/SelectionBox|从拖选区域与相机构建选择视锥并筛选场景对象|在编辑器批量选取路标和障碍物
+interactive/SelectionHelper|为拖选操作绘制 DOM 矩形辅助框|配合 SelectionBox 提示当前选区，本身只显示矩形
+# 资产导入
+loaders/GLTFLoader|加载 glTF 2.0 或 GLB，解析模型层级、PBR 材质、蒙皮、动画和支持的扩展|适合整车与赛道资产，压缩资源按需绑定 DRACO、KTX2 或 Meshopt 解码器
+loaders/DRACOLoader|用 Draco 解码器将压缩网格或点云解为 BufferGeometry，也能配合 GLTFLoader|降低大型赛道几何下载量，需部署解码器并设置 decoder 路径
+loaders/FBXLoader|载入 FBX 的几何、场景层级、骨架与动画等受支持内容|导入车手动作和车模后留意比例、坐标轴与材质差异
+loaders/OBJLoader|解析 Wavefront OBJ 中的顶点、面、线与分组|导入静态赛车零件，材质另由 MTLLoader 提供
+loaders/MTLLoader|读取 Wavefront MTL 文件并按名称创建材质和纹理|供 OBJLoader 匹配车身颜色和贴图，物理材质常需重设
+loaders/ColladaLoader|从 COLLADA DAE 还原场景、网格、材质、骨架与动画|读取旧赛道场景，检查单位和上下方向转换
+loaders/3DMLoader|借助 rhino3dm 读取 Rhino 3DM 模型并构建对象|可接收汽车设计端的 CAD 可视化数据，需提供配套库和可用网格
+loaders/3MFLoader|解析压缩包中的 3MF 打印模型及对象、材质和装配信息|导入实体车模零件，需把制造单位对齐游戏比例
+loaders/AMFLoader|读取增材制造 AMF 模型的三角网格和材料信息|预览打印版轮毂和外壳，复杂游戏材质需另建
+loaders/BVHLoader|读取 BVH 骨骼层级及动作捕捉关键帧|将车手动作应用到不同骨架前需做骨骼重定向
+loaders/GCodeLoader|把 G-code 中的移动与挤出指令可视化为路径线条|可预览车模制造路径，赛道所需曲率与路宽数据需另建
+loaders/KMZLoader|解包 KMZ 内的受支持三维模型，常见为 COLLADA|导入赛道周边建筑，地理坐标校准需额外处理
+loaders/LDrawLoader|读取 LDraw 积木零件、子模型、颜色及条件边线|构建积木风赛车，需提供零件库目录
+loaders/LWOLoader|解析 LightWave Object 模型并构建网格、材质与层级|复用旧 LWO 车模，纹理和材质差异需处理
+loaders/lwo/IFFParser|解析 LightWave 二进制 IFF 文件头、块和基础数据|作为 LWOLoader 的内部读取器，普通导入直接使用上层加载器
+loaders/lwo/LWO2Parser|解析 LWO2 版本专用的网格与表面信息块|支持旧版 LightWave 车辆资产的底层转换
+loaders/lwo/LWO3Parser|解析 LWO3 的分层块、表面和属性结构|为较新 LightWave 模型提供内部格式读取
+loaders/MaterialXLoader|解析受支持的 MaterialX XML 材质和节点图|移植程序化金属或涂装材质，需核对节点实现范围
+loaders/MD2Loader|加载 MD2 模型并还原形变帧动画|适合老式低多边形人物或道具资源
+loaders/MDDLoader|从 MDD 顶点缓存读取位置序列及相应动画数据|回放烘焙的车体形变，顶点顺序要与基准网格一致
+loaders/MMDLoader|读取 MMD 的 PMD、PMX 模型和 VMD 等动画资源|可制作赛场人物表演，物理与 IK 需另配动画辅助器
+loaders/NRRDLoader|读取 NRRD 多维体素数据并构造 Volume|主要用于科研体数据展示，赛道烟雾需先提供兼容体数据
+loaders/PCDLoader|读取 PCL 的 PCD 点云，支持多种数据编码|查看激光扫描赛道，用于驾驶前还需重建连续路面
+loaders/PDBLoader|解析 PDB 原子位置、元素颜色及键连接|主要用于分子可视化，仅适合特殊科普展台
+loaders/PLYLoader|解析 ASCII 或二进制 PLY 的顶点、面和附加属性|读取扫描地形或点云，按数据决定使用 Mesh 或 Points
+loaders/STLLoader|从二进制或文本 STL 恢复三角形表面|适合轮毂等制造模型，常需另设材质和单位
+loaders/TDSLoader|读取旧式 3D Studio 3DS 中的网格、材质和纹理引用|用于迁移旧赛车资源，现代 PBR 参数需补充
+loaders/USDZLoader|解包 USDZ 并解析受支持的 USD 场景子集|可预览部分 AR 车模，复杂 USD 特性和二进制格式需确认
+loaders/VOXLoader|读取 MagicaVoxel VOX 的体素块和调色板，并提供生成网格或体纹理的工具|适合像素风车辆和赛道障碍物
+loaders/VRMLLoader|解析 VRML 场景中的受支持节点和几何|迁移早期虚拟赛道，复杂交互与脚本需另行实现
+loaders/VTKLoader|将 VTK PolyData 等受支持的网格数据转为缓冲几何|可展示车辆工程仿真的外表面，场变量需自行映射
+loaders/XYZLoader|按文本行解析 XYZ 坐标及可选颜色|快速预览赛道路测点集，缺少三角拓扑时需重建表面
+# 图像、字体与照明导入
+loaders/KTX2Loader|解析 KTX 2.0 容器并将 Basis 通用纹理转成设备可用的 GPU 格式|为车库和赛道节省显存，使用前设置转码器路径并调用 detectSupport
+loaders/KTXLoader|读取 KTX 1 容器中的受支持压缩纹理和层级|用于已有设备原生压缩贴图，格式必须受平台支持
+loaders/DDSLoader|读取 DDS 文件内受支持的压缩格式、mip 层级及立方体面|复用桌面游戏纹理，移动端需考虑压缩兼容性
+loaders/PVRLoader|解析 PVR 容器的 PVRTC 纹理数据|仅在支持 PVRTC 的设备上使用这类赛道纹理
+loaders/RGBELoader|解码 Radiance RGBE 的 HDR 图像为浮点数据纹理|用全景 HDR 建立车漆环境反射，设置贴图映射后供场景使用
+loaders/EXRLoader|解析受支持的 OpenEXR 通道、像素类型与压缩方式|导入高动态车库照明，留意大尺寸浮点图开销
+loaders/HDRCubeTextureLoader|加载六张方向 HDR 图并组合为高动态立方体纹理|按正确面序准备赛场全天空光照
+loaders/RGBMLoader|解码用 RGBM 倍率打包的高动态 PNG 图像|加载专门编码的赛场环境贴图，倍率需与生成端一致
+loaders/UltraHDRLoader|读取 Ultra HDR JPEG 的基础图和增益图以还原高动态颜色|从支持该格式的实拍图获取明亮环境细节
+loaders/IESLoader|将 IES 灯具测光数据解码为角度采样纹理|配合 IESSpotLight 还原路灯和前灯的实测配光
+loaders/TGALoader|解析 Targa TGA 像素、颜色表和受支持的压缩编码|导入旧车模附带的透明贴花或法线图
+loaders/TIFFLoader|用 TIFF 解码库读取图像并转换为纹理数据|使用高质量赛道航拍图时留意解码内存与位深转换
+loaders/SVGLoader|解析 SVG 矢量路径、部分样式与变换，支持构建轮廓和描边|把车标、赛道平面图转换为几何体，复杂滤镜需另做
+loaders/FontLoader|载入 typeface JSON 并根据字形生成二维形状|为发车门三维文字提供字体，中文须有相应字形
+loaders/TTFLoader|通过 OpenType 解析 TrueType 字体并转换为 Three.js 字形数据|把授权字体用于立体车号或赛事标题
+loaders/LottieLoader|把 Lottie 动画渲染到画布并提供动态纹理|制作发车提示或动态场边广告，需浏览器画布能力
+loaders/LUT3dlLoader|解析 .3dl 颜色查找表并建立三维纹理|用于回放色调预设，注意查找表输入范围
+loaders/LUTCubeLoader|读取 .cube 文件的三维颜色映射及定义域|把电影调色软件导出的赛车风格应用到后处理
+loaders/LUTImageLoader|从按特定方式排布的二维图像重构三维查找表|从图像资源切换晴天和雨天调色，需匹配图像排列
+# 资源导出
+exporters/GLTFExporter|将兼容对象、几何、材质、骨架和所选动画导出为 glTF 或二进制 GLB|保存自定义车模或赛段，程序着色与驾驶逻辑需另存
+exporters/DRACOExporter|使用 Draco 编码器压缩网格或点云的几何属性|降低赛道扫描几何体体积，需提供编码器并权衡量化误差
+exporters/EXRExporter|将支持的浮点渲染目标或数据纹理写成 OpenEXR|导出高动态车库画面供后期处理
+exporters/KTX2Exporter|将受支持的数据纹理或渲染结果写为 KTX 2 容器|保存生成的贴图，容器导出与 Basis 压缩是不同环节
+exporters/MMDExporter|将 MMD 模型当前骨骼姿态写为 VPD 数据|保存 MMD 车手单帧握盘姿势
+exporters/OBJExporter|将几何顶点、法线、UV、面及部分线点数据写成 Wavefront OBJ 文本|把静态赛道交给建模软件，动画与完整材质需另处理
+exporters/PLYExporter|将几何体写成文本或二进制 PLY，可包括顶点色、法线等|输出扫描样本或按速度着色的点云
+exporters/STLExporter|把可导出的三角面写为文本或二进制 STL|生成车模打印网格，需另行保证封闭性和打印比例
+exporters/USDZExporter|将支持的网格、材质和纹理打包成 USDZ|用于 AR 车模预览，复杂节点材质需烘焙后再移植
+# 光源与宽线
+lighting/TiledLighting|替换默认灯光管理方式，使光源集合使用分块照明节点|夜间赛道有大量点光源时减少每个像素遍历的灯数
+lights/LightProbeGenerator|从立方体贴图或立方体渲染目标积分生成球谐光照探针|烘焙隧道入口及维修区的柔和间接光
+lights/RectAreaLightTexturesLib|初始化矩形面积灯使用的 LTC 浮点和半浮点查表纹理|为支持面光的着色实现提供共享数据
+lights/RectAreaLightUniformsLib|将面积灯 LTC 贴图注册到 WebGL 内置统一变量库|使用 RectAreaLight 给展车打光前调用 init
+lines/Line2|用宽线段网格绘制按顺序连接的折线|绘制可调像素或世界宽度的赛车行驶路线
+lines/LineGeometry|将连续点列转换成相连宽线段的实例属性|把赛道中心线采样点提供给 Line2
+lines/LineMaterial|用 WebGL 着色器控制宽线的宽度、颜色、虚线与边缘|为预测线配置分辨率和线宽，虚线需准备距离数据
+lines/LineSegments2|把独立线段扩展为可调宽度的网格并支持相应拾取|绘制制动点、分段提示和编辑器标尺
+lines/LineSegmentsGeometry|把成对端点与颜色组织成宽线实例几何体|为互不连接的路肩线段批量提供数据
+lines/Wireframe|通过宽线段绘制可调粗细的网格线框|在赛道调试中突出细小网格边界
+lines/WireframeGeometry2|从普通网格提取边并转换成宽线段布局|为车身线框展示准备可调整宽度的几何输入
+lines/webgpu/Line2|以节点宽线材质实现连贯折线|在 WebGPU 画面中突出最优路线和选中边缘
+lines/webgpu/LineSegments2|在节点管线用网格呈现彼此独立的宽线段|分段标示弯道进入点和结束点
+lines/webgpu/Wireframe|以节点宽线绘制几何线框|在 WebGPU 调试取景中突出碰撞网格
+# 附加材质与空间数学
+materials/LDrawConditionalLineMaterial|按 LDraw 控制点与观察方向决定边线显隐的 WebGL 材质|避免积木风车身光滑曲面出现多余线条
+materials/LDrawConditionalLineNodeMaterial|通过节点图实现 LDraw 条件线可见性判定|用于节点渲染器中的积木车轮廓
+materials/MeshGouraudMaterial|把光照放在顶点阶段计算并在三角形内部插值|为复古赛车表现顶点着色风格，低细分表面可能损失高光
+materials/MeshPostProcessingMaterial|将预先渲染的屏幕空间环境遮蔽图用于物理材质中的间接照明|减少整体乘暗对车灯和直射光的影响，AO 需先生成
+math/Capsule|用线段与半径表示胶囊体，支持基础几何查询|用作车手或圆头障碍物的简化碰撞形状
+math/ColorConverter|在 Three.js 颜色与 HSV 表示之间转换|为车漆编辑器提供色相、饱和度和明度控制
+math/ColorSpaces|提供 Display P3、线性 P3 和线性 Rec.2020 等色彩空间定义|在支持宽色域的显示流程中注册并管理涂装色值
+math/ConvexHull|使用 QuickHull 从三维点集建立凸包及面连接数据|预处理车体外部包络，凹面细节会消失
+math/ImprovedNoise|计算改进版 Perlin 三维梯度噪声|生成连贯起伏的路边丘陵和山体
+math/Lut|通过预设或自定义色带把数值映射为颜色|按车速、刹车强度或圈速差给轨迹着色
+math/MeshSurfaceSampler|按三角形面积和可选顶点权重在网格表面随机采样|沿路边草地区域散布灌木并排除沥青
+math/OBB|有向包围盒可测试点、射线、球体与其他包围盒等的关系|转弯时比轴对齐包围盒更贴合车身，碰撞响应仍需另算
+math/Octree|将静态三角形分入八叉树，提供射线、球体和胶囊体相交查询|加速大型赛道的路面检测，几何变化后应更新空间结构
+math/SimplexNoise|生成二维、三维、四维单纯形噪声|用时间维推动连续烟雾或随风摆动的路边植被
+# 计算与动画工具
+misc/ConvexObjectBreaker|根据冲击点或切割平面把凸物体分裂为较小网格|给可破坏路障生成碎块，刚体运动与回收需另做
+misc/GPUComputationRenderer|在 WebGL 中用浮点纹理与双缓冲片元计算迭代更新数据|模拟大量雨滴和尾气，需确认浮点目标支持和分辨率
+misc/Gyroscope|继承父节点带来的位置与缩放变化，同时保留自身旋转|让车顶提示牌随赛车移动而避免随车身翻滚
+misc/MD2Character|组合 MD2 角色、外观、武器模型与动画播放|适合复用旧人物资源，赛车主体无需此格式
+misc/MD2CharacterComplex|为 MD2 角色增加状态动作混合、控制与移动逻辑|可作为低多边形赛场人员的动画参考
+misc/MorphAnimMesh|用动画混合器控制带变形目标网格的片段播放|触发预制的角色表情或损伤动画
+misc/MorphBlendMesh|按帧范围和权重混合多组形变目标动画|混合赛场人物的不同形态和姿势
+misc/ProgressiveLightMap|在 WebGL 中通过多次累积和图集布局生成渐进光照贴图|为静态维修区烘焙柔和阴影，动态赛车需另处理
+misc/ProgressiveLightMapGPU|以节点渲染实现渐进式光照贴图累积|对固定展台与车库布景进行多帧光照烘焙
+misc/RollerCoaster|沿曲线生成轨道、支架、阴影及周边树木等示例几何|可参考高架赛道构建，路面形状需按汽车改造
+misc/Timer|提供显式更新的 Timer 和固定帧步长的 FixedTimer，可适配页面可见性|在帧内多次读取相同时间差，固定步长模拟还需自行管理补帧
+misc/TubePainter|根据连续笔触位置逐段生成三维管状网格|通过 XR 或编辑器描出路线与空间提示
+misc/Volume|封装体素数据和阈值，按方向提取可观察的切片|处理 NRRD 等三维标量数据，用于赛场科学展示
+misc/VolumeSlice|从体数据中抽取并更新带纹理的二维切面|查看体素密度或科研数据场的某一截面
+# 几何修改器
+modifiers/CurveModifier|将路径采样到纹理，使用 Flow 或 InstancedFlow 沿曲线弯曲网格|让重复的护栏或广告横幅贴合弯道
+modifiers/CurveModifierGPU|以节点计算实现沿样条曲线的网格变形|在 WebGPU 赛道中动态弯曲管路和边线
+modifiers/EdgeSplitModifier|按面法线夹角拆分共享顶点以保留锐边|避免车壳硬折线在重算法线时被过度抹平
+modifiers/SimplifyModifier|通过边折叠减少几何顶点和三角面|生成远处看台的简化版本，使用前留意 UV 与轮廓损失
+modifiers/TessellateModifier|按最大边长细分过大的三角形，可限定迭代次数|为路面顶点起伏提供更多采样点，同时增加绘制负担
+# 环境对象与反射
+objects/GroundedSkybox|将全景环境投影成近地面看似平坦的天空背景|让展示车看似停在实拍地面上，真实接地仍需地面几何
+objects/InstancedPoints|封装用实例化面片绘制点集合的对象|显示尺寸变化较大的沙尘粒子，配合对应几何和节点材质
+objects/Lensflare|在 WebGL 中以带可见性处理的精灵元素组成镜头光斑|模拟太阳或迎面大灯的眩光，控制强度避免遮住道路
+objects/LensflareMesh|用节点材质和网格实现镜头光斑元素|适合 WebGPU 日光逆光画面，遮挡与拷贝会增加成本
+objects/MarchingCubes|从动态标量场提取等值三角表面|可做聚合水滴和流体外观，高分辨率网格开销显著
+objects/Reflector|通过镜像相机把场景反射到平面网格上|适合作为车库地板、积水或平面后视镜，反射需额外绘制
+objects/ReflectorForSSRPass|为 SSRPass 准备可配合屏幕空间反射使用的平面反射对象|为湿滑路面补充屏幕外的反射内容
+objects/Refractor|离屏取得裁剪后的场景并映射为平面折射表面|近似水池或平面玻璃后的景物，复杂曲面需定制
+objects/ShadowMesh|把网格沿光源方向投影到给定平面生成简易阴影|平坦路段可快速表现车影，起伏地形不适用
+objects/Sky|用 GLSL 大气散射模型生成可控太阳方向的天空穹顶|表现日落、薄雾或晴天，主光方向需与太阳对齐
+objects/SkyMesh|用节点材质实现可调大气散射天空|为 WebGPU 赛道设置阳光方位和大气参数
+objects/Water|结合动态法线、镜面反射和太阳高光生成水面|制作赛道旁的湖泊，需要反射目标和动态时间参数
+objects/Water2|通过双法线层、流向和反射折射生成流动水面|适合赛道河流或排水沟，反射折射会增加额外绘制
+objects/WaterMesh|用节点材质实现动态法线与反光水面|WebGPU 赛道旁搭建湖海水面
+objects/Water2Mesh|节点版流动水面，支持流向和动态法线混合|用于具有明显流动方向的赛道溪流
+# 物理与后台绘制
+physics/AmmoPhysics|把受支持网格映射到 Ammo.js 刚体并将模拟变换写回场景|适合路锥、箱子和散落物，须加载 Ammo 并另行实现轮胎和悬挂
+physics/JoltPhysics|提供 Jolt Physics 的加载、碰撞形状与场景对象同步示例|可参考实现障碍物刚体，具体车辆约束和引擎部署需自行配置
+physics/RapierPhysics|建立 Rapier 世界并同步受支持网格与刚体|可给赛道障碍物设置动力学，车辆模型和轮地作用需单独搭建
+offscreen/jank|通过主线程计算制造卡顿的离屏绘制演示辅助程序|只适合演示 Worker 隔离，正式赛车页面应避免引入
+offscreen/offscreen|接收离屏画布与参数消息并在 Worker 中初始化示例场景|参考把渲染迁入后台线程，需要主线程转发尺寸与输入
+offscreen/scene|提供可由主线程或离屏 Worker 初始化的示例渲染场景|参考共享画布初始化代码，赛车对象和游戏状态需自行组织
+# WebGL 后期通道
+postprocessing/EffectComposer|按顺序执行后处理通道，并在两张缓冲目标之间切换读写|将主场景、辉光、抗锯齿和输出组合，尺寸变化时同步更新合成器
+postprocessing/Pass|提供后期通道公共接口及绘制全屏几何的 FullScreenQuad|自制加速模糊、雨滴和受损镜头效果时继承
+postprocessing/RenderPass|将指定场景和相机渲染到后处理输入缓冲|通常用作主赛道后期链的起点
+postprocessing/ShaderPass|把上一通道的纹理传给指定全屏着色器执行一次处理|快速接入 FXAA、色差或自定义仪表效果
+postprocessing/OutputPass|按渲染器配置执行色调映射和输出色彩空间变换|通常放在基于线性颜色运算的效果之后，避免重复转换
+postprocessing/ClearPass|清空当前目标，可临时指定清屏颜色和透明度|开始新的背景层或车库分层合成前清理目标
+postprocessing/MaskPass|用场景写入模板遮罩并提供 ClearMaskPass 恢复全图处理|只在车窗范围内叠加雨滴，渲染目标需要模板缓冲
+postprocessing/TexturePass|按给定不透明度将二维纹理绘制到当前目标|将预制仪表或回放画面叠入合成流程
+postprocessing/CubeTexturePass|以立方体纹理和当前镜头方向绘制环境背景|先绘制静态天空，再叠加车队与赛道
+postprocessing/SavePass|把当前合成结果另存到指定渲染目标|保存冲线快照或供后续转场使用的上一帧
+postprocessing/AfterimagePass|将当前图像与逐渐衰减的历史亮色合成|制作氮气冲刺的发光残影，镜头切换时留意旧帧残留
+postprocessing/BloomPass|用分离卷积模糊图像并加回原画面形成泛光|给夜赛场馆和大灯添加柔和光晕
+postprocessing/UnrealBloomPass|提取高亮并对多个缩小层分别模糊和加权合成|通过阈值、半径和强度控制霓虹车灯辉光，多级缓冲占用显存
+postprocessing/BokehPass|结合场景深度和焦距参数对离焦区域进行散景模糊|突出回放特写中的车辆，驾驶镜头应保留道路清晰度
+postprocessing/DotScreenPass|将输入转为印刷网点风格的画面|适合街机过场或赛事海报画面
+postprocessing/FilmPass|加入动态胶片噪声和可选灰度转换|为历史赛车回放增加颗粒感
+postprocessing/GlitchPass|使用位移图和随机触发产生数字故障扭曲|短时表现撞击或电子干扰，频繁使用会损害可读性
+postprocessing/HalftonePass|将图像模拟成多颜色印刷半色调网点|制作漫画风冲线画面
+postprocessing/LUTPass|用三维颜色查找表进行整幅图调色并控制强度|切换雨夜和晴朗回放色调，需匹配输入色彩空间
+postprocessing/OutlinePass|按选中对象的深度与边缘生成可调可见和遮挡描边|高亮选中的赛车或前方目标，会额外渲染若干缓冲
+postprocessing/RenderPixelatedPass|以较低分辨率绘制并结合深度和法线边缘强化像素轮廓|制作复古像素风赛车模式
+postprocessing/RenderTransitionPass|渲染两套场景并按混合进度和可选遮罩过渡|从车库平滑切换至发车格，过渡时需承担双场景成本
+postprocessing/GTAOPass|基于深度和法线估算地平线遮挡并进行降噪与合成|增强轮胎与地面接触暗部，注意半径和采样开销
+postprocessing/SAOPass|在屏幕空间估计可调整范围的环境遮蔽并按深度模糊|强化轮拱和建筑接缝的阴影，平衡半径与光晕误差
+postprocessing/SSAOPass|以半球样本和深度、法线缓冲近似环境遮蔽|给底盘和路肩增加接触感，视野外物体无法参与采样
+postprocessing/SSRPass|在屏幕空间沿反射方向追踪并按深度寻找交点|适合湿地和车库地坪，无法稳定反映屏幕外或被遮住的物体
+postprocessing/SMAAPass|按边缘检测、模式查表和邻域混合三步执行形态抗锯齿|柔化车身和护栏边缘，开销高于单遍近似滤波
+postprocessing/SSAARenderPass|对场景执行多个带偏移的子像素渲染后求加权平均|适合车库静帧和截图，实时高采样需要重复绘制场景
+postprocessing/TAARenderPass|跨帧累积带抖动的多次场景渲染以降低锯齿|适合静止展示镜头，场景或相机运动时须处理历史累积
+# 其他渲染器
+renderers/CSS2DRenderer|将二维 DOM 元素按三维对象位置投影到屏幕并管理排序|制作车手名字和路标标签，真实遮挡需另判定
+renderers/CSS3DRenderer|用 CSS 三维变换让 DOM 元素保持相机透视和空间姿态|显示赛场三维网页面板，无法直接参与 WebGL 深度测试
+renderers/Projector|在 CPU 上将场景图元投影、裁剪和排序以供软件渲染使用|可给矢量输出提供简化几何，复杂赛道 CPU 成本高
+renderers/SVGRenderer|把支持的场景图元导出为浏览器中的 SVG 元素|适合制作可缩放赛道图，纹理和高级材质支持有限
+# GLSL 着色器
+shaders/ACESFilmicToneMappingShader|在全屏输入颜色上应用 ACES 风格的高动态压缩|为逆光赛车画面调色，避免与输出通道重复处理
+shaders/AfterimageShader|比较当前颜色和衰减的历史颜色以保留亮色残影|配合双缓冲形成赛车尾灯拖尾
+shaders/BasicShader|提供最小顶点投影和固定颜色输出示例|作为开发 WebGL 自定义调试着色器的起点
+shaders/BleachBypassShader|用亮度及叠加混合模拟漂白旁路的低饱和高对比效果|用于紧张的砂石赛段回放
+shaders/BlendShader|按比例对两张纹理插值并应用总透明度|在车内外回放机位之间溶解转场
+shaders/BokehShader|根据深度与焦点差进行多方向离焦采样|近景对焦赛车，虚化远处看台
+shaders/BokehShader2|提供更丰富的镜头、散景采样、自动对焦和深度选项|用于车灯散景特写，采样圈数影响性能
+shaders/BrightnessContrastShader|控制整幅图的亮度和对比度|微调不同天气下的回放可见度
+shaders/ColorCorrectionShader|用逐通道加法、幂次和乘数校正颜色|为不同赛段统一偏色和明暗曲线
+shaders/ColorifyShader|按输入亮度生成指定色调的单色图像|给车辆受损或计时暂停画面施加色罩
+shaders/ConvolutionShader|建立高斯卷积核并沿指定方向进行纹理采样|组合横向和纵向卷积制作车灯泛光
+shaders/CopyShader|读取原始图像并按透明度比例复制颜色|将后期中间缓冲复制到显示或备用目标
+shaders/DepthLimitedBlurShader|在深度差较小时模糊邻域并限制跨越遮挡边缘的采样|减少环境遮蔽噪声同时保留车身边界
+shaders/DigitalGlitch|以随机位移、条带、通道错位和噪声产生故障画面|表现短暂车载摄像头失真
+shaders/DOFMipMapShader|用深度差选择图像的模糊 mip 层级近似景深|便于低成本虚化远处车辆，需要完整纹理层级
+shaders/DotScreenShader|按旋转后的周期网格生成单色印刷点阵|制作复古赛报或过场画面
+shaders/ExposureShader|对输入颜色施加可调曝光倍率|模拟相机进出隧道时的曝光变化
+shaders/FilmShader|在画面上生成随时间变化的胶片颗粒和可选灰度|为怀旧比赛录像增加噪声纹理
+shaders/FocusShader|在中心附近与周边按不同强度混合多点采样结果|产生画面中心聚焦的风格化冲刺感，不依赖真实景深
+shaders/FreiChenShader|用多组 Frei–Chen 卷积核估计图像边缘强度|提取赛道和车壳的图像轮廓
+shaders/FXAAShader|基于亮度与邻域颜色寻找高对比边缘并沿边缘滤波|减少远处车道线和细栏杆锯齿，分辨率参数应匹配输出
+shaders/GammaCorrectionShader|将线性 RGB 输入编码为 sRGB 显示信号|仅在输出尚未转换时使用，防止赛车画面发灰
+shaders/GodRaysShader|生成光源遮罩、沿径向积累光束并合成图像|模拟阳光从桥梁和树木之间穿过的光柱
+shaders/GTAOShader|从场景深度和法线估算屏幕空间地平线遮蔽|为车辆底部生成细致接触暗部，需要降噪处理
+shaders/HalftoneShader|模拟按不同网角排列的彩色半色调印刷效果|用于漫画风格比赛海报
+shaders/HorizontalBlurShader|沿屏幕水平方向加权模糊邻近像素|与纵向通道组合柔化大灯高光
+shaders/HorizontalTiltShiftShader|按距焦线的远近改变水平方向模糊幅度|制作俯视赛场的微缩模型效果
+shaders/HueSaturationShader|对画面色相进行旋转并调整饱和度|让车库或回放呈现不同配色
+shaders/KaleidoShader|将图像变换到极坐标后按扇区重复和镜像|只适合风格化赛事开场转场
+shaders/LuminosityHighPassShader|按亮度阈值和平滑过渡区提取高亮部分|保留车灯和霓虹作为辉光输入
+shaders/LuminosityShader|按 RGB 亮度生成灰度画面|制作黑白回放或提取亮度遮罩
+shaders/MirrorShader|沿指定方向镜像图像半边|制作对称展示效果，真实后视镜需独立相机
+shaders/MMDToonShader|面向 MMD 模型提供卡通明暗和特殊贴图等着色|用于 MMD 赛场人物和道具
+shaders/NormalMapShader|对相邻高度样本求差形成法线贴图|把路面高度图转换成凹凸照明输入
+shaders/OutputShader|实现末端色调映射和输出颜色编码的 GLSL 逻辑|供 OutputPass 或自定义后期末端复用
+shaders/PoissonDenoiseShader|按泊松分布采样邻域并结合深度和法线差异降噪|清理赛道环境遮蔽噪点并保留轮廓
+shaders/RGBShiftShader|按方向错开红蓝等颜色通道，近似色差|短暂表现加速、碰撞或摄像头镜头偏色
+shaders/SAOShader|根据屏幕深度与邻域采样计算可缩放环境遮蔽|改善车轮附近缝隙和路肩立体感
+shaders/SepiaShader|将画面按可调强度转换为棕褐色旧照片风格|适合老式赛车回顾
+shaders/SMAAShader|提供形态抗锯齿的边缘识别、权重计算和邻域混合程序|通常通过 SMAAPass 使用并提供配套查表纹理
+shaders/SobelOperatorShader|以 Sobel 水平和垂直卷积求梯度幅值|对灰度或深度图提取车辆轮廓
+shaders/SSAOShader|从深度与法线按随机样本生成屏幕空间遮蔽，并提供模糊等相关程序|为车库近景添加接触阴影，实际应用可选 SSAOPass
+shaders/SSRShader|基于屏幕深度执行反射追踪，并提供深度显示与模糊程序|实现湿地倒影，须为屏幕外缺失采样准备环境反射
+shaders/SubsurfaceScatteringShader|用厚度和光照方向近似光线穿过半透明介质的散射|为近景驾驶员皮肤或柔性半透明灯罩提供透光感
+shaders/TechnicolorShader|用颜色通道重组近似早期双色电影工艺|为历史赛车片段加入复古偏色
+shaders/ToonShader|提供多种卡通、边缘和高光风格的示例着色程序|作为街机风车辆材质的起点
+shaders/TriangleBlurShader|沿指定方向用近似三角形权重多次取样模糊|产生方向性拖影或柔和条形高光
+shaders/UnpackDepthRGBAShader|把 RGBA 打包的深度解码并可视化为灰度|排查阴影或景深使用的深度范围
+shaders/VelocityShader|比较当前与历史变换后的顶点位置以输出移动向量|为动态赛车后期模糊提供速度信息，需保存上一帧矩阵
+shaders/VerticalBlurShader|沿屏幕竖直方向加权模糊相邻纹素|与横向模糊配合获得二维柔化
+shaders/VerticalTiltShiftShader|按距焦线的远近改变竖直方向模糊幅度|配合水平移轴塑造微缩赛道效果
+shaders/VignetteShader|按像素距中心的距离加深或调整画面边缘|集中比赛视线，保留边缘仪表的可读性
+shaders/VolumeShader|在三维数据纹理中沿射线进行最大强度投影或等值面显示|适合检查体数据场，复杂烟雾需另外设计散射
+shaders/WaterRefractionShader|用动态法线偏移折射纹理的采样坐标|模拟水池或浅水赛段的画面波动
+# 节点后期与照明
+tsl/display/AfterImageNode|将当前颜色与已衰减的历史纹理合成残影节点|可模拟高速赛车尾灯残留，切镜时应留意历史缓存
+tsl/display/AnaglyphPassNode|用左右眼视图经颜色矩阵合成红青立体画面|回放需用红青眼镜观看，会改变车漆配色
+tsl/display/AnamorphicNode|从高亮像素沿水平方向扩散出变形镜头式光条|夜赛车灯可产生横向光晕，控制阈值与采样次数
+tsl/display/BleachBypass|在节点图中模拟银盐保留的高对比、低饱和调色|为砂石赛和事故回放设置冷峻色调
+tsl/display/BloomNode|从高亮输入产生多尺度模糊的泛光结果|把辉光叠加到线性场景颜色，使路灯和车灯自然溢光
+tsl/display/DenoiseNode|利用邻域颜色、深度及法线等信息做保边降噪|消减环境遮蔽斑点，避免车体轮廓被抹平
+tsl/display/DepthOfFieldNode|按焦距和观察深度对前后景施加不同模糊|让回放聚焦领先赛车，注意快速切换焦点时的突变
+tsl/display/DotScreenNode|按旋转网格和亮度形成周期网点图|用于漫画感的赛后转场
+tsl/display/FilmNode|向节点颜色输入加入随时间变化的胶片噪声|让历史赛段录像呈现颗粒感
+tsl/display/FXAANode|通过屏幕邻域的方向与对比估计进行单遍抗锯齿|减少护栏锯齿，过细车号可能略模糊
+tsl/display/GaussianBlurNode|按高斯权重分方向采样，构成可调半径的模糊节点|柔化车灯高光或背景画面
+tsl/display/GTAONode|利用深度和法线估计屏幕空间方向遮蔽|加强轮下接触暗部，配合降噪提升稳定性
+tsl/display/hashBlur|用基于哈希的随机邻域样本近似模糊|制作热浪或磨砂玻璃，采样过少可能残留噪点
+tsl/display/LensflareNode|利用高亮图像生成屏幕空间镜头鬼影等光学效果|为迎面强光添加镜头反应，遮挡由输入图像决定
+tsl/display/Lut3DNode|按颜色在三维查找表纹理中采样并混合|把统一的赛场气氛调色应用至回放画面
+tsl/display/MotionBlur|沿像素运动向量累积颜色采样得到方向性模糊|用车辆和镜头速度缓冲表现高速感，避免重复模糊仪表
+tsl/display/OutlineNode|从指定对象生成边缘遮罩并区分可见与遮挡部分|在车库选择零件时叠加亮色边框
+tsl/display/ParallaxBarrierPassNode|将左右眼图像按显示屏像素列交错排列|用于具备相应屏障结构的立体显示器
+tsl/display/PixelationPassNode|在低分辨率场景结果上结合深度和法线强化边缘|制作像素风赛车并保留车身轮廓
+tsl/display/RGBShiftNode|按可调方向与偏移分别采样不同颜色通道|制作冲刺阶段的轻微镜头像差
+tsl/display/Sepia|将颜色映射到棕褐色旧影像风格|复古车辆展示或历史赛事过场
+tsl/display/SMAANode|通过多阶段边缘分类和邻域混合进行形态抗锯齿|减少车身和赛道线锯齿，额外消耗多个纹理通道
+tsl/display/SobelOperatorNode|用邻域 Sobel 卷积测量边缘|在灰度赛道图或深度图上提取轮廓
+tsl/display/SSAAPassNode|多次执行亚像素偏移的场景绘制并加权合成|提高展车静态截图质量，成本随采样数增加
+tsl/display/SSRNode|依据颜色、深度、法线和金属度在屏幕空间追踪反射|为湿地提供动态倒影，屏幕外景物需其他反射来源
+tsl/display/StereoCompositePassNode|为渲染左右眼纹理并自定义合成的立体通道提供基类|开发专用双目赛车显示格式时扩展
+tsl/display/StereoPassNode|用双眼相机分别渲染左右并排画面|为支持左右立体模式的设备生成观赛画面
+tsl/display/TRAAPassNode|沿运动向量重投影历史图像并进行时域抗锯齿|适用于移动车辆与追车镜头，快速遮挡变化仍可能拖影
+tsl/display/TransitionNode|按进度和可选过渡纹理混合两幅节点输入|从起跑镜头渐变到跟车视角
+tsl/lighting/TiledLightsNode|将屏幕划分为图块并生成局部相关的点光源索引|优化夜间密集路灯，依赖计算能力和分块容量
+# 贴图与着色器转换
+textures/FlakesTexture|在画布上生成随机金属片朝向的法线图案|为车漆增加细小闪烁金属颗粒，配合 CanvasTexture 和法线尺度
+transpiler/AST|定义着色器语法树中的声明、表达式、循环和其他结构|作为转换已有赛车着色逻辑的中间表示
+transpiler/GLSLDecoder|将受支持的 GLSL 语法解析为抽象语法树|尝试移植旧路面程序，复杂宏和后端专用代码需人工处理
+transpiler/ShaderToyDecoder|面向 ShaderToy 风格的入口与内置参数预处理并解析 GLSL|用于迁移已获授权的程序化烟雾示例
+transpiler/TSLEncoder|把支持的语法树表达成 Three.js 节点语言的代码|为 WebGPU 版车漆迁移生成起点，需按实际依赖调整
+transpiler/Transpiler|连接指定的源代码解码器与目标编码器执行转换|组织 GLSL 到 TSL 的迁移流程，不保证所有语义自动等价
+# 工具集
+utils/BufferGeometryUtils|提供几何合并、顶点焊接、切线计算、内存估算和三角拓扑转换|合并静态护栏减少绘制，需保证索引模式和属性布局兼容
+utils/CameraUtils|按给定矩形的三个世界角点设置透视相机的姿态与离轴投影|准确对齐座舱显示屏或窗口取景，之后重建普通投影会覆盖设置
+utils/GeometryCompressionUtils|用量化和八面体等方法压缩位置、UV 及法线属性|减少大型赛道顶点存储，使用对应解码并衡量精度损失
+utils/GeometryUtils|生成二维、三维希尔伯特曲线以及 Gosper 曲线的点序列|作为弯道密集的路径示例，真实路线应考虑可驾驶性
+utils/LDrawUtils|将 LDraw 层级中的几何按材质等条件合并|减少积木风车辆的分散网格数量，保留需要独立运动的轮子
+utils/SceneUtils|支持实例展开、多材质对象拆装、实例排序和场景树遍历等|在赛道编辑与导出前拆分特定零件，实例展开会增加绘制负担
+utils/ShadowMapViewer|在 WebGL 画面角落显示选定光源的阴影贴图|调试车身阴影分辨率及阴影相机裁剪范围
+utils/ShadowMapViewerGPU|用节点渲染方式显示阴影图预览|在 WebGPU 赛道查看阴影图覆盖和采样异常
+utils/SkeletonUtils|克隆带骨架对象并支持姿态和动画片段的骨骼重定向|让多个车手独立播放同源动作并保持正确骨骼引用
+utils/SortUtils|提供针对无符号 32 位排序键的混合基数排序|批量整理已量化的距离或实例排序键
+utils/UVsDebug|把几何体 UV 展开和三角形标号绘制到画布|排查赛车贴花镜像、UV 重叠和路面纹理接缝
+utils/WebGLTextureUtils|借助 WebGL 绘制把可解码的压缩纹理转成未压缩形式|为赛道模型导出准备普通图像，注意最大尺寸和内存
+utils/WebGPUTextureUtils|通过节点渲染器异步解压纹理并生成可用图像|给 WebGPU 车库的贴图导出准备未压缩资源
+utils/WorkerPool|按并发上限调度 Worker、任务队列和消息返回|并行解析赛道分块或纹理，任务结束后释放线程
+# WebXR
+webxr/ARButton|创建用于请求和退出沉浸式增强现实会话的按钮|在设备支持、权限和安全上下文允许时展示 AR 赛车
+webxr/VRButton|提供进入或退出沉浸式虚拟现实会话的按钮|用于驾驶舱 VR 模式，需开启渲染器 XR 支持
+webxr/XRButton|根据浏览器能力为沉浸式 AR 或 VR 提供入口|兼容多类头显的赛车展示，实际能力取决于设备与会话
+webxr/OculusHandModel|以追踪关节驱动手部模型，提供指尖等交互查询|在兼容头显上识别指尖与车内按钮接触
+webxr/OculusHandPointerModel|依据手部追踪生成指向射线和捏合反馈|用手势选择车库配置与虚拟菜单
+webxr/Text2D|用画布文字制作可放置在三维场景中的平面文本|在 VR 维修区显示车号和圈速
+webxr/XRControllerModelFactory|根据 XR 输入设备配置加载匹配手柄模型并同步控件状态|在沉浸式车库中显示真实手柄按键与摇杆反馈
+webxr/XREstimatedLight|将 XR 会话提供的环境估计转换为探针、方向光与可用环境贴图|让 AR 车模接近真实房间的光照方向与色彩
+webxr/XRHandMeshModel|更新蒙皮手部模型并同步各 XR 手部关节|将虚拟车手手指绑定到真实手部动作
+webxr/XRHandModelFactory|按选择的视觉模式创建 XR 追踪手模型|可在车库中切换精细网格和简化关节显示
+webxr/XRHandPrimitiveModel|使用球体或盒体实例显示手部追踪关节|低成本显示控制器手势和诊断关节位置
+webxr/XRPlanes|把 XR 正在追踪的现实平面同步为三维对象|将 AR 车模或缩小赛道放置在桌面，需平面检测能力
+# 随附第三方库
+libs/ammo.wasm|为基于 Bullet 的 Ammo.js 提供 JavaScript 初始化和 WebAssembly 接口|需要配套的二进制文件，车辆轮胎和悬架仍需专门配置
+libs/ammo.wasm.wasm.bin|Ammo.js 的物理计算 WebAssembly 二进制模块|由 Ammo 加载包装调用，部署时保持两份文件路径匹配
+libs/chevrotain.module.min|提供词法分析和语法解析工具库|供解析特定场景文本格式的插件使用
+libs/ecsy.module|提供实体、组件、系统模式的 JavaScript 架构库|可组织车辆状态和控制系统，属于可选第三方依赖
+libs/fflate.module|提供 ZIP、DEFLATE、GZIP 等数据压缩和解压能力|用于解析压缩模型容器和打包 USDZ 等资源
+libs/ktx-parse.module|读写 KTX 纹理容器的文件头、元数据和图像层级|供 KTX2 加载与导出处理容器，像素转码另由专用组件完成
+libs/lil-gui.module.min|提供浏览器参数面板、滑杆、开关和颜色编辑控件|开发时调整跟车镜头、转向和灯光参数
+libs/lottie_canvas.module|以 Canvas 渲染 Lottie 矢量动画的运行库|供 LottieLoader 制作动画广告牌和倒计时提示
+libs/meshopt_decoder.module|解码 meshoptimizer 压缩的网格缓冲及属性过滤数据|为 GLTFLoader 提供 EXT_meshopt_compression 支持
+libs/mikktspace.module|实现 MikkTSpace 切线生成算法|让车身法线贴图的切线基底匹配建模端烘焙方式
+libs/mmdparser.module|解析 MMD 模型、姿态和动作文件|为 MMD 车手角色与表演动画加载提供底层数据
+libs/motion-controllers.module|根据 WebXR 输入设备配置匹配控制器布局与可视反馈|通过 XRControllerModelFactory 获取手柄动作和外观
+libs/opentype.module|解析 OpenType 兼容字体的字形轮廓与度量|供 TTFLoader 将字体转换为三维标题可用的数据
+libs/potpack.module|将多块不同尺寸的矩形紧凑排列到二维图集中|打包光照贴图或赛道广告图集，另留边缘防止采样串色
+libs/stats.module|以浮动面板显示帧率、每帧耗时及可用内存指标|对比开启反射或阴影后的帧率，无法替代 GPU 分项分析
+libs/surfaceNet|从三维标量场中提取表面网格的 Surface Nets 算法实现|将离散体素数据转换成可见表面，需准备采样场
+libs/tween.module|提供对象数值补间、缓动和时间线组合|平滑过渡展示镜头、菜单和数字表盘，物理积分应独立处理
+libs/utif.module|解析和解码受支持的 TIFF 图像及其标签结构|作为 TIFFLoader 的底层图像依赖
+libs/zstddec.module|为 Zstandard 压缩数据提供解码器|读取使用 Zstd 超压缩的 KTX2 赛道纹理
+# 纹理和网格编解码依赖
+libs/basis/basis_transcoder|Basis Universal 纹理转码器的 JavaScript 包装|供 KTX2Loader 按设备能力选择并生成可采样的压缩块
+libs/basis/basis_transcoder.wasm.bin|Basis Universal 的 WebAssembly 转码程序|与同目录 JS 配套部署，供 KTX2 资源加载时调用
+libs/rhino3dm/rhino3dm|Rhino 3DM 数据解析库的 JavaScript 加载版本|供 Rhino 资产加载 Worker 使用，需配套二进制文件
+libs/rhino3dm/rhino3dm.module|Rhino 3DM 解析器的 ES 模块包装|需要直接从 Rhino 设计模型读取几何时可使用模块入口
+libs/rhino3dm/rhino3dm.wasm.bin|实现 Rhino 3DM 模型读取操作的 WebAssembly 二进制库|由对应的 JavaScript 包装初始化，适合离线整理大型车模

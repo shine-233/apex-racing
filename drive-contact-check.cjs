@@ -1,7 +1,8 @@
 const assert=require('node:assert/strict')
+const checkFreeWheel=require('./wheel-spin-reference.cjs')
 const {buildSync}=require('esbuild')
 const bundle=buildSync({
-  stdin:{contents:`export {cars,tracks,route} from './catalog.js';export {Drive} from './drive.js';export {normalGravity,roadProfile,wheelRoad,rollingResistance,powertrain} from './tyres.js';export {runningSurface} from './surface.js'`,resolveDir:__dirname},
+  stdin:{contents:`export {cars,tracks,route} from './catalog.js';export {Drive} from './drive.js';export {storedBrakeHeat} from './brakes.js';export {normalGravity,roadProfile,wheelRoad,rollingResistance,powertrain} from './tyres.js';export {runningSurface} from './surface.js'`,resolveDir:__dirname},
   bundle:true,platform:'node',format:'cjs',write:false
 })
 const runtime={exports:{}}
@@ -350,6 +351,78 @@ if(process.argv.includes('--cvt')){
   }
   assert(peakError<1e-7)
   console.log(`Fit and Corolla ${frames} CVT frames passed wet and dry launch, cruise, stop, damaged restart and limiter, peak output error ${peakError.toExponential(3)} N`)
+  process.exit()
+}
+if(process.argv.includes('--carbon-braking')){
+  const {storedBrakeHeat}=runtime.exports
+  let runs=0,frames=0,peakRateError=0,peakHeatError=0,peakChargeError=0
+  for(const id of [1,2,4,6,7,8,9])for(const wet of [false,true])for(const frequency of [60,120,240]){
+    const car=cars[id],dt=1/frequency
+    const run=(state,charge)=>{
+      const sim=new Drive(runway,car,{race:true,wet}),rival=sim.rivals[0]
+      const {energy,wheels}=rival,{brakes}=sim.setup
+      sim.rivals.length=1;sim.traffic=[rival,sim.player];sim.clock=1
+      sim.limits.fill(8)
+      Object.assign(rival,{distance:90,speed:160/3.6,side:0,target:0,plan:8})
+      energy.soc=charge==='full'?1:0.5
+      if(charge==='limited')energy.lapRecovered=energy.lapRegenLimit-40000
+      const initial=energy.soc*energy.capacity,allowance=energy.lapRecovered
+      const net=[0,0,0,0]
+      for(const wheel of wheels){
+        if(state==='cold'||state==='split'&&wheel.side<0)wheel.brakeTemp=80
+        else if(state==='hot'||state==='split')wheel.brakeTemp=brakes.fade+brakes.range
+      }
+      const temperatures=wheels.map(wheel=>wheel.brakeTemp)
+      let recovered=0,firstForce=0,frontWork=0,rearWork=0,friction=0
+      for(let frame=0;frame<frequency*6;frame++){
+        sim.updateOpponents(dt)
+        assert(rival.braking&&energy.driveKW===0)
+        if(!frame)firstForce=rival.brakeForce
+        let total=0
+        for(const wheel of wheels){
+          const index=wheel.corner,regen=wheel.recoveryForce*wheel.signedSpeed
+          if(wheel.front!==energy.frontMotor)near(regen,0)
+          const service=wheel.brakeHeat+regen
+          const demand=service+wheel.brakeSlipPower+wheel.engineBrakePower
+          total+=demand
+          peakRateError=Math.max(peakRateError,Math.abs(demand+wheel.forceLong*rival.travelSpeed))
+          if(wheel.front)frontWork+=service*dt
+          else rearWork+=service*dt
+          net[index]+=wheel.brakeHeat*dt*0.75-wheel.brakeHeatLoss
+          peakHeatError=Math.max(peakHeatError,Math.abs(net[index]-storedBrakeHeat(brakes,wheel,temperatures[index])))
+          recovered+=regen*dt
+          friction+=wheel.brakeHeat*dt
+        }
+        peakRateError=Math.max(peakRateError,Math.abs(total-rival.brakeForce*rival.travelSpeed))
+        peakChargeError=Math.max(peakChargeError,Math.abs(energy.soc*energy.capacity-initial-0.88*recovered),
+          Math.abs(energy.lapRecovered-allowance-0.88*recovered))
+        frames++
+        if(rival.speed<=80/3.6)break
+      }
+      runs++
+      assert(rival.speed<=80/3.6&&frontWork>0&&rearWork>0)
+      if(charge==='full')near(recovered,0)
+      else if(charge==='limited')near(recovered*0.88,40000)
+      else assert(recovered*0.88>40000)
+      return {firstForce,friction,distance:rival.distance-90,share:frontWork/(frontWork+rearWork)}
+    }
+    const trials={}
+    for(const state of ['cold','ready','hot','split']){
+      const partial=run(state,'partial'),full=run(state,'full')
+      near(partial.firstForce,full.firstForce)
+      assert(partial.friction<full.friction)
+      if([1,2,4].includes(id)){
+        const limited=run(state,'limited')
+        near(limited.firstForce,full.firstForce)
+        assert(limited.friction>partial.friction&&limited.friction<full.friction)
+      }
+      trials[state]=partial
+    }
+    assert(trials.ready.distance<trials.cold.distance&&trials.cold.distance<trials.hot.distance)
+    if(!wet&&frequency===120)console.log(car.name+' opponent, ready front service work '+(100*trials.ready.share).toFixed(2)+'%')
+  }
+  assert(peakRateError<1e-6&&peakHeatError<0.001&&peakChargeError<0.001)
+  console.log(runs+' rival stops, '+frames+' frames, peak errors '+peakRateError.toExponential(3)+' W, '+peakHeatError.toExponential(3)+' J heat and '+peakChargeError.toExponential(3)+' J charge')
   process.exit()
 }
 if(process.argv.includes('--engine-braking')){
@@ -715,6 +788,9 @@ function variedContacts(car){
   const total=()=>energy(sim)+car.mass*(rival.speed**2+rival.sideSpeed**2)/2
   for(let trial=0;trial<256;trial++){
     sim.settings.wet=trial%2===0
+    // Each random rival is placed around the runway origin. Both cars now
+    // move out of contact, so restore the player's position for each trial.
+    Object.assign(sim,{progress:0,side:0,totalIndex:0,index:0,x:0,y:0,z:0,road:runway.points[0]})
     Object.assign(sim,{yaw:(2*random()-1)*Math.PI,yawRate:40*random()-20,speed:random()*car.limit/3.6,lat:32*random()-16,impact:0})
     Object.assign(rival,{distance:(random()-0.5)*car.length,side:(random()-0.5)*car.width*1.9,speed:random()*car.limit/3.6,sideSpeed:14*random()-7})
     const initial=total()
@@ -1365,7 +1441,7 @@ for(const car of cars)for(const wet of [false,true])for(const fraction of [0,0.1
   const brakes=sim.setup.brakes
   Object.assign(rival,{distance:120,speed:22,side:0,plan:5})
   for(const wheel of rival.wheels){
-    wheel.brakeTemp=wheel.corner===0?brakes.fade+brakes.range:80
+    wheel.brakeTemp=wheel.corner===0?brakes.fade+brakes.range:brakes.warmup?.initial??80
     wheel.load=car.mass*9.81*(wheel.corner===0?fraction:(1-fraction)/3)
   }
   sim.updateOpponents(1/120)
@@ -1541,7 +1617,8 @@ for(const wet of [false,true])for(const frequency of [60,120,240]){
     assert.equal(rival.damage.total,0)
     if(frame===0)assert(rival.speed>80/3.6)
   }
-  assert(rival.distance<start&&Math.abs(rival.speed-sim.speed)<0.1)
+  // Compare station speeds as the inside lane is shorter on this bend.
+  assert(rival.distance<start&&Math.abs(rival.speed/rival.scale-sim.player.speed/sim.player.scale)<0.1)
 }
 console.log('Le Mans NEXT SLOW prohibits passing before the speed restriction')
 
@@ -1971,10 +2048,17 @@ function brakingRival(car,temperature,gradeChange=0,wear=0,enabled=true,wet=fals
   return rival
 }
 for(const car of cars){
-  const fresh=brakingRival(car,80),hot=brakingRival(car,1080)
+  const ready=[1,2,4].includes(car.id)?400:[6,7,8,9].includes(car.id)?300:80
+  const hotTemperature=ready===400?1180:1080
+  const fresh=brakingRival(car,ready),hot=brakingRival(car,hotTemperature)
+  if(ready>80){
+    const cold=brakingRival(car,80)
+    assert(cold.speed>fresh.speed&&cold.speed<hot.speed)
+    assert(cold.brakeEfficiency<fresh.brakeEfficiency&&cold.brakeEfficiency>hot.brakeEfficiency)
+  }
   for(let corner=0;corner<4;corner++){
-    const temperatures=[80,80,80,80]
-    temperatures[corner]=1120
+    const temperatures=Array(4).fill(ready)
+    temperatures[corner]=hotTemperature
     const faded=brakingRival(car,temperatures)
     const wheel=faded.wheels[corner],opposite=faded.wheels[corner^1]
     assert(faded.speed>fresh.speed&&faded.speed<hot.speed)
@@ -1982,20 +2066,20 @@ for(const car of cars){
     assert(wheel.forceLong/wheel.load>opposite.forceLong/opposite.load)
   }
   if(fresh.energy){
-    const full=brakingRival(car,80,0,0,true,false,true)
+    const full=brakingRival(car,ready,0,0,true,false,true)
     near(full.speed,fresh.speed)
     assert(full.wheels.some((wheel,index)=>wheel.brakeTemp>fresh.wheels[index].brakeTemp))
     assert(full.wheels.some((wheel,index)=>wheel.brakeDust>fresh.wheels[index].brakeDust))
   }
-  const crest=brakingRival(car,80,-0.002),dip=brakingRival(car,80,0.002)
-  assert(hot.speed>fresh.speed&&fresh.wheels[0].brakeTemp>80)
+  const crest=brakingRival(car,ready,-0.002),dip=brakingRival(car,ready,0.002)
+  assert(hot.speed>fresh.speed&&fresh.wheels.some(wheel=>wheel.brakeTemp>ready))
   near(dip.normal-crest.normal,0.004*38**2)
   assert(fresh.wheels.every(wheel=>wheel.wear>0&&wheel.tyreHeat>0&&Number.isFinite(wheel.temperature)))
-  const worn=brakingRival(car,80,0,1),disabled=brakingRival(car,80,0,1,false)
+  const worn=brakingRival(car,ready,0,1),disabled=brakingRival(car,ready,0,1,false)
   assert(worn.speed>fresh.speed)
   near(disabled.speed,fresh.speed)
   assert(disabled.wheels.every(wheel=>wheel.wear===1))
-  const wet=brakingRival(car,80,0,0,true,true),bald=brakingRival(car,80,0,1,true,true)
+  const wet=brakingRival(car,ready,0,0,true,true),bald=brakingRival(car,ready,0,1,true,true)
   assert(bald.speed>wet.speed&&wet.speed>fresh.speed)
 }
 
@@ -2010,7 +2094,9 @@ function rivalWater(wet,speed){
   let peak=0
   for(let distance=30;distance<330;distance++){
     Object.assign(rival,{distance,speed,side:0,target:0,plan:4})
-    sim.updateOpponents(0)
+    // Water lift is transient (dynamics-contact.js advanceWaterLift): a
+    // zero-length poll holds it, so let each contact patch travel a tick.
+    sim.updateOpponents(1/120)
     peak=Math.max(peak,rival.hydro)
     assert(rival.wheels.every(wheel=>wet?wheel.water>0:wheel.water===0))
   }
@@ -2204,12 +2290,17 @@ for(const car of cars)for(const frequency of [60,120,240])for(const side of [-1,
   const lifted=rival.wheels[side<0?2:3]
   lifted.bump=0.14
   sim.updateOpponents(1/frequency)
-  const total=rival.wheels.reduce((sum,wheel)=>sum+wheel.capacity,0)
   const demand=rival.brakeForce*rival.travelSpeed
   assert(demand>0)
+  // Brake demand is split between axles by brake bias (brakes.js
+  // brakeAxleDemand, brake-axle-check.mjs) and by capacity within an axle.
+  const power=wheel=>wheel.brakeHeat+wheel.brakeSlipPower+wheel.engineBrakePower+(rival.energy?wheel.recoveryForce*wheel.signedSpeed:0)
+  const axle=front=>rival.wheels.filter(wheel=>wheel.front===front)
+  const axlePower=front=>axle(front).reduce((sum,wheel)=>sum+power(wheel),0)
+  const axleCapacity=front=>axle(front).reduce((sum,wheel)=>sum+wheel.capacity,0)
+  near(axlePower(true)+axlePower(false),demand)
   for(const wheel of rival.wheels){
-    const recovery=rival.energy?wheel.recoveryForce*wheel.signedSpeed:0
-    near(wheel.brakeHeat+wheel.brakeSlipPower+wheel.engineBrakePower+recovery,demand*wheel.capacity/total)
+    near(power(wheel),axlePower(wheel.front)*wheel.capacity/axleCapacity(wheel.front))
     if(!wheel.load){
       near(wheel.brakeSlipPower,0)
       near(wheel.rollingForce,0);near(wheel.scrubForce,0)
@@ -2234,8 +2325,8 @@ for(const car of cars)for(const frequency of [60,120,240])for(const brake of [fa
     const free=24*Math.exp(-0.12/frequency)
     if(brake)assert(wheel.rimSpeed<free&&wheel.brakeHeat>0)
     else near(wheel.rimSpeed,free)
-    const energy=0.5*(wheel.staticLoad/9.81*0.046+6)*(free**2-wheel.rimSpeed**2)
-    near(wheel.brakeHeat/frequency,energy)
+    const torqueForce=(rival.brakeDemand??0)*wheel.staticLoad*wheel.brakeEfficiency/(9.81*car.mass)
+    checkFreeWheel(wheel,24/wheel.rollingRadius,1/frequency,torqueForce)
     near(wheel.tyreHeat,0)
   }
   near(rival.brakeForce,0);near(rival.tractionForce,0)
@@ -2269,7 +2360,9 @@ for(const car of cars)for(const frequency of [60,120,240])for(const speed of [0.
   for(const wheel of rival.wheels){
     near(wheel.rollingForce,0.0134*wheel.load*Math.tanh(speed*2.1))
     if(car.id!==46)near(wheel.scrubForce,0)
-    near(wheel.tyreHeat,(wheel.brakeSlipPower+wheel.scrubForce*rival.travelSpeed)*0.383+wheel.rollingForce*rival.travelSpeed*0.407)
+    // Residual camber thrust can do work even on a straight with a lifted wheel.
+    const lateralSlip=Math.abs(wheel.forceLat*Math.tan(wheel.slipAngle))
+    near(wheel.tyreHeat,(wheel.brakeSlipPower+(wheel.scrubForce+lateralSlip)*rival.travelSpeed)*0.383+wheel.rollingForce*rival.travelSpeed*0.407)
   }
 }
 console.log(`${cars.length*6} low-speed and unloaded rolling losses matched tyre heat at each wheel`)

@@ -21,6 +21,11 @@ async function resources(all){
       stage.traverseVisible(node=>{if(node.name==='windshield-spray'||node.name==='windshield-droplets')node.onBeforeRender(this,stage,camera)})
     }
   }
+  const grips=process.argv.find(arg=>arg.startsWith('--race-grips='))
+  if(grips){
+    const {checkRaceGrips}=await import('./cockpit-hd-grips.mjs')
+    return checkRaceGrips(grips.slice('--race-grips='.length),{cars,path:route(tracks[3]),Drive,cockpit,buildVehicle,dispose,renderer})
+  }
   return cabinChecks({T,cars,tracks,route,Drive,cockpit,classicGauges,classicGaugeLayout,prototypeBody,steeringLock,steeringTravel,sampleSpray,releaseWater,buildVehicle,dispose},1536,864,renderer,all)
 }
 
@@ -227,6 +232,10 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       }finally{renderer.render=render}
       cabin.update(sim);renderer.render(scene,view)
       if(!uniforms.refraction.value||!uniforms.backgroundFrame.value||uniforms.backgroundFrame.value===frame)throw Error('Stale refraction on return')
+      sim.settings.reducedCabin=true;cabin.update(sim);renderer.render(scene,view)
+      if(uniforms.refraction.value||uniforms.backgroundFrame.value||!drops.visible)throw Error('Adaptive wet glass must drop only the capture')
+      delete sim.settings.reducedCabin;cabin.update(sim);renderer.render(scene,view)
+      if(!uniforms.refraction.value||!uniforms.backgroundFrame.value)throw Error('Missing refraction after adaptive recovery')
       let copied=0
       const sampleSize=new T.Vector2(),resize={
         outputColorSpace:T.SRGBColorSpace,capabilities:{maxTextureSize:4096},getRenderTarget:()=>null,
@@ -699,7 +708,8 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
         const {position,normal}=cap.geometry.attributes,center=new T.Vector3(0,0.103,0),point=new T.Vector3()
         for(let index=0;index<position.count;index++){
           const radius=point.fromBufferAttribute(position,index).distanceTo(center)
-          const expected=index%3===2?Math.sqrt(0.021**2-0.011**2):0.021
+          // CircleGeometry retains its indexed centre and shared rim vertices.
+          const expected=index===0?Math.sqrt(0.021**2-0.011**2):0.021
           if(Math.abs(radius-expected)>1e-6)throw Error('Gear knob radius on '+car.name)
         }
         const axis=new T.Vector3().fromBufferAttribute(normal,0)
@@ -762,7 +772,9 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       const point=new T.Vector3(),expected=car.type==='C'?0.021:car.type==='R'?0.02:[5,11].includes(car.id)?0.017:0.019
       const transform=new T.Matrix4(),local=new T.Matrix4()
       function checkContact(gripping){
-        hand.updateWorldMatrix(true,true);lever.updateWorldMatrix(true,false)
+        // SkinnedMesh refreshes bindMatrixInverse only in updateMatrixWorld.
+        hand.parent.updateWorldMatrix(true,false);hand.updateMatrixWorld(true)
+        lever.updateWorldMatrix(true,false)
         transform.copy(lever.matrixWorld).invert()
         let minimum=Infinity
         for(const mesh of glove){
@@ -778,7 +790,8 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
         }
         if(minimum<0||gripping&&minimum>0.0025)throw Error('Shift finger gap on '+car.name+' at '+sim.clock+'s: '+minimum)
       }
-      sim.steer=0.102;sim.gear=2;sim.shift=0;sim.clock+=0.75;cabin.update(sim)
+      // Use the same 20 degree wheel turn on each rack, below hand release.
+      sim.steer=40*steeringLock(car)/steeringTravel(car);sim.gear=2;sim.shift=0;sim.clock+=0.75;cabin.update(sim)
       sim.clock+=0.51;cabin.update(sim)
       pose(0,0)
       hand.parent.updateMatrix()
@@ -1027,7 +1040,8 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
           sim.steer=0
           const transitions=sim.settings.wet?[
             [true,false,0,0,'TRACK',0x43454b],
-            [true,true,0,0,'TRACK',0x43454b],
+            [true,true,0,0,'DRS · WET',0x43454b],
+            [true,false,0,0,'TRACK',0x43454b],
             [true,true,0.5,0,'CLOSING',0xffdf74]
           ]:[
             [true,false,0,0,'DRS READY',0xffdf74],
@@ -1050,6 +1064,10 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
               if(button.position.z!==0||thumb.children.some(mesh=>mesh.morphTargetInfluences.some(Boolean)))throw Error('GT3 RS pressed out of reach')
               sim.steer=0;sim.clock+=0.2;cabin.update(sim)
               checkContact(thumb,button,0.0265)
+            }else{
+              if(button.position.z!==0)throw Error('GT3 RS switch did not release')
+              sim.clock+=0.05;cabin.update(sim)
+              if(thumb.children.some(mesh=>mesh.morphTargetInfluences.some(Boolean)))throw Error('GT3 RS thumb did not return')
             }
           }
           sim.steer=steer
@@ -1059,14 +1077,20 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
         if(!up||!down||!cabin.root.getObjectByName('pdk-selector'))throw Error('Touring controls')
         sim.gear=2;sim.airbrake=0;sim.trim=0;sim.drsReady=true;sim.drsRequest=false;expect(0,0.3,'TRACK')
         sim.airbrake=1;sim.gear=3;sim.lastPaddle={direction:1};expect(0,0.25,'TRACK')
+        const checkUp=paddleTravel(cabin,1,sim.car)
         sim.airbrake=0;sim.trim=1;expect(0,0.075,'TRACK')
         if(up.rotation.x<0.14||down.rotation.x!==0)throw Error('Touring PDK')
         const right=cabin.root.getObjectByName('upshift-finger'),left=cabin.root.getObjectByName('downshift-finger')
-        if(right?.rotation.y!==up.rotation.x||left?.rotation.y!==0)throw Error('Touring upshift grip')
+        checkUp(true)
+        if(left?.rotation.y!==0)throw Error('Touring upshift grip')
         sim.trim=0;expect(91,0.2,touring?'SPOILER 50%':'TRACK');expect(110,0.2,touring?'SPOILER 100%':'TRACK');expect(67,0.2,'TRACK')
-        sim.gear=2;sim.lastPaddle={direction:-1};expect(67,0.2,'TRACK');expect(67,0.075,'TRACK')
-        if(left.rotation.y<0.14||right.rotation.y!==0)throw Error('Touring downshift grip')
+        checkUp(false)
+        sim.gear=2;sim.lastPaddle={direction:-1};expect(67,0.2,'TRACK')
+        const checkDown=paddleTravel(cabin,-1,sim.car)
+        expect(67,0.075,'TRACK');checkDown(true)
+        if(right.rotation.y!==0)throw Error('Touring downshift grip')
         sim.gear=3;expect(67,0.2,'TRACK');expect(67,0.075,'TRACK')
+        checkDown(false)
         if(up.rotation.x||down.rotation.x||left.rotation.y||right.rotation.y)throw Error('Automatic PDK moved fingers')
       }finally{
         delete context.fillText
@@ -1136,6 +1160,30 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       if(visible().length!==2||visible().some(pane=>pane.geometry.attributes.position.getZ(0)!==0))throw Error('Stale windshield projection')
       sim.damage=original;sim.settings.damage=enabled;cabin.update(sim)
     }
+    // The knuckle supplies only part of the stroke. Transform the fingertip
+    // through the distal bone, including the reflected left-hand bind pose.
+    function paddleTravel(cabin,side,car){
+      const finger=cabin.root.getObjectByName(side>0?'upshift-finger':'downshift-finger')
+      const skin=finger.children.find(node=>node.isSkinnedMesh)
+      const {bones,boneInverses}=skin.skeleton
+      const distal=bones.findIndex(bone=>bone.name.endsWith('-index-dip'))
+      const blade=cabin.root.getObjectsByProperty('isGroup',true).find(node=>node.userData.blade&&node.position.x*side>0)
+      const {east,up,south}=finger.userData.tip
+      const local=new T.Vector3(east-Math.abs(finger.parent.position.x),up,south).sub(finger.position)
+        .applyMatrix4(skin.bindMatrix).applyMatrix4(boneInverses[distal])
+      function sample(){
+        const point=bones[distal].localToWorld(local.clone())
+        return {reach:blade.parent.worldToLocal(point.clone()).z,depth:blade.worldToLocal(point).z}
+      }
+      const rest=sample()
+      return pulled=>{
+        const {reach,depth}=sample(),travel=reach-rest.reach
+        if(pulled){
+          if(!(blade.rotation.x>=.14&&finger.rotation.y>0&&travel>.007&&Math.abs(depth-rest.depth)<.0007))
+            throw Error('Index finger missed paddle on '+car.name+' side '+side+' travel '+travel+' depth change '+(depth-rest.depth))
+        }else if(blade.rotation.x||finger.rotation.y||Math.abs(travel)>.0001)throw Error('Held paddle did not release on '+car.name)
+      }
+    }
     function checkColumn(cabin,sim){
       const {steer,gear,lastPaddle}=sim
       const perDegree=steeringLock(sim.car)*2/steeringTravel(sim.car)
@@ -1157,14 +1205,14 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       if(column.parent!==cabin.root||Math.abs(wheel.rotation.z+132*Math.PI/180)>1e-6||up.rotation.x<0.14||down.rotation.x!==0)throw Error('Lost fixed paddles')
       const indexFinger=cabin.root.getObjectByName('upshift-finger')
       const curl=indexFinger.rotation.y
-      if(sim.car.id===28?!(curl>0&&curl<up.rotation.x):curl!==0)throw Error('Column paddle edge contact on '+sim.car.name)
+      if(sim.car.id===28?!(curl>0&&curl<.22*up.rotation.x):curl!==0)throw Error('Column paddle edge contact on '+sim.car.name)
       sim.steer=139*perDegree;cabin.update(sim)
       if(indexFinger.rotation.y!==0)throw Error('Column paddle out of reach on '+sim.car.name)
       for(const side of [-1,1]){
         sim.gear+=side;sim.steer=-side*5*perDegree;sim.lastPaddle={direction:side};sim.clock+=0.24;cabin.update(sim)
+        const checkTravel=paddleTravel(cabin,side,sim.car)
         sim.clock+=0.075;cabin.update(sim)
-        const finger=cabin.root.getObjectByName(side>0?'upshift-finger':'downshift-finger')
-        if(finger.rotation.y<0.14)throw Error('Missed column paddle in gentle turn on '+sim.car.name)
+        checkTravel(true)
       }
       Object.assign(sim,{steer,gear,lastPaddle});sim.clock+=0.29;cabin.update(sim)
     }
@@ -1345,11 +1393,11 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       if(button.position.z!==0||thumb.children.some(mesh=>mesh.morphTargetInfluences.some(Boolean)))throw Error('DRS switch stuck on '+car.name)
       for(const direction of [1,-1]){
         sim.lastPaddle={direction};sim.clock+=0.05;cabin.update(sim)
+        const checkTravel=paddleTravel(cabin,direction,car)
         sim.clock+=0.075;cabin.update(sim)
-        const finger=cabin.root.getObjectByName(direction>0?'upshift-finger':'downshift-finger')
-        if(finger.rotation.y<0.14)throw Error('Ignored rejected paddle on '+car.name)
+        checkTravel(true)
         sim.clock+=0.09;cabin.update(sim)
-        if(Math.abs(finger.rotation.y)>1e-6)throw Error('Repeated held paddle on '+car.name)
+        checkTravel(false)
       }
       Object.assign(sim,{drsReady,trim,drsRequest,lastPaddle});sim.clock+=0.08;cabin.update(sim)
     }
@@ -1363,18 +1411,24 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
         if(car.type==='C'&&part==='grip'){
           const leather=assembly.children.find(mesh=>mesh.material?.name==='perforated-glove')?.material
           if(!leather?.map||leather.map!==leather.bumpMap||leather.map===textile.material.map)throw Error('Missing classic glove grain on '+car.name)
+          // Compare with the shaped slim grip, including the raised thumb
+          // rest. A constant torus radius overstates air gaps on its inside.
           let clearance=Infinity
           assembly.traverse(mesh=>{
             if(!mesh.isMesh)return
             const position=mesh.geometry.attributes.position
             for(let vertex=0;vertex<position.count;vertex++){
-              const reach=Math.hypot(0.19+position.getX(vertex),position.getY(vertex))-0.19
-              clearance=Math.min(clearance,Math.hypot(reach,position.getZ(vertex)))
+              const y=position.getY(vertex),radial=Math.hypot(0.19+position.getX(vertex),y)
+              const distance=Math.hypot(radial-.19,position.getZ(vertex)),level=y/radial
+              const thumb=Math.exp(-((level-.265)**2)/.006)*(Math.max(0,.19-radial)/distance)**2
+              const grip=1-T.MathUtils.smoothstep(Math.abs(level),.29,.57)
+              clearance=Math.min(clearance,distance-(.016+.001344*grip+.00252*thumb))
             }
           })
-          if(!(clearance>=0.01734&&clearance<0.0176))throw Error('Classic rim contact on '+side+' of '+car.name+' at '+clearance)
+          if(!(clearance>=.00023&&clearance<.00025))throw Error('Classic rim contact on '+side+' of '+car.name+' at '+clearance)
         }
-        if(part==='sleeve'&&assembly.children.length>4)throw Error('Unbatched sleeve on '+car.name)
+        // The skinned sleeve also parents its wrist bone; only the batched meshes count.
+        if(part==='sleeve'&&assembly.children.filter(node=>node.isMesh).length>4)throw Error('Unbatched sleeve on '+car.name)
       }
     }
     function checkRange(cabin,sim,car){
@@ -1715,8 +1769,10 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       if(detail()?.visible)throw Error('Low quality trim on '+sim.car.name)
       sim.settings.quality=1.5;cabin.update(sim)
       const group=detail()
-      if(!group?.visible||group.children.length>4)throw Error('Cabin trim batches on '+sim.car.name)
-      const triangles=group.children.reduce((total,child)=>total+child.geometry.attributes.position.count/3,0)
+      // Dedicated seat and bottle assemblies have separate mesh budgets.
+      const trim=group?.children.filter(node=>node.isMesh)
+      if(!group?.visible||trim.length>4)throw Error('Cabin trim batches on '+sim.car.name)
+      const triangles=trim.reduce((total,child)=>total+child.geometry.attributes.position.count/3,0)
       if(!(triangles>0&&triangles<=1750))throw Error('Cabin trim budget on '+sim.car.name+' '+triangles)
       cabin.root.updateMatrixWorld(true)
       const blockers=[group,...cabin.root.children.filter(node=>node.isMesh&&!node.material.transparent)]
@@ -2127,7 +2183,9 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       const {helmet,steeringWheel,bonnet}=body.userData
       const eye=new T.Vector3(cabin.eyeOffset,cabin.eyeHeight,cabin.eyeDepth)
       const relative=eye.clone().sub(helmet.position)
-      if(Math.abs(relative.x)>1e-5||Math.abs(relative.y+.007)>1e-5||Math.abs(relative.z+.07)>1e-5)throw Error('Eye outside helmet on '+car.name)
+      // The Ferrari exterior driver models use different helmet origins.
+      const [rise,depth]=car.id===28?[.041,.058]:car.id===34?[-.001,.089]:[-.007,-.07]
+      if(Math.abs(relative.x)>1e-5||Math.abs(relative.y-rise)>1e-5||Math.abs(relative.z-depth)>1e-5)throw Error('Eye outside helmet on '+car.name)
       const wheel=steeringWheel.position
       const prototype=car.type==='P',minimumReach={P:.179,G:.203,R:.227}[car.type]??.25
       const minimumRise={P:.2,G:.15,R:.19}[car.type]??.25
@@ -2758,6 +2816,12 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
         for(const wheel of sim.wheels)wheel.brakeTemp=42
         sim.wheels[0].brakeTemp=sim.setup.brakes.fade;sim.clock+=1;cabin.update(sim)
         if(mask()!==12)throw Error('917 brake lamp before fade')
+        const fuel=sim.fuel
+        sim.fuel={enabled:true,capacity:100,litres:12};cabin.update(sim)
+        if(mask()!==14)throw Error('917 fuel reserve not shown')
+        sim.fuel.litres=70;cabin.update(sim)
+        if(mask()!==12)throw Error('917 reserve lamp after refuelling')
+        sim.fuel=fuel
         sim.wheels[0].brakeTemp+=0.1;sim.clock+=1;cabin.update(sim)
         if(mask()!==13)throw Error('917 brake and rev lamps')
         sim.wheels[0].brakeTemp=42;sim.clock+=2200;cabin.updateWipers(sim,false)
@@ -2781,8 +2845,15 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       let text
       context.fillText=function(label,...args){if(args[1]===48)text=label;draw.call(this,label,...args)}
       try{
-        sim.steer=turning;sim.speed=51.25;cabin.update(sim)
+        // Wet and dry passes reuse the same instrument texture. First make
+        // a different speed visible so a cached identical line cannot hide
+        // the unit conversion being sampled by the fillText hook.
+        sim.steer=turning;sim.speed=40;cabin.update(sim)
+        text=undefined;sim.speed=51.25;cabin.update(sim)
         if(!text?.endsWith(mph?'115 mph':'185 km/h'))throw Error('Mechanical readout units on '+car.name+' '+text)
+        const version=readout.material.map.version
+        cabin.update(sim)
+        if(readout.material.map.version!==version)throw Error('Unchanged mechanical readout repainted on '+car.name)
       }finally{delete context.fillText}
       for(const [input,lift,reach,fov,visible] of [[0,0,0,65,false],[turning,0,0,65,true],[-turning,0,0,65,false],[turning,0,0,50,false],[0,0.09,-0.06,65,true],[0,0,0,65,false]]){
         camera.position.set(0,lift,reach);camera.rotation.x=lift?5*Math.PI/180:0;camera.fov=fov;camera.updateProjectionMatrix()
@@ -2819,8 +2890,43 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       checkDialLighting(cabin,sim,car,fractions.length)
       return fractions.length
     }
+    function checkGlassParallax(cabin,car,view){
+      const pane=cabin.root.getObjectByName('windscreen-plane')
+      if(!pane)return
+      const sheen=cabin.root.getObjectByName('dashboard-reflection')
+      const pivot=new T.Vector3(0,-.235,-.973),camera=new T.PerspectiveCamera(65,16/9,.01,4)
+      const samples=[[-.37,-.2],[0,.1],[.34,.29]].map(([x,y])=>new T.Vector3(x,y,-.973))
+      const actual=new T.Vector3(),expected=new T.Vector3()
+      function compare(){
+        expected.applyMatrix4(cabin.root.matrixWorld).project(camera)
+        actual.project(camera)
+        if(Math.hypot(expected.x-actual.x,expected.y-actual.y)>1e-6||Math.abs(actual.z)>1)throw Error('Windscreen parallax on '+car.name)
+      }
+      for(const [lift,reach,yaw,pitch] of [[.09,-.06,.62,.24],[-.04,.12,-.62,-.24],[.065,.03,0,0],[0,0,0,0]]){
+        camera.position.set(0,lift,reach).add(cabin.headOffset(yaw,pitch))
+        camera.rotation.set(pitch,yaw,0,'YXZ')
+        cabin.renderMirror(renderer,rearScene,view,vehicle,1900,camera.position,camera)
+        cabin.root.updateMatrixWorld(true);camera.updateMatrixWorld(true)
+        for(const sample of samples){
+          expected.copy(sample).sub(pivot).applyQuaternion(pane.quaternion).add(pivot)
+          actual.copy(sample).applyMatrix4(pane.matrixWorld)
+          compare()
+        }
+        if(sheen){
+          const vertices=sheen.geometry.attributes.position
+          for(const i of [130,268,397]){
+            expected.fromBufferAttribute(vertices,i)
+            actual.copy(expected).applyMatrix4(sheen.matrixWorld)
+            compare()
+          }
+        }
+      }
+      cabin.renderMirror(renderer,rearScene,view,vehicle,1980)
+    }
     function checkMirrors(cabin,sim,car,mounts,actualView=view){
       const view=actualView.clone()
+      const physical=[28,33,34,60,61].includes(car.id)
+      const radius=car.id===28?1.47:car.id===34?1.62:1.55
       sim.clock+=0.3;cabin.update(sim)
       cabin.root.position.set(0,0,0);cabin.root.rotation.set(0,0,0)
       view.aspect=16/9;view.updateProjectionMatrix()
@@ -2840,6 +2946,9 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
           const now=500+index*100
           cabin.renderMirror(renderer,rearScene,view,vehicle,now)
           cabin.renderMirror(renderer,rearScene,view,vehicle,now+16)
+          // Residual head motion after releasing the look key is smaller
+          // than a lens UV update and must not force a full track redraw.
+          cabin.renderMirror(renderer,rearScene,view,vehicle,now+25,cabin.headOffset(.00005,0))
           const expected=quality<1.5?1:threeMirrors?3:2
           if(calls.length!==expected||new Set(calls.map(call=>call.target)).size!==expected)throw Error('Mirror count on '+car.name)
           if(quality>1&&[6,33,44].includes(car.id)){
@@ -2855,7 +2964,12 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
           if(sides.some(({camera,aim})=>Math.sign(camera.position.x)!==Math.sign(aim.x)||aim.z<=0))throw Error('Reversed camera on '+car.name)
           if(quality>1&&mounts&&car.id!==31)for(const {camera,aim} of sides){
             const spec=mounts[Math.sign(aim.x)]
-            if(!spec||camera.position.distanceTo(new T.Vector3(...spec.lens).applyQuaternion(vehicle.quaternion))>0.0001)throw Error('Mirror camera alignment on '+car.name)
+            const expected=new T.Vector3(...spec.lens)
+            if(physical){
+              const distance=expected.distanceTo(new T.Vector3(cabin.eyeOffset,cabin.eyeHeight,cabin.eyeDepth))
+              expected.applyQuaternion(vehicle.quaternion).addScaledVector(aim,-1/(1/distance+2/radius))
+            }else expected.applyQuaternion(vehicle.quaternion)
+            if(camera.position.distanceTo(expected)>0.0001)throw Error('Mirror camera alignment on '+car.name)
           }
           if(quality>1&&prototype){
             const panes=cabin.root.getObjectsByProperty('name','fender-mirror-lens')
@@ -2886,9 +3000,22 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
               left=Math.min(left,uv.getX(vertex));right=Math.max(right,uv.getX(vertex))
               bottom=Math.min(bottom,uv.getY(vertex));top=Math.max(top,uv.getY(vertex))
             }
-            if(!seen||Math.abs((right-left)*seen.camera.aspect/(top-bottom)-width/height)>0.0001)throw Error('Interior mirror aspect on '+car.name)
+            if(!seen||!physical&&Math.abs((right-left)*seen.camera.aspect/(top-bottom)-width/height)>0.0001)throw Error('Interior mirror aspect on '+car.name)
             const span=(top-bottom)*Math.tan(seen.camera.fov*Math.PI/360)
-            if(prototype&&car.id!==11){
+            if(physical){
+              // The projected outline of a tilted mirror is a trapezoid. Check
+              // the reflected directions, including the actual camera roll.
+              const center=central.position.clone().applyQuaternion(central.parent.quaternion).add(central.parent.position)
+              const aim=seen.aim.clone().applyQuaternion(vehicle.quaternion.clone().invert())
+              const normal=center.clone().normalize().sub(aim).normalize()
+              const point=new T.Vector3(),positions=central.geometry.attributes.position
+              const toCamera=seen.camera.quaternion.clone().invert().multiply(vehicle.quaternion)
+              for(let i=0;i<positions.count;i++){
+                point.fromBufferAttribute(positions,i).applyQuaternion(central.parent.quaternion).add(center)
+                point.reflect(normal).applyQuaternion(toCamera).applyMatrix4(seen.camera.projectionMatrix)
+                if(Math.abs(point.x+1-2*uv.getX(i))>.00001||Math.abs(point.y+1-2*uv.getY(i))>.00001)throw Error('Incorrect reflected ray on '+car.name)
+              }
+            }else if(prototype&&car.id!==11){
               const tail=new T.Vector3(0,car.height*0.82,car.length*0.5-0.084).applyQuaternion(vehicle.quaternion).add(vehicle.position)
               if(!central.userData.electronic||seen.camera.position.distanceTo(tail)>1e-6)throw Error('Rear camera on '+car.name)
               if(Math.abs(Math.hypot(width,height)-7*0.0254)>0.00001||Math.abs(width/height-800/480)>0.0001||Math.abs(span*width/height-Math.tan(39*Math.PI/180))>0.0001)throw Error('Rear monitor dimensions on '+car.name)
@@ -2924,7 +3051,17 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
             for(let vertex=0;vertex<item.geometry.drawRange.count;vertex++){
               projected.set(lensUv.getX(vertex)-0.5,lensUv.getY(vertex)-0.5,1).applyMatrix3(lensProjection.value)
               if(!(Math.max(Math.abs(projected.x),Math.abs(projected.y))<=Math.max(0.12,projected.z)*0.501))throw Error('Rain misses reflection on '+car.name)
-              if(!((lensUv.getX(vertex)-0.5)*position.getX(vertex)<=0&&(lensUv.getY(vertex)-0.5)*position.getY(vertex)>=0&&lensUv.getZ(vertex)<0&&lensUv.getW(vertex)>0))throw Error('Reversed mirror rain on '+car.name)
+              if(!(lensUv.getZ(vertex)<0&&lensUv.getW(vertex)>0))throw Error('Reversed mirror refraction on '+car.name)
+              if(physical){
+                // The two axes of a convex door lens are coupled. Trace each
+                // drop into the rear camera instead of testing signs about .5.
+                const pane=item.parent,mount=pane.parent,shot=calls.find(call=>call.target.texture===pane.material.map)
+                const surface=new T.Vector3().fromBufferAttribute(position,vertex);surface.z-=.0005
+                const normal=surface.clone();normal.z+=radius;normal.normalize().applyQuaternion(mount.quaternion)
+                surface.applyQuaternion(mount.quaternion).add(mount.position).reflect(normal).applyQuaternion(vehicle.quaternion)
+                surface.applyQuaternion(shot.camera.quaternion.clone().invert()).applyMatrix4(shot.camera.projectionMatrix)
+                if(Math.abs(surface.x-2*projected.x/projected.z)>.0001||Math.abs(surface.y-2*projected.y/projected.z)>.0001)throw Error('Mirror rain ray on '+car.name)
+              }else if(!((lensUv.getX(vertex)-.5)*position.getX(vertex)<=0&&(lensUv.getY(vertex)-.5)*position.getY(vertex)>=0))throw Error('Reversed mirror rain on '+car.name)
               if(prototype&&Math.hypot(position.getX(vertex)/0.064,position.getY(vertex)/0.03)>1)throw Error('Drops outside oval mirror on '+car.name)
               const [halfWidth,halfHeight]=item.parent.userData.radii??[car.type==='F'?0.096:0.068,0.032]
               if(Math.abs(position.getX(vertex))>halfWidth||Math.abs(position.getY(vertex))>halfHeight)throw Error('Drops outside mirror on '+car.name)
@@ -2933,6 +3070,15 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
           }).join('|')
           if(index&&initialRain!==rain)throw Error('Mirror quality reset rain on '+car.name)
           initialRain=rain
+          if(physical&&wet.length&&quality>1){
+            const {position,lensUv}=wet[0].geometry.attributes
+            const version=position.version,initial=lensUv.array.slice(0,4)
+            const raised=new T.Vector3(0,.04,.01)
+            cabin.renderMirror(renderer,rearScene,view,vehicle,now+35,raised)
+            if(position.version!==version||initial.every((v,i)=>v===lensUv.array[i]))throw Error('Stale rain on raised mirror '+car.name)
+            cabin.renderMirror(renderer,rearScene,view,vehicle,now+46)
+            if(initial.some((v,i)=>Math.abs(v-lensUv.array[i])>1e-6))throw Error('Rain projection drift on '+car.name)
+          }
         }
         calls.length=0
         const narrow=view.clone();narrow.aspect=1
@@ -3159,6 +3305,14 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
           sim.rivals=[];sim.yawRate=0.7;cabin.update(sim)
           refresh(1896)
           if(calls.length!==6)throw Error('Rear-view refresh while turning')
+          sim.settings.reducedCabin=true
+          refresh(1900)
+          if(calls.length!==7)throw Error('Adaptive rear camera did not share both visible panes')
+          refresh(1945)
+          if(calls.length!==8)throw Error('Adaptive rear camera lost the fast turning response')
+          delete sim.settings.reducedCabin
+          refresh(1950)
+          if(calls.length!==10)throw Error('Independent rear cameras did not recover')
           sim.settings.quality=1;Object.assign(sim,saved);cabin.update(sim)
         }
         if(car.id===2){
@@ -3170,6 +3324,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
           catch(error){if(error!==aborted)throw error;interrupted=true}
           if(!interrupted||renderer.getRenderTarget()!==active||vehicle.visible!==visible||renderer.shadowMap.autoUpdate!==automatic)throw Error('Interrupted mirror leaked renderer state')
         }
+        checkGlassParallax(cabin,car,view)
       }finally{
         renderer.render=original
         if(view.aspect!==actualView.aspect){
@@ -3179,10 +3334,11 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       }
     }
     const manualCars=[3,5,11,12,13,14,31,38,39,40,41,42,43,46,55]
-    const mirrorCars=[0,2,3,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,28,31,32,35,36,37,38,39,40,41,42,43,44,45,46,47,48,50,51,55,56,57,58,59,60,61]
+    const mirrorCars=[0,2,3,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,28,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,50,51,55,56,57,58,59,60,61]
     function checkFov(cabin,car){
       const desktop=cabin.fov(16/9),portrait=cabin.fov(9/16)
-      if(!(desktop>=65&&desktop<=70&&cabin.fov(844/390)===65&&Math.abs(portrait-Math.atan(0.58*16/9)*360/Math.PI)<1e-6))throw Error('Cabin framing on '+car.name)
+      const wide=cabin.fov(844/390),gt3=[33,60,61].includes(car.id),ferrari=[28,34].includes(car.id)
+      if(!(desktop>=65&&desktop<=(gt3?78:ferrari?73:70)&&wide>=65&&wide<=(gt3?73:65)&&Math.abs(portrait-Math.atan(0.58*16/9)*360/Math.PI)<1e-6))throw Error('Cabin framing on '+car.name)
       const point=new T.Vector3(),projection=new T.Matrix4(),camera=view.clone()
       cabin.root.updateMatrixWorld()
       const mirrors=['door-mirror-lens','formula-mirror-lens','fender-mirror-lens'].flatMap(name=>cabin.root.getObjectsByProperty('name',name)).filter(lens=>lens.parent.visible)
@@ -3197,6 +3353,15 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
           for(const lens of mirrors){
             const {position}=lens.geometry.attributes
             projection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse).multiply(lens.matrixWorld)
+            if((gt3||car.id===34)&&camera.fov===78){
+              // A real door mirror can reach beyond the capped lens. Require a
+              // visible centre at rest and the entire glass with a small glance.
+              point.set(0,0,0).applyMatrix4(projection)
+              if(Math.abs(point.x)>(reach<0?1.04:1)||Math.abs(point.y)>1)throw Error('Missing driver mirror centre on '+car.name)
+              const glance=camera.clone(),yaw=-Math.sign(point.x)*.16
+              glance.rotateY(yaw);glance.position.add(cabin.headOffset(yaw));glance.updateMatrixWorld()
+              projection.multiplyMatrices(glance.projectionMatrix,glance.matrixWorldInverse).multiply(lens.matrixWorld)
+            }
             for(let index=0;index<position.count;index++){
               point.fromBufferAttribute(position,index).applyMatrix4(projection)
               if(Math.abs(point.x)>1||Math.abs(point.y)>1)throw Error('Cropped driver mirror on '+car.name+' '+JSON.stringify(seat)+' at '+camera.fov+'°')
@@ -3274,7 +3439,10 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
         dispose(cabin.root);cabin.dispose();dispose(model.root)
       }
       const sample=[1,2,6,29,32,33,34,36,44,48,51,57,58,59,60,61,...manualCars]
-      for(const car of allCars?cars:sample.map(index=>cars[index])){checkResources(car);globalThis.gc?.()}
+      const requested=process.argv.find(arg=>arg.startsWith('--car='))
+      const selected=requested?cars.filter(car=>car.id===Number(requested.slice(6))):sample.map(index=>cars[index])
+      if(!allCars&&!selected.length)throw Error('Unknown car for resource checks: '+requested)
+      for(const car of allCars?cars:selected){checkResources(car);globalThis.gc?.()}
       return {mode:'Node geometry only',total,mirrors,singleWipers,dualWipers}
     }
     if(INTERIOR_RACE)window.race=async({carId,trackId,wet,cracked,distance,drs,gallery})=>{
@@ -3441,7 +3609,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       let total=0,drawCalls=0,triangles=0,shifts=0,displays=0,gauges=0,mirrors=0
       for(const car of all?cars:[cars[carId]]){
         if([3,5,11,12,13,14,29,31,36,39,41,42,43].includes(car.id))checkRimReflection(car)
-        const calibrated=[6,7,8,9,10,11,15,16,17,18,19,20,21,22,33,36,38,39,40,41,42,43,60,61].includes(car.id)
+        const calibrated=[6,7,8,9,10,11,15,16,17,18,19,20,21,22,28,33,34,36,38,39,40,41,42,43,60,61].includes(car.id)
         const model=exteriors||car.type==='F'||calibrated||[6,13,15,23,25,34,40,42,44,47,54,58].includes(car.id)||car.id===carId?buildVehicle(car,car.color):null
         const bonnet=model?.body.userData.bonnet,cabin=cockpit(car,bonnet)
         checkFov(cabin,car)
@@ -3499,7 +3667,8 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
           for(const portion of [-0.68,0,0.68]){
             point.set(radius*portion,0,0).applyMatrix4(glass.matrixWorld)
             const distance=point.length()
-            if(Math.abs(point.x)>-point.z*Math.tan(view.fov*Math.PI/360)*view.aspect)throw Error('Mirror out of frame on '+car.name)
+            // The angle and the short turn needed at the capped FOV were
+            // tested against every lens vertex in checkFov. Test occlusion here.
             ray.far=distance;ray.set(origin,point.normalize())
             const blocker=ray.intersectObjects(opaque)[0]
             if(blocker)throw Error('Mirror blocked on '+car.name+' at '+blocker.point.toArray()+' across '+portion)

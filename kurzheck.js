@@ -55,6 +55,16 @@ export function kurzheck(config){
     return [Math.cos(angle)*span*0.154,0.317+Math.sin(angle)*span*0.152,tail-0.063+ratio*0.152+lift]
   }
   const upper=[0,.512,tail+.058],lower=[0,.162,tail+.029]
+  function bolt(center,radius,vertical=false){
+    const ring=(around,reach,lift)=>{
+      const east=radius*reach*Math.cos(around*2*Math.PI),rise=radius*reach*Math.sin(around*2*Math.PI)
+      return [center[0]+east,center[1]+(vertical?lift*radius:rise),center[2]+(vertical?rise:lift*radius)]
+    }
+    grid(grate,12,2,(around,ratio)=>ring(around,ratio===1?.84:1.17,ratio===0?-1.48:-.41))
+    grid(silver,6,3,(around,ratio)=>ring(around,1-.14*ratio**4,-.45+1.04*ratio))
+    grid(silver,6,1,(around,ratio)=>ring(around,.86-.45*ratio,.59))
+    grid(grate,6,1,(around,ratio)=>ring(around,.41*ratio,.39+.2*ratio))
+  }
   for(const point of [upper,lower]){
     line(grate,.018,point,[point[0],point[1],tail-.085])
     oval(grate,point,[.021,.021,.021]).name='truss-joint'
@@ -80,7 +90,11 @@ export function kurzheck(config){
     grid(casting,6,1,(around,radius)=>blend([0,.317,tail+.134],plug(around,1),radius))
   }
   for(const ratio of [0.188,0.472,0.816,0.984])trim(silver,0.005,around=>housing(around,ratio,0.006),38)
-  for(let stud=0;stud<8;stud++)oval(silver,housing(stud/8,1,0.012),[0.009,0.009,0.011])
+  for(let stud=0;stud<8;stud++){
+    const center=housing(stud/8,1,.012)
+    if(low)oval(silver,center,[.009,.009,.011])
+    else bolt(center,.009)
+  }
   const fan=(around,ratio,lift=0)=>{
     const angle=around*2*Math.PI
     return [0.233*ratio*Math.cos(angle),0.603+lift,1.123+0.233*ratio*Math.sin(angle)]
@@ -113,7 +127,7 @@ export function kurzheck(config){
   oval(silver,[0,.644,1.123],[.029,.016,.029])
   if(!low){
     trim(silver,.0024,around=>fan(around,.194,.038),40)
-    for(let bolt=0;bolt<6;bolt++)oval(silver,fan(bolt/6,.192,.041),[.005,.006,.005])
+    for(let index=0;index<6;index++)bolt(fan(index/6,.192,.041),.005,true)
     const rotor=new Group()
     rotor.position.set(0,0.603,1.123)
     for(const part of config.parent.children.slice(first)){
@@ -189,7 +203,10 @@ export function kurzheck(config){
           return pipe(along+.0052*Math.cos(angle),.931-.196*ratio,.013+.015*ratio+.006*wave(ratio)+.0035*Math.sin(angle))
         }
         grid(grate,12,12,tube).name='stack-line'
-        oval(bronze,pipe(along,.759,.028),[.006,.006,.006])
+        grid(bronze,6,4,(around,ratio)=>{
+          const angle=around*2*Math.PI,radius=.006-.001*Math.cos(2*Math.PI*ratio)
+          return pipe(along+radius*Math.cos(angle)/.661,.713+.086*ratio,.028+radius*Math.sin(angle))
+        })
         line(grate,.005,pipe(along,.931,0),pipe(along,.931,.013))
       }
     }
@@ -211,15 +228,12 @@ export function kurzheck(config){
     line(silver,.009,heel,anchor).name='truss-brace'
     for(const point of [heel,strutMount,anchor]){
       line(grate,.014,point,[point[0],point[1],tail-.12])
-      if(!low){
-        oval(silver,[point[0],point[1],point[2]+.016],[.008,.008,.004])
-        oval(grate,[point[0],point[1],point[2]+.019],[.003,.003,.002])
-      }
+      if(!low)bolt([point[0],point[1],point[2]+.016],.008)
     }
     if(!low){
       const support=(along,rise)=>face(1,side*(.637+.294*along),.509+.163*rise,.019+.006*wave(along))
       grid(grate,22,9,support);border(gasket,.004,support)
-      for(const station of [.056,.944])oval(silver,support(station,.164),[.006,.006,.005])
+      for(const station of [.056,.944])bolt(support(station,.164),.006)
       const cooler=(along,rise,reach=0)=>face(1,side*(.729+.175*along),.213+.224*rise,.021+reach)
       grid(inlet,18,22,cooler).name='transaxle-cooler'
       border(grate,.007,cooler,18,22)

@@ -1,4 +1,5 @@
 import {clamp} from './catalog.js'
+import {wingUnderCaution} from './race-caution.js'
 
 export const drsActivations={
   DE:[[11,55],[16,73]],DE3:[[1,60],[4,140]],
@@ -65,6 +66,7 @@ export function drsZones(track){
 export function drsAllowed(sim,driver,progress){
   const {length,id}=sim.path.track
   if(!id)return true
+  if(!Number.isFinite(progress)||!Number.isFinite(length)||length<=0)return false
   const station=progress-Math.floor(progress/length)*length
   let allowed=false
   for(const zone of sim.drsZones){
@@ -75,28 +77,44 @@ export function drsAllowed(sim,driver,progress){
       continue
     }
     const entrant=driver===sim?sim.player:driver
+    const clock=sim.clock
     const crossing=Math.floor((progress-sensor)/length)
     let record=zone.drivers.get(entrant)
     if(!record){
-      record={crossing,eligible:false,pass:-Infinity,progress,clock:sim.clock}
+      record={crossing,eligible:false,pass:-Infinity,progress,furthest:progress,clock,resetSerial:driver===sim?sim.resetSerial:undefined}
       zone.drivers.set(entrant,record)
     }
-    if(crossing>record.crossing){
+    if(driver===sim&&record.resetSerial!==sim.resetSerial){
+      record.furthest=record.progress
+      record.resetSerial=sim.resetSerial
+    }
+    const elapsed=clock-record.clock,travel=progress-record.progress
+    // The detector only accepts a forward crossing from a continuous physics
+    // sample. Consume jumps as well so reversing and recrossing cannot reuse them.
+    // Continuity is judged by plausible travel; a sparse sampling interval
+    // still interpolates the crossing time.
+    const interrupted=!Number.isFinite(elapsed)||elapsed<0||
+      travel>220*elapsed+1||progress<record.furthest-.05
+    if(interrupted||crossing<record.crossing){
+      record.crossing=Math.max(crossing,record.crossing)
+      record.eligible=false
+      record.pass=-Infinity
+      record.furthest=progress
+    }else if(crossing>record.crossing){
       const line=crossing*length+sensor
-      const fraction=(line-record.progress)/(progress-record.progress)
-      record.pass=record.clock+(sim.clock-record.clock)*fraction
+      const valid=crossing===record.crossing+1&&elapsed>0&&travel>0&&record.progress<line
+      record.pass=valid?record.clock+elapsed*((line-record.progress)/travel):-Infinity
       record.crossing=crossing
       record.eligible=false
-      for(const other of zone.drivers.values()){
+      for(const [vehicle,other] of zone.drivers){
+        // Cars on different laps can still pass this physical detector together.
+        if(vehicle===entrant||vehicle.finished||other.pass>clock)continue
         const gap=record.pass-other.pass
         if(gap>0&&gap<1-1e-9)record.eligible=true
         if(gap<0&&gap>1e-9-1)other.eligible=true
       }
     }
-    if(crossing<record.crossing){
-      record.eligible=false
-      record.pass=-Infinity
-    }
+    record.furthest=Math.max(record.furthest,progress)
     record.progress=progress
     record.clock=sim.clock
     if(active&&progress>=length&&record.eligible&&record.crossing===crossing)allowed=true
@@ -184,14 +202,14 @@ export function straightLineTrim(sim,dt,brake){
   if(!active)return
   if(sim.setup.formula){
     const allowed=drsAllowed(sim,sim,sim.progress)
-    sim.drsReady=allowed&&!brake&&!sim.settings.wet&&sim.speed>39&&sim.throttle>=0.8&&sim.slip<0.35
+    sim.drsReady=allowed&&!wingUnderCaution(sim)&&!brake&&!sim.settings.wet&&sim.speed>39&&sim.throttle>=0.8&&sim.slip<0.35
     const target=sim.drsReady&&(sim.drsRequest??true)?1:0
     sim.trim+=clamp(target-sim.trim,-dt*10,dt*5)
     return
   }
   if(sim.setup.gt3){
     const straight=Math.abs(sim.steer)<0.017&&Math.abs(sim.yawRate)<0.086&&Math.abs(sim.lateral)<3.9
-    gt3Wing(sim,dt,brake,straight&&sim.slip<0.12&&!sim.settings.wet&&sim.throttle>=0.86,sim.drsRequest??true)
+    gt3Wing(sim,dt,brake,straight&&!wingUnderCaution(sim)&&sim.slip<0.12&&!sim.settings.wet&&sim.throttle>=0.86,sim.drsRequest??true)
     return
   }
   speedWing(sim,dt,sim.yawRate,brake||sim.slip>0.35,brake)

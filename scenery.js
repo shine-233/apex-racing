@@ -1,25 +1,49 @@
+import {nativePanels,nativeSuites,nativeTerrace} from './native-venue.js'
+import {panelCoordinates,sheetCoordinates,solidFitting} from './venue-materials.js'
+import {VenueSpace,venueZones} from './venue-placement.js'
+import {venueVisibility,venueCells} from './venue-visibility.js'
+import {eventLaps,gridColors} from './race-format.js'
+import {rainierFlumeAcross,rainierFlumeEnd,rainierFlumeGeometry,rainierFlumeSupports,rainierFlumePoint} from './monaco-rainier-slide.js'
+import {gridLampCount,gridSignalColumns} from './grid-start.js'
 import * as T from 'three'
 import {texture} from './models.js'
 import {cityFacade,facade,generator,signMap,spectators} from './materials.js'
-import {garageFacade,paddock} from './paddock.js'
-import {woodland,woodlandClearance,parkDensity,innerLoopSite,innerLoopScreen,outerLoopSite,corkscrewOaks,crestOaks,infieldOaks,fifthOaks,sixthOaks,rahalOaks,raineyOaks,tenthOak,eleventhOaks} from './woodland.js'
+import {garageFacade,paddock,bakeVenueShelter} from './paddock.js'
+import {spaEndurance,hamiltonHotel} from './paddock-architecture.js'
+import {woodland,woodlandClearance,groveWindows,parkDensity,innerLoopSite,innerLoopScreen,outerLoopSite,corkscrewOaks,crestOaks,infieldOaks,fifthOaks,sixthOaks,rahalOaks,raineyOaks,tenthOak,eleventhOaks} from './woodland.js'
 import {waterfront} from './waterfront.js'
 import {marinaStart,marinaEnd,flyerEnd} from './harbor-wave.js'
 import {sakhirTower,foroSolSections,monzaTower} from './landmarks.js'
+import {reserveMonzaBanking} from './monza-banking.js'
 import {garagePlans,pitSide,pitBounds,hasCatchFence,railInset,concreteWall,glenBootClearance,glenCrown,glenPost} from './surface.js'
 import {montereyCrossings as lagunaSpans} from './monterey-crossings.js'
+import {reserveCircuitSites} from './circuit-sites.js'
+import {weatherInputs} from './weather-volume-inputs.js'
 import {completeLapRecord,formatRaceTime,raceFinishDistance,raceFinishPosition,raceFinishTime} from './lap-results.js'
 
 const white=0xebeef1,concrete=0xb7b8b6,shadow=0x3d454a,steel=0x9ba2a3,red=0xd42b25,grey=0x68717a
-const spectatorMaps=[45107,73805,98271].map(spectators),glazing=facade()
-const concreteMap=texture(512,256,ctx=>{
-  const random=generator(1841),shade=ctx.createLinearGradient(0,0,0,256)
-  for(const [stop,color] of [[0,'#a0a9b7'],[0.13,'#e4e8ef'],[0.51,'#fbfbf8'],[0.92,'#d8dbe2'],[1,'#b0b8c2']])shade.addColorStop(stop,color)
-  ctx.fillStyle=shade;ctx.fillRect(0,0,512,256)
-  for(let spot=0;spot<12000;spot++){
-    ctx.fillStyle=spot%2?'#ffffff2c':'#41444718';ctx.fillRect(random()*512,random()*256,1,1+random()*3)
-  }
-})
+let sharedMaps
+function sceneryMaps(){
+  if(sharedMaps)return sharedMaps
+  const spectatorMaps=[45107,73805,98271].map(spectators),glazing=facade()
+  for(const map of spectatorMaps)map.wrapT=T.ClampToEdgeWrapping
+  const concreteMap=texture(512,256,ctx=>{
+    const random=generator(1841),shade=ctx.createLinearGradient(0,0,0,256)
+    for(const [stop,color] of [[0,'#a0a9b7'],[0.13,'#e4e8ef'],[0.51,'#fbfbf8'],[0.92,'#d8dbe2'],[1,'#b0b8c2']])shade.addColorStop(stop,color)
+    ctx.fillStyle=shade;ctx.fillRect(0,0,512,256)
+    for(let spot=0;spot<12000;spot++){
+      ctx.fillStyle=spot%2?'#ffffff2c':'#41444718';ctx.fillRect(random()*512,random()*256,1,1+random()*3)
+    }
+  })
+  const lensMap=signalFace(true),darkLens=signalFace(false)
+  const lensBloom=texture(128,128,ctx=>{
+    const fade=ctx.createRadialGradient(64,64,0,64,64,64)
+    fade.addColorStop(0,'#ff3828ab');fade.addColorStop(0.26,'#ff1d1282');fade.addColorStop(0.49,'#ff1d1237');fade.addColorStop(1,'#ff1d1200')
+    ctx.fillStyle=fade;ctx.fillRect(0,0,128,128)
+  })
+  sharedMaps={users:0,spectatorMaps,glazing,concreteMap,lensMap,darkLens,lensBloom}
+  return sharedMaps
+}
 function architecturalFinish(wet,release){
   const grain=texture(512,256,ctx=>{
     const random=generator(6013)
@@ -45,15 +69,8 @@ function architecturalFinish(wet,release){
   grain.wrapS=grain.wrapT=T.RepeatWrapping
   release.push(grain)
   const material=new T.MeshLambertMaterial({map:grain})
-  material.onBeforeCompile=shader=>{
-    shader.vertexShader=shader.vertexShader.replace('#include <uv_vertex>',`#include <uv_vertex>
-      #ifdef USE_INSTANCING
-        vec3 panelSize=vec3(length(instanceMatrix[0].xyz),length(instanceMatrix[1].xyz),length(instanceMatrix[2].xyz));
-        vec2 slabFace=abs(normal.x)>.5?panelSize.zy:abs(normal.y)>.5?panelSize.xz:panelSize.xy;
-        vMapUv=uv*slabFace/vec2(3.6,1.8);
-      #endif`)
-  }
-  return material
+  material.createNativeMaterial=nativePanels
+  return panelCoordinates(material)
 }
 const lit=(map,alphaTest=0)=>new T.MeshLambertMaterial({map,side:T.DoubleSide,alphaTest})
 function canopyMetal(wet,release){
@@ -68,8 +85,11 @@ function canopyMetal(wet,release){
       folded.addColorStop(.86,'#d9ded9');folded.addColorStop(.93,'#eeece9');folded.addColorStop(1,'#8b9799')
       context.fillStyle=folded;context.fillRect(0,top,512,32)
       for(let edge=0;edge<512;edge+=128){
-        context.fillStyle='#44515f47';context.fillRect(edge,top,1.34,32)
+        const seam=context.createLinearGradient(edge,0,edge+15,0)
+        seam.addColorStop(0,'#14203396');seam.addColorStop(.13,'#343d4e62');seam.addColorStop(.27,'#f3f4e955');seam.addColorStop(1,'#838b9200')
+        context.fillStyle=seam;context.fillRect(edge,top,15,32)
         for(const shift of [5,27]){
+          context.fillStyle='#26304661';context.beginPath();context.ellipse(edge+5,top+shift+.4,2.31,1.68,0,0,Math.PI*2);context.fill()
           context.fillStyle='#53616c';context.beginPath();context.arc(edge+4,top+shift,1.08,0,Math.PI*2);context.fill()
           context.fillStyle='#fff';context.fillRect(edge+3.55,top+shift-.98,1.2,.75)
         }
@@ -83,12 +103,12 @@ function canopyMetal(wet,release){
   release.push(map)
   const metal=new T.MeshStandardMaterial({map,bumpMap:map,bumpScale:.009,metalness:.24,roughness:wet?.29:.61,envMapIntensity:wet?.74:.49})
   metal.userData.roof=true
-  return metal
+  return sheetCoordinates(metal)
 }
 function spectatorRows(track,quality){
-  const crowdTime={value:0},raceCar={value:new T.Vector4()}
-  const relief=track.id==='IT'&&quality>.8
-  const rivals={}
+  const followField=quality>.8,relief=track.id==='IT'&&followField
+  const movement={}
+  let audience
   function rowGeometry(segments,tiers=1){
     const geometry=new T.PlaneGeometry(1,1,segments,tiers)
     geometry.setAttribute('rowSpan',new T.Float32BufferAttribute(new Float32Array(geometry.attributes.position.count).fill(1),1))
@@ -96,15 +116,20 @@ function spectatorRows(track,quality){
   }
   const terrace=relief?rowGeometry(40,2):rowGeometry(quality>.8?20:5),distant=rowGeometry(2)
   const supporters={value:new T.Color(({IT:0xda3328,NL:0xff8f1f,BR:0xedde48,ES:0xf0ae37,AR:0x83b8df,AU:0xf7bb49,MX:0x68ae83,JP:0xe69d93,CN:0xc86353})[track.id.replace(/\d+$/,'')]??0xb9c6d5)}
-  function prepare(map){
+  function prepare(map,rain=false){
     const surface=lit(map,.39)
-    if(relief)surface.defines={...surface.defines,MONZA_ROWS:1}
+    surface.createNativeMaterial=params=>nativeTerrace(params,audience,supporters.value,rain,relief)
+    if(followField)surface.defines={...surface.defines,FOLLOW_FIELD:1}
+    if(relief)surface.defines.MONZA_ROWS=1
+    if(rain)surface.defines={...surface.defines,RAIN_CROWD:1}
     surface.onBeforeCompile=shader=>{
-      Object.assign(shader.uniforms,{crowdTime,raceCar,supporters},rivals)
+      Object.assign(shader.uniforms,{supporters},movement)
       shader.vertexShader=`attribute float rowSpan; uniform float crowdTime; uniform vec4 raceCar; uniform vec3 supporters; varying vec3 rowColor;
-        #ifdef MONZA_ROWS
+        #ifdef FOLLOW_FIELD
           uniform vec4 raceField[5];
           uniform int raceEntries;
+        #endif
+        #ifdef MONZA_ROWS
           varying float terraceSeed;
         #endif
         `+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
@@ -115,7 +140,7 @@ function spectatorRows(track,quality){
         #ifdef USE_INSTANCING
           vec3 origin=instanceMatrix[3].xyz;
           float rowHash=fract(dot(origin,vec3(0.5517,0.727,0.1742)));
-          float group=floor(rowHash*20.0);
+          float group=floor(fract(rowHash*7.391)*20.0);
           float seats=max(1.0,floor(length(instanceMatrix[0].xyz)*rowSpan*1.75+0.5));
           vMapUv.x=(group+uv.x*seats)*0.05;
           float seat=uv.x*20.0;
@@ -131,20 +156,22 @@ function spectatorRows(track,quality){
           float rise=1.0-smoothstep(2.0,24.0,abs(dot(lagged,velocity)/max(5.0,speed)));
           rise*=smoothstep(4.0,31.0,speed)*approach;
           float detailWeight=1.0-smoothstep(70.0,94.0,distanceToCar);
+          #ifdef FOLLOW_FIELD
+          if(raceEntries>0 && rowHash>0.3 && distanceToCar<128.0){
+            int rivalIndex=min(raceEntries-1,int(fract(rowHash*17.31)*float(raceEntries)));
+            vec4 rival=raceField[rivalIndex];
+            vec2 gap=pos-rival.xy+rival.zw*reaction;
+            float pace=length(rival.zw);
+            float interest=(1.0-smoothstep(85.0,128.0,distanceToCar))*smoothstep(4.0,31.0,pace);
+            interest*=1.0-smoothstep(16.0,79.0,length(gap));
+            float response=1.0-smoothstep(2.0,24.0,abs(dot(gap,rival.zw)/max(5.0,pace)));
+            rise=max(rise,response*interest);
+            approach=max(approach,interest);
+          }
+          #endif
+          float closeWeight=1.0-smoothstep(42.0,60.0,distanceToCar);
           #ifdef MONZA_ROWS
             terraceSeed=rowHash;
-            if(raceEntries>0 && rowHash>0.3 && distanceToCar<128.0){
-              int rivalIndex=min(raceEntries-1,int(fract(rowHash*17.31)*float(raceEntries)));
-              vec4 rival=raceField[rivalIndex];
-              vec2 gap=pos-rival.xy+rival.zw*reaction;
-              float pace=length(rival.zw);
-              float interest=(1.0-smoothstep(85.0,128.0,distanceToCar))*smoothstep(4.0,31.0,pace);
-              interest*=1.0-smoothstep(16.0,79.0,length(gap));
-              float response=1.0-smoothstep(2.0,24.0,abs(dot(gap,rival.zw)/max(5.0,pace)));
-              rise=max(rise,response*interest);
-              approach=max(approach,interest);
-            }
-            float closeWeight=1.0-smoothstep(42.0,60.0,distanceToCar);
             float column=uv.x*seats;
             float stagger=sin(1.83*column+rowHash*53.7);
             float crown=0.5-0.5*cos(6.2831853*column);
@@ -154,12 +181,23 @@ function spectatorRows(track,quality){
             transformed.z+=closeWeight*(chest+uv.y*(0.031*movement+rise*0.065));
             transformed.y+=closeWeight*uv.y*(0.032*stagger+0.017*movement);
             rowColor*=1.0-closeWeight*(0.16*(1.0-crown)+0.21*(1.0-uv.y));
+          #else
+            float stagger=pulse-0.5;
+            float posture=closeWeight*uv.y;
+            transformed.z+=posture*(0.08+0.19*stagger+0.056*rise);
+            transformed.y+=posture*0.085*stagger;
+            rowColor*=mix(0.76,1.04,uv.y)*(1.0+0.18*stagger);
           #endif
           float cheer=sin(crowdTime*(3.2+pulse*2.3)+seat*2.84+rowHash*6.28);
           transformed.y+=uv.y*((detailWeight*0.018+approach*0.059)*cheer+rise*(0.036+0.056*pulse));
           transformed.z+=uv.y*approach*(0.063*sin(seat*1.326+crowdTime*2.6)+rise*0.041);
+          #ifdef RAIN_CROWD
+            float sway=sin(crowdTime*1.8+rowHash*17.7+uv.x*4.2);
+            vec2 shelter=vec2(0.018*sway+rise*0.068,0.035*sway+rise*0.063);
+            transformed.yz=mix(transformed.yz,position.yz+shelter*approach,0.77*uv.y*uv.y);
+          #endif
           float tint=mix(0.52,smoothstep(0.25,0.72,pulse),detailWeight);
-          rowColor*=mix(vec3(1.0),supporters,step(0.53,rowHash)*tint*0.53);
+          rowColor*=mix(vec3(1.0),supporters,step(0.61,rowHash)*tint*0.47);
         #endif`)
       shader.fragmentShader=`varying vec3 rowColor;
         #ifdef MONZA_ROWS
@@ -178,15 +216,13 @@ function spectatorRows(track,quality){
     }
     return surface
   }
-  function update(sim){
-    crowdTime.value=sim.clock??0
-    const east=Math.sin(sim.yaw??0),south=Math.cos(sim.yaw??0),speed=sim.speed??0,lateral=sim.lat??0
-    raceCar.value.set(sim.x,sim.z,speed*east+lateral*south,lateral*east-speed*south)
-  }
   function bind(fans){
-    if(relief)Object.assign(rivals,{raceField:fans.field,raceEntries:fans.entries})
+    audience=followField?fans:{clock:fans.clock,target:fans.target,field:fans.field,entries:{value:0}}
+    movement.crowdTime=fans.clock
+    movement.raceCar=fans.target
+    if(followField)Object.assign(movement,{raceField:fans.field,raceEntries:fans.entries})
   }
-  return {terrace,distant,prepare,update,bind,range:relief?72:106}
+  return {terrace,distant,prepare,bind,range:relief?72:106}
 }
 function rainyStand(map,seed){
   const rain=texture(2048,256,ctx=>{
@@ -202,18 +238,29 @@ function rainyStand(map,seed){
     for(let umbrella=0;umbrella<4;umbrella++){
       const east=202+umbrella*494+random()*73,up=5+random()*27
       ctx.fillStyle='#333d45';ctx.fillRect(east-2,up,4,115)
-      ctx.fillStyle=palette[Math.floor(random()*palette.length)]
+      const cloth=palette[Math.floor(random()*palette.length)]
+      ctx.fillStyle='#212632';ctx.beginPath();ctx.ellipse(east,up+44,81,7,0,0,Math.PI*2);ctx.fill()
+      ctx.fillStyle=cloth
       ctx.beginPath();ctx.moveTo(east-82,up+45)
       ctx.bezierCurveTo(east-71,up-9,east+71,up-9,east+82,up+45)
       for(let section=0;section<4;section++)ctx.quadraticCurveTo(east+61.5-section*41,up+34,east+41-section*41,up+45)
       ctx.fill()
-      ctx.strokeStyle='#dce6eb67';ctx.lineWidth=2
-      for(const direction of [-1,1]){
-        ctx.beginPath();ctx.moveTo(east,up+4);ctx.quadraticCurveTo(east+direction*31,up+10,east+direction*41,up+44);ctx.stroke()
+      ctx.save();ctx.clip()
+      const dome=ctx.createRadialGradient(east-18,up+1,4,east,up+12,79)
+      dome.addColorStop(0,'#eaf4ff80');dome.addColorStop(.53,'#c3ddf113');dome.addColorStop(1,'#121d38a3')
+      ctx.fillStyle=dome;ctx.fillRect(east-82,up,164,46)
+      for(const rib of [-1,0,1]){
+        ctx.beginPath();ctx.moveTo(east,up+4);ctx.quadraticCurveTo(east+rib*31,up+10,east+rib*41,up+45)
+        ctx.lineWidth=4;ctx.strokeStyle='#101a2a48';ctx.stroke()
+        ctx.lineWidth=1.2;ctx.strokeStyle='#dce6ebaa';ctx.stroke()
       }
+      const hem=ctx.createLinearGradient(0,up+28,0,up+45)
+      hem.addColorStop(0,'#07152900');hem.addColorStop(1,'#07152974')
+      ctx.fillStyle=hem;ctx.fillRect(east-82,up+28,164,17);ctx.restore()
+      ctx.fillStyle='#172234';ctx.fillRect(east-2,up,4,6)
     }
   })
-  rain.wrapS=rain.wrapT=T.RepeatWrapping
+  rain.wrapS=T.RepeatWrapping
   return rain
 }
 function signalFace(lit){
@@ -238,7 +285,6 @@ function signalFace(lit){
     }
   })
 }
-const lensMap=signalFace(true),darkLens=signalFace(false)
 function signalVisor(){
   const profile=[[.26,-.137],[.26,.124],[.264,.129],[.264,.135],[.259,.138],[.255,.134],[.255,-.137]]
   const shell=new T.LatheGeometry(profile.map(pair=>new T.Vector2(...pair)),24,Math.PI/2,Math.PI)
@@ -254,12 +300,6 @@ function signalBezel(segments){
   const profile=[[.263,-.006],[.263,.002],[.257,.008],[.247,.008],[.245,.005],[.242,.005],[.24,.008],[.23,.008],[.224,.002],[.224,-.002]]
   return new T.LatheGeometry(profile.map(pair=>new T.Vector2(...pair)),segments).rotateX(Math.PI/2)
 }
-const lensBloom=texture(128,128,ctx=>{
-  const fade=ctx.createRadialGradient(64,64,0,64,64,64)
-  fade.addColorStop(0,'#ff3828ab');fade.addColorStop(0.26,'#ff1d1282');fade.addColorStop(0.49,'#ff1d1237');fade.addColorStop(1,'#ff1d1200')
-  ctx.fillStyle=fade;ctx.fillRect(0,0,128,128)
-})
-
 function gantryFace(track,release,fallback){
   const names={
     IT:['AUTODROMO NAZIONALE','MONZA','#f1efe6','#193527','#c02828'],
@@ -500,22 +540,22 @@ function timingPanels(point,block,piece,release){
     }
     piece(panel,led,point,side*6.32,6.07,-0.409,5.17,1.24,1,0xffffff)
   }
-  let lastValue=''
+  let lastTick,lastLap,lastMode,lastLabel,lastValid,lastPrecision
   const digits=value=>String(value).padStart(2,'0')
   return sim=>{
-    if(Math.hypot(sim.x-point.x,sim.z-point.z)>290)return
+    if((sim.x-point.x)**2+(sim.z-point.z)**2>290**2)return
     const final=sim.finished&&sim.settings.race
     const showLast=!final&&completeLapRecord(sim)&&sim.time<9
     const time=final?raceFinishTime(sim,-1):showLast?sim.last:sim.time
-    const lap=digits(final?raceFinishPosition(sim)??'--':sim.lap)
+    const rank=final?raceFinishPosition(sim)??'--':sim.lap
     const valid=final||(showLast?sim.lastValid:sim.valid)
     const mode=final?'FINISH':sim.settings.race?'RACE':'TIME TRIAL'
     const label=final?'TOTAL':!valid?'VOID':showLast?'LAST':'TIME'
-    const tenths=Math.floor(time*10)
-    const value=final||showLast?formatRaceTime(time).padStart(9,'0'):digits(Math.floor(tenths/600))+':'+digits(Math.floor(tenths/10)%60)+'.'+tenths%10
-    const state=[value,lap,mode,label].join('|')
-    if(lastValue===state)return
-    lastValue=state
+    const precise=final||showLast,tick=precise?time:Math.floor(time*10)
+    if(tick===lastTick&&rank===lastLap&&mode===lastMode&&label===lastLabel&&valid===lastValid&&precise===lastPrecision)return
+    lastTick=tick;lastLap=rank;lastMode=mode;lastLabel=label;lastValid=valid;lastPrecision=precise
+    const lap=digits(rank)
+    const value=precise?formatRaceTime(time).padStart(9,'0'):digits(Math.floor(tick/600))+':'+digits(Math.floor(tick/10)%60)+'.'+tick%10
     ctx.fillStyle='#0c121a';ctx.fillRect(0,0,1024,128)
     ctx.textBaseline='middle';ctx.fillStyle='#c9d5df';ctx.font='bold 35px Arial'
     ctx.fillText(mode,26,42,214);ctx.fillText(final?'POSITION':'LAP',26,91,214)
@@ -595,7 +635,7 @@ function pitBoard(point,side,wall,block,piece,box,structure,quad,release,monza=f
     let ahead=Infinity,behind=Infinity
     for(const rival of sim.rivals){
       if(rival.finished){
-        ahead=Math.min(ahead,Math.max(0,sim.path.track.length*3-sim.progress))
+        ahead=Math.min(ahead,Math.max(0,sim.path.track.length*eventLaps(sim)-sim.progress))
         continue
       }
       const gap=rival.distance-sim.progress
@@ -608,7 +648,7 @@ function pitBoard(point,side,wall,block,piece,box,structure,quad,release,monza=f
     if(!distance)return '0M'
     return (leading?'+':'-')+distance+'M'
   }
-  let previous='',sample=-1,sampleLap=0,samplePosition
+  let sample=-1,sampleLap=0,samplePosition,previousLap,previousPosition,previousGap
   return sim=>{
     if((sim.x-point.x)**2+(sim.z-point.z)**2>220**2)return
     const position=sim.settings.race?raceFinishPosition(sim):null
@@ -617,13 +657,15 @@ function pitBoard(point,side,wall,block,piece,box,structure,quad,release,monza=f
       if(frame===sample&&sampleLap===sim.lap&&samplePosition===position)return
       sample=frame;sampleLap=sim.lap;samplePosition=position
     }else sample=-1
+    let gap
+    if(sim.settings.race)gap=raceGap(sim)
+    else gap=sim.last>0?sim.lastValid?Math.floor(sim.last*10):'VOID':'OUT'
+    const place=sim.settings.race?position??'–':'TIME'
+    if(sim.lap===previousLap&&place===previousPosition&&gap===previousGap)return
+    previousLap=sim.lap;previousPosition=place;previousGap=gap
     const lap='L'+String(sim.lap).padStart(2,'0')
-    const tenths=Math.floor(sim.last*10)
-    const last=sim.last>0?sim.lastValid?Math.floor(tenths/600)+':'+(tenths%600/10).toFixed(1).padStart(4,'0'):'VOID':'OUT'
-    const lines=sim.settings.race?[`P${position??'–'}`,lap,raceGap(sim)]:['TIME',lap,last]
-    const key=lines.join('|')
-    if(key===previous)return
-    previous=key
+    const last=typeof gap==='number'?Math.floor(gap/600)+':'+(gap%600/10).toFixed(1).padStart(4,'0'):gap
+    const lines=[sim.settings.race?'P'+place:'TIME',lap,last]
     context.fillStyle='#0f1315';context.fillRect(0,0,384,448)
     context.textAlign='center';context.textBaseline='middle'
     const wear=generator(3614)
@@ -863,13 +905,13 @@ function timingPylon(point,edge,block,decal,release,track,second){
       for(const side of [-1,1])decal(upright,-track.width-monzaTower.offset,(screenTop+screenBottom)/2,side*1.829,3.23,screenTop-screenBottom,face,side===-1?0:2)
     }
   }
-  const colors=['#ffaf17','#2672df','#c72a19','#dedfed','#39ad82']
+  const colors=gridColors
   function text(value,up,size,color='#ecf6fa',width=224){
     ctx.fillStyle=color;ctx.font=`bold ${size}px Consolas,monospace`;ctx.fillText(value,128,up,width)
   }
   const digits=value=>String(value).padStart(2,'0')
   const timer=seconds=>`${Math.floor(seconds/60)}:${digits(Math.floor(seconds%60))}.${Math.floor(seconds*10)%10}`
-  function gapLabel(entry,leader){
+  function gapLabel(entry,leader,total){
     if(entry.finished){
       if(!Number.isFinite(entry.time)||!Number.isFinite(leader.time))return 'CHECK'
       if(entry===leader)return formatRaceTime(entry.time)
@@ -878,28 +920,76 @@ function timingPylon(point,edge,block,decal,release,track,second){
     }
     if(entry===leader)return 'LEADER'
     if(!Number.isFinite(entry.distance))return '–'
-    const gap=(leader.finished?track.length*3:leader.distance)-entry.distance
+    const gap=(leader.finished?track.length*total:leader.distance)-entry.distance
     return (leader.finished?'LEFT ':'+')+Math.max(0,Math.ceil(gap))+' m'
   }
   const sectors=sectionTiming(track)
+  const drivers=[],order=[],shownDrivers=[],shownGaps=[]
+  let pending=false,shownPending,shownStage,shownLap
+  function compareRank(first,second){
+    if(first.finished!==second.finished)return first.finished?-1:1
+    if(first.unconfirmed!==second.unconfirmed)return first.unconfirmed?1:-1
+    if(first.finished)return first.time-second.time
+    if(Number.isFinite(first.distance)!==Number.isFinite(second.distance))return Number.isFinite(first.distance)?-1:1
+    return second.distance-first.distance
+  }
+  function updateOrder(sim,stage){
+    const size=sim.rivals.length+1
+    pending=sim.finished&&raceFinishPosition(sim)==null
+    order.length=size
+    for(let driver=0;driver<size;driver++){
+      const entry=drivers[driver]??={driver,distance:0,time:0,finished:false,unconfirmed:false}
+      const rival=sim.rivals[driver-1]
+      entry.time=raceFinishTime(sim,driver-1)
+      entry.distance=driver===0?sim.progress:sim.finished?raceFinishDistance(sim,driver-1):rival.distance
+      entry.finished=driver===0?sim.finished:Number.isFinite(entry.time)
+      entry.unconfirmed=driver!==0&&!!rival.finished&&!entry.finished
+      if(!sim.finished&&entry.unconfirmed)pending=true
+      order[driver]=entry
+    }
+    order.sort(compareRank)
+    let changed=shownStage!==stage||shownLap!==sim.lap||shownPending!==pending||shownDrivers.length!==size
+    shownStage=stage;shownLap=sim.lap;shownPending=pending
+    shownDrivers.length=shownGaps.length=size
+    for(let index=0;index<size;index++){
+      const entry=order[index],gap=pending?'CHECK':gapLabel(entry,order[0],eventLaps(sim))
+      if(shownDrivers[index]!==entry.driver||shownGaps[index]!==gap)changed=true
+      shownDrivers[index]=entry.driver;shownGaps[index]=gap
+    }
+    return changed
+  }
   let previous=-1,previousStage='',previousLap=0,previousSession,previousState
+  const trial={}
+  function updateTrial(sim,results,state){
+    const sectors=state>=2?results:null
+    const speed=sectors?0:Math.round(Math.abs(sim.speed)*3.6)
+    const time=sectors?0:Math.floor(sim.time*10)
+    if(shownStage==='TIME TRIAL'&&shownLap===sim.lap&&trial.sectors===sectors&&trial.state===state&&
+      trial.last===sim.last&&trial.valid===sim.lastValid&&trial.speed===speed&&trial.time===time)return false
+    shownStage='TIME TRIAL';shownLap=sim.lap
+    trial.sectors=sectors;trial.state=state;trial.last=sim.last;trial.valid=sim.lastValid
+    trial.speed=speed;trial.time=time
+    return true
+  }
   function displayState(sim,results){
     if(!sim.settings.race)return results.length&&sim.time<14?2+Number(!!sim.lastValid):Number(!!sim.valid)
     if(sim.finished)return raceFinishPosition(sim)
     let state=sim.racePosition
-    for(const [index,rival] of sim.rivals.entries())state=state*3+(!rival.finished?0:Number.isFinite(raceFinishTime(sim,index))?1:2)
+    for(let index=0;index<sim.rivals.length;index++)state=state*3+(!sim.rivals[index].finished?0:Number.isFinite(raceFinishTime(sim,index))?1:2)
     return state
   }
   return sim=>{
     const results=sim.settings.race?null:sectors(sim)
-    const close=base=>(sim.x-base.x)**2+(sim.z-base.z)**2<=335**2
-    if(!close(point)&&!(second&&close(second)))return
+    if((sim.x-point.x)**2+(sim.z-point.z)**2>335**2&&(!second||(sim.x-second.x)**2+(sim.z-second.z)**2>335**2))return
     const frame=sim.finished?Infinity:Math.floor(sim.clock*5)
-    const stage=sim.finished?'FINISH':sim.settings.race?sim.started?sim.lap===3?'FINAL':'RACE':'GRID':'TIME TRIAL'
+    const stage=sim.finished?'FINISH':sim.settings.race?sim.started?sim.lap===eventLaps(sim)?'FINAL':'RACE':'GRID':'TIME TRIAL'
     const state=displayState(sim,results)
     if(previousSession===sim&&previous===frame&&previousStage===stage&&previousLap===sim.lap&&previousState===state)return
     previous=frame;previousStage=stage;previousLap=sim.lap
     previousSession=sim;previousState=state
+    if(sim.settings.race){
+      if(!updateOrder(sim,stage))return
+    }else if(!updateTrial(sim,results,state))return
     ctx.textBaseline='middle';ctx.textAlign='center'
     ctx.fillStyle='#101924';ctx.fillRect(0,0,256,768)
     ctx.fillStyle=lemans?'#134479':'#b91f2a';ctx.fillRect(0,0,256,61)
@@ -912,29 +1002,19 @@ function timingPylon(point,edge,block,decal,release,track,second){
     }else text(indy?'INDY':lemans?'LE MANS':track.name.toUpperCase(),32,46)
     text((lemans?'TOUR ':'LAP ')+digits(sim.lap),124,60,'#ffc458')
     if(sim.settings.race){
-      const order=[{distance:sim.progress,driver:0,finished:sim.finished,time:raceFinishTime(sim,-1),unconfirmed:false}]
-      sim.rivals.forEach((rival,index)=>{
-        const time=raceFinishTime(sim,index)
-        const distance=sim.finished?raceFinishDistance(sim,index):rival.distance
-        order.push({driver:index+1,distance,finished:Number.isFinite(time),time,unconfirmed:!!rival.finished&&!Number.isFinite(time)})
-      })
-      order.sort((first,second)=>{
-        if(first.finished!==second.finished)return first.finished?-1:1
-        if(first.unconfirmed!==second.unconfirmed)return first.unconfirmed?1:-1
-        if(first.finished)return first.time-second.time
-        if(Number.isFinite(first.distance)!==Number.isFinite(second.distance))return Number.isFinite(first.distance)?-1:1
-        return second.distance-first.distance
-      })
-      const pending=sim.finished?raceFinishPosition(sim)==null:order.some(entry=>entry.unconfirmed)
-      for(const [index,entry] of order.entries()){
+      ctx.save()
+      ctx.translate(0,183);ctx.scale(1,Math.min(1,6/order.length));ctx.translate(0,-183)
+      for(let index=0;index<order.length;index++){
+        const entry=order[index]
         const top=183+index*95
         ctx.fillStyle=!entry.driver?'#125950':index%2?'#131e2d':'#1b2a3b';ctx.fillRect(0,top,256,93)
         ctx.fillStyle=entry.driver?colors[entry.driver-1]:'#59f6d3';ctx.fillRect(90,top+12,10,69)
         ctx.fillStyle='#ffbd43';ctx.font='bold 58px Consolas,monospace';ctx.fillText(pending?'–':index+1,43,top+48)
         ctx.fillStyle='#fff';ctx.font='bold 53px Consolas,monospace';ctx.fillText(entry.driver?digits(entry.driver):'YOU',174,top+34,122)
-        ctx.font='bold 22px Consolas,monospace';ctx.fillText(pending?'CHECK':gapLabel(entry,order[0]),174,top+74,131)
+        ctx.font='bold 22px Consolas,monospace';ctx.fillText(shownGaps[index],174,top+74,131)
       }
-    }else if(results.length&&sim.time<14){
+      ctx.restore()
+    }else if(trial.sectors){
       ctx.fillStyle='#223548';ctx.fillRect(0,183,256,56)
       text(sim.lastValid?'LAST LAP':'INVALID',211,38,sim.lastValid?'#c8d9eb':'#ff644b')
       text(timer(sim.last),294,63,sim.lastValid?'#8ddfc9':'#ff644b')
@@ -946,12 +1026,14 @@ function timingPylon(point,edge,block,decal,release,track,second){
         text(time?time.toFixed(2):'––.––',top+height*.64,53,shade)
       })
     }else{
-      const rows=[['KM/H',Math.round(Math.abs(sim.speed)*3.6),'#ffbf42'],['CURRENT',timer(sim.time),sim.valid?'#ecf6fa':'#ff644b'],['LAST',sim.last?timer(sim.last):'–:––.–',sim.last&&!sim.lastValid?'#ff644b':'#8ddfc9']]
-      for(const [index,[title,value,color]] of rows.entries()){
+      function row(index,title,value,color){
         const top=183+index*190
         ctx.fillStyle='#223548';ctx.fillRect(0,top,256,51)
         text(title,top+26,34);text(value,top+118,index?70:97,color)
       }
+      row(0,'KM/H',trial.speed,'#ffbf42')
+      row(1,'CURRENT',timer(sim.time),sim.valid?'#ecf6fa':'#ff644b')
+      row(2,'LAST',sim.last?timer(sim.last):'–:––.–',sim.last&&!sim.lastValid?'#ff644b':'#8ddfc9')
     }
     map.needsUpdate=true
   }
@@ -970,14 +1052,13 @@ function enduranceClock(point,edge,block,decal,release){
   block(point,edge,19.24,0,8.54,2.34,1.06,shadow,0,0,true)
   block(point,edge,18.05,0,8.71,0.13,1.34,0x21487b)
   const digits=value=>String(Math.floor(value)).padStart(2,'0')
-  let previous=''
+  let previousLabel,previousSecond
   return sim=>{
     if((sim.x-point.x)**2+(sim.z-point.z)**2>470**2)return
     const seconds=Math.floor(sim.clock??0)
     const label=sim.finished?'FINISH':sim.settings.race?'RACE':'SESSION'
-    const tick=label+seconds
-    if(tick===previous)return
-    previous=tick
+    if(label===previousLabel&&seconds===previousSecond)return
+    previousLabel=label;previousSecond=seconds
     context.fillStyle='#111a22';context.fillRect(0,0,512,128)
     context.fillStyle=sim.finished?'#23775f':'#124982';context.fillRect(0,0,138,128)
     context.fillStyle='#fff';context.textAlign='center';context.font='900 28px Arial'
@@ -1058,8 +1139,10 @@ function facadeRoughness(wet,scale=1){
   map.needsUpdate=true
   return map
 }
-function pitWindows(roughnessMap,live){
+function pitWindows(glazing,roughnessMap,live){
   const glass=new T.MeshStandardMaterial({map:glazing,color:0xbfd3db,roughness:0.39,roughnessMap,metalness:0.29,envMapIntensity:0.57})
+  glass.userData.staticPositions=true
+  glass.createNativeMaterial=params=>nativeSuites(params,live)
   if(live)glass.defines.MONZA_TELEMETRY=1
   glass.onBeforeCompile=shader=>{
     if(live)shader.uniforms.suiteMonitor=live
@@ -1087,6 +1170,7 @@ function pitWindows(roughnessMap,live){
       #endif
       `+shader.fragmentShader.replace('#include <map_fragment>',`#include <map_fragment>
       vec3 roomLight=vec3(0.0);
+      float windowFilm=0.0;
       float roomDistance=dot(suiteRay,suiteRay);
       if(suiteRay.z>0.01 && roomDistance<24025.0 && suiteRay.z*suiteRay.z>0.0256*roomDistance){
         vec2 suiteUv=vMapUv*vec2(suiteLayout.x,1.0);
@@ -1167,7 +1251,24 @@ function pitWindows(roughnessMap,live){
         float transmission=glazingWeight*mask*(1.0-smoothstep(72.0,155.0,suiteRange));
         diffuseColor.rgb=mix(diffuseColor.rgb,interior,0.54*transmission);
         roomLight*=0.48*transmission;
+        windowFilm=mask*(1.0-smoothstep(34.0,91.0,suiteRange));
+        #if NUM_DIR_LIGHTS > 0
+          float daylight=dot(directionalLights[0].color,vec3(0.2126,0.7152,0.0722));
+          float evening=1.0-smoothstep(0.24,1.75,daylight);
+          roomLight+=evening*transmission*(lamps*(0.012+0.031*variant)*smoothstep(0.34,0.93,entry.y)+0.18*roomLight);
+        #endif
       }`).replace('#include <emissivemap_fragment>',`#include <emissivemap_fragment>
+        #ifdef USE_BUMPMAP
+          float bead=texelRoughness.r*windowFilm;
+          float rim=1.0-clamp(dot(normal,normalize(vViewPosition)),0.0,1.0);
+          float sky=dot(normal-nonPerturbedNormal,viewMatrix[1].xyz);
+          diffuseColor.rgb*=1.0-bead*0.32;
+          roomLight*=1.0-bead*0.28;
+          #if NUM_HEMI_LIGHTS > 0
+            vec3 skyLight=hemisphereLights[0].skyColor;
+            roomLight+=skyLight*windowFilm*(max(0.0,sky)*1.71+texelRoughness.r*(0.014+0.071*rim*rim));
+          #endif
+        #endif
         totalEmissiveRadiance+=roomLight;`)
   }
   return glass
@@ -1352,7 +1453,7 @@ function hairpinSuites(sample,radius,wall,block,piece,decal,structure,glass,rele
     if(index%3===1)details.flag(point,front-1.74,20.71,0,4.41)
   }
 }
-function rainierPool(sample,wall,block,piece,decal,structure,release,shade,details){
+function rainierPool(sample,wall,block,piece,decal,structure,release,shade,details,detail){
   const point={...sample,bank:0,grade:0},center=wall+13.92,blue=0x1a5686,sand=0xf4e5c8
   const tile=(across,up,ahead,width,height,span,color,roll=0,pitch=0,casts=false)=>block(point,center+across,up,ahead,width,height,span,color,roll,pitch,casts)
   tile(0,-2.94,0,26.46,6.27,60.38,sand)
@@ -1416,15 +1517,25 @@ function rainierPool(sample,wall,block,piece,decal,structure,release,shade,detai
       for(const leg of [11.12,12.01])tile(leg,.347,place,.083,.35,.58,steel)
     }
   }
-  const drop=5.69,run=Math.sqrt(45**2-drop**2),slope=Math.atan2(drop,run),deck=6.23
-  tile(-11.63,deck-drop/2,0,1.34,.126,45,0x85daed,0,-slope,true)
-  for(const side of [-1,1])tile(-11.63+side*.638,deck-drop/2+.3,0,.115,.64,45,0x428eb9,0,-slope,true)
-  for(let leg=-4;leg<=4;leg++){
-    const height=deck-drop*(.5+leg/8)-.31
-    tile(-11.63,.21+height/2,leg*run/8,.231,height,.232,white)
-    tile(-11.63,.19+height,leg*run/8,1.36,.13,.29,steel)
+  const flume=rainierFlumeGeometry(detail)
+  const enamel=structure.clone()
+  enamel.vertexColors=true
+  const slide=rainierFlumeAcross
+  piece(flume,enamel,point,center+slide,0,0,1,1,1,white,0,0,0,true)
+  for(const {ahead,floor} of rainierFlumeSupports(detail)){
+    const saddle=floor-.142,foot=.195,top=saddle-.059,height=top-foot
+    tile(slide,saddle,ahead,1.14,.126,.188,steel)
+    for(const side of [-1,1]){
+      tile(slide+side*.461,foot+height/2,ahead,.108,height,.107,white)
+      tile(slide+side*.461,foot+.023,ahead,.225,.055,.249,steel)
+      if(detail){
+        const braceRise=Math.min(.45,height*.57),inset=.21
+        tile(slide+side*(.461-inset/2),top-braceRise/2,ahead,.064,Math.hypot(braceRise,inset),.072,steel,side*Math.atan2(inset,braceRise))
+      }
+    }
   }
-  tile(-11.63,6.11,-23.51,2.06,.24,2.52,blue,0,0,true)
+  const launch=rainierFlumePoint(0),outlet=rainierFlumePoint(1)
+  tile(slide,launch.floor-.12,launch.ahead-1.25,2.06,.24,2.52,blue,0,0,true)
   for(const side of [-1,1]){
     tile(-11.63+side*.94,3.31,-24.54,.19,6.21,.21,white)
     tile(-11.63+side*.937,7.24,-23.52,.094,.088,2.56,white)
@@ -1434,7 +1545,8 @@ function rainierPool(sample,wall,block,piece,decal,structure,release,shade,detai
     for(let post=0;post<=4;post++)tile(-11.63+side*.83,1.05+.73*post,-29.46+1.17*post,.083,1.17+1.47*post,.076,white)
   }
   for(let stair=0;stair<24;stair++)tile(-11.63,.314+.251*stair,-29.34+.195*stair,1.66,.233,.212,grey)
-  tile(-11.63,.332,25.76,1.56,.189,6.99,0x5fcae1)
+  const runoutLength=29.255-outlet.ahead+.014
+  tile(slide,rainierFlumeEnd-.0945,outlet.ahead-.014+runoutLength/2,1.56,.189,runoutLength,0x5fcae1)
   tile(-11.63,.52,29.22,1.77,.74,.12,blue)
   const sign=texture(1024,128,ctx=>{
     ctx.fillStyle='#17416a';ctx.fillRect(0,0,1024,128)
@@ -1653,32 +1765,152 @@ function marinaPromenade(scene,path,offset,wall,block,piece,structure,release,de
     }
   }
 }
+// Batches contain affine transforms in world coordinates. Keep Three's sphere
+// union order because the resulting center also determines the LOD distances.
+function batchSphere(mesh,scratch){
+  const {geometry,instanceMatrix}=mesh
+  if(!geometry.boundingSphere)geometry.computeBoundingSphere()
+  const {center,radius}=geometry.boundingSphere
+  const target=mesh.boundingSphere??=new T.Sphere()
+  const transforms=instanceMatrix.array
+  target.makeEmpty()
+  for(let start=0;start<mesh.count*16;start+=16){
+    const xx=transforms[start],xy=transforms[start+1],xz=transforms[start+2]
+    const yx=transforms[start+4],yy=transforms[start+5],yz=transforms[start+6]
+    const zx=transforms[start+8],zy=transforms[start+9],zz=transforms[start+10]
+    scratch.center.set(
+      xx*center.x+yx*center.y+zx*center.z+transforms[start+12],
+      xy*center.x+yy*center.y+zy*center.z+transforms[start+13],
+      xz*center.x+yz*center.y+zz*center.z+transforms[start+14]
+    )
+    scratch.radius=radius*Math.sqrt(Math.max(xx*xx+xy*xy+xz*xz,yx*yx+yy*yy+yz*yz,zx*zx+zy*zy+zz*zz))
+    // Skip strictly interior spheres, preserving the normal union near tangency.
+    const margin=target.radius-scratch.radius-.00001
+    if(margin<=0||target.center.distanceToSquared(scratch.center)>margin*margin)target.union(scratch)
+  }
+}
+
+// The shader finishes the tree-to-card blend at 105 + [0,10) metres.
+// Test actual trunks before selecting a detailed tile. The 128 metre entry
+// radius still includes the full 12 metre distance between LOD refreshes.
+// Surveyed oaks use their own silhouettes and retain their original ranges.
+function groveDetail(mesh,model,x,z){
+  const limit=(128+(mesh.receiveShadow?model.userData.exitMargin:0))**2,poses=mesh.instanceMatrix.array
+  // Hold every fold, root and twig at least 52 m from the driver even
+  // immediately before the next 12 m update. Keep two-way hysteresis.
+  const near=model.userData.near,full=(mesh.geometry===near?76:64)**2
+  const row=mesh.layers.grove
+  let shape=model
+  if(row){
+    row.x=x;row.z=z;row.revision=mesh.instanceMatrix.version
+    row.begin=row.near=mesh.count
+    row.end=row.last=0
+  }
+  for(let i=12,id=0;i<poses.length;i+=16,id++){
+    const dx=poses[i]-x,dz=poses[i+2]-z
+    const distance=dx*dx+dz*dz
+    if(distance>=limit)continue
+    if(distance<full){
+      if(!row)return near
+      shape=near
+      if(!row.last)row.near=id
+      row.last=id+1
+    }else if(shape===model)shape=near.userData.grove
+    if(row){
+      if(!row.end)row.begin=id
+      row.end=id+1
+    }
+  }
+  return shape
+}
+
+function probeLayers(scene,batches,start,terraces,fans){
+  const {register,beginFrame,probe}=venueVisibility(scene)
+  const partition=groveWindows(scene,probe)
+  const envelopes=new Map()
+  // Each row of a flag is a chain anchored at x=0. In any gust its total
+  // travel along all three axes is bounded by the original strip length.
+  const flags=scene.userData.trackFlag?.shapes??[]
+  for(const flag of flags){
+    const {width,height}=flag.parameters
+    const rise=height*.5+width
+    envelopes.set(flag,new T.Box3(new T.Vector3(-width,-rise,-width),new T.Vector3(width,rise,width)))
+  }
+  function envelopeFor(geo){
+    if(envelopes.has(geo))return envelopes.get(geo)
+    const {seats,middle,crew,proxy,silhouette,woodland,near,pitTyre,distant,bleacher,broadcastCamera}=geo.userData
+    let bounds
+    if(crew||broadcastCamera)bounds=geo.boundingSphere.getBoundingBox(new T.Box3())
+    else if(woodland&&near||pitTyre||distant||bleacher){
+      const alternate=pitTyre??distant??bleacher??near
+      if(!geo.boundingBox)geo.computeBoundingBox()
+      if(!alternate.boundingBox)alternate.computeBoundingBox()
+      bounds=geo.boundingBox.clone().union(alternate.boundingBox)
+    }else if(seats||geo===terraces.terrace){
+      if(!geo.boundingBox)geo.computeBoundingBox()
+      bounds=geo.boundingBox.clone()
+      const variants=seats?[middle,silhouette??proxy??fans.proxy]:[terraces.distant]
+      for(const variant of variants){
+        if(!variant)continue
+        if(!variant.boundingBox)variant.computeBoundingBox()
+        bounds.union(variant.boundingBox)
+      }
+      bounds.expandByVector(seats?new T.Vector3(1.35,.54,1.05):new T.Vector3(0,.43,.54))
+    }
+    envelopes.set(geo,bounds)
+    return bounds
+  }
+  for(const {mesh,geo,mat} of batches){
+    if(mesh.boundingSphere.radius<5||mesh.instanceMatrix.usage!==T.StaticDrawUsage)continue
+    if(geo.attributes.position.usage!==T.StaticDrawUsage&&!envelopes.has(geo))continue
+    const envelope=envelopeFor(geo)
+    if(!envelope&&!geo.userData.woodland&&!mat.userData.staticPositions&&mat.onBeforeCompile!==T.Material.prototype.onBeforeCompile)continue
+    // WebGL offset views change gl_InstanceID. Limit them to the known
+    // transform-driven materials. The native path retains absolute IDs.
+    const grove=geo.userData.near?.userData.grove
+    const offsets=!!grove||geo.userData.seats||geo===terraces.terrace||
+      geo.type==='BoxGeometry'&&(mat.onBeforeCompile===T.Material.prototype.onBeforeCompile||mat.userData.roof||mat.createNativeMaterial===nativePanels)
+    register(mesh,envelope,offsets)
+    if(grove&&mesh.count>=2)partition(mesh,geo.userData.near,grove)
+    const {center,radius}=mesh.boundingSphere
+    if(center.distanceToSquared(start)<(radius+470)**2){
+      const deferred=scene.userData.fitWoodlandRoots&&(geo.userData.near||geo.userData.platformSupport)||scene.userData.fitTerraceSupports&&geo.userData.terraceSupport
+      if(!deferred)mesh.layers.prepare()
+      else mesh.layers.pending=true
+    }
+  }
+  return beginFrame
+}
+
 export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
   const {get,count,track,points,step}=path,random=generator(1801+track.index*1259)
+  const weatherStands=weatherInputs.get(scene)?.stands
   const {sunOffset}=scene.userData
   if(sunOffset){
     const azimuth=-Math.atan2(sunOffset.z,sunOffset.x)
     scene.backgroundRotation.y=azimuth
     scene.environmentRotation.y=azimuth
   }
-  const monza=track.id==='IT',shanghai=track.id==='CN',francorchamps=track.id==='BE'
+  const monza=track.id==='IT',shanghai=track.id==='CN',francorchamps=track.id==='BE',silverstone=track.id==='GB'
   const gulf=['BH','QA','AE'].includes(track.id),indy=['US4','US6'].includes(track.id),miami=track.id==='US2',austin=track.id==='US',singapore=track.id==='SG'
   const pitPlan=garagePlans[track.id],infield=pitSide(track.id)
   const pitCenter=pitPlan?.center,pitHalf=pitPlan?.half
+  const maps=sceneryMaps()
+  const {spectatorMaps,glazing,concreteMap,lensMap,darkLens,lensBloom}=maps
   const terraces=spectatorRows(track,settings.quality)
-  const crowds=spectatorMaps.map(terraces.prepare),garageSites=[],structure=new T.MeshLambertMaterial({map:concreteMap})
+  const crowds=spectatorMaps.map(map=>terraces.prepare(map)),garageSites=[],structure=new T.MeshLambertMaterial({map:concreteMap})
   const glassScale=monza&&settings.wet?(settings.quality>=2?3:settings.quality>.8?2:1):1
   const roughnessMap=facadeRoughness(settings.wet,glassScale)
   const liveSuite=monza&&settings.quality>.8?{value:null}:null
-  const glass=pitWindows(roughnessMap,liveSuite)
+  const glass=pitWindows(glazing,roughnessMap,liveSuite)
   if(settings.wet&&settings.quality>.8){
     glass.bumpMap=roughnessMap
-    glass.bumpScale=.008
+    glass.bumpScale=.041
   }
   const crowd=crowds[0]
-  const quad=new T.PlaneGeometry(),box=new T.BoxGeometry(),batches=new Map()
-  const localSign=shanghai?shanghaiSign():signMap(track),bridgeSign=lit(localSign)
-  const release=[localSign,roughnessMap]
+  const quad=new T.PlaneGeometry(),box=new T.BoxGeometry(),batches=[],materials=new Map()
+  const bridgeSign=lit(null)
+  const release=[roughnessMap]
   const castStone=settings.quality>.8?architecturalFinish(settings.wet,release):structure
   const roofMetal=settings.quality>.8&&!gulf?canopyMetal(settings.wet,release):structure
   let solar
@@ -1704,33 +1936,100 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
     if(!rainCrowds[index]){
       const variant=rainyStand(spectatorMaps[index],index)
       release.push(variant)
-      rainCrowds[index]=terraces.prepare(variant)
+      rainCrowds[index]=terraces.prepare(variant,true)
       crowdMaterials.add(rainCrowds[index])
     }
     return rainCrowds[index]
   }
-  const space=new Map()
+  const space=new VenueSpace(points)
   const widestWall=points.reduce((span,point)=>Math.max(span,(point.width??track.width)+5.52),wall)
-  const hash=(east,south)=>Math.floor(east/30)*100000+Math.floor(south/30)
-  for(const point of points){
-    const key=hash(point.x,point.z)
-    if(!space.has(key))space.set(key,[])
-    space.get(key).push(point)
-  }
   function clear(point,side,min){
     const [east,,south]=offset(point,side,0)
-    const radius=Math.ceil(min/30)
-    for(let across=-radius;across<=radius;across++)for(let along=-radius;along<=radius;along++){
-      const values=space.get(hash(east+30*across,south+30*along))
-      if(values?.some(sample=>(east-sample.x)**2+(south-sample.z)**2<min**2))return false
-    }
-    return true
+    return space.clear(east,south,min)
+  }
+  // Group procedural trees along the road. A world grid splits the two
+  // shoulders at tile boundaries and joins unrelated legs of a hairpin.
+  // Keep surveyed oaks and off-route trees on their original map tiles.
+  const laguna=track.id==='US9',groves=new WeakMap()
+  if(!track.desert&&!track.city&&!laguna){
+    for(let i=0;i<points.length;i++)groves.set(points[i],.5+Math.floor(i*step/112))
   }
   const clearance=woodlandClearance(path)
   if(clearance)scene.userData.woodlandClearance=clearance
   const zero=new T.Vector3(),axis=new T.Vector3(0,1,0),scale=new T.Vector3()
   const matrix=new T.Matrix4(),qWorld=new T.Quaternion(),qLocal=new T.Quaternion()
-  let canopyShadeCount=0
+  const rotation=new T.Euler(0,0,0,'YXZ'),palette=new Map()
+  function instanceGroup(){
+    return {chunks:[],count:0}
+  }
+  function nextChunk(group){
+    const capacity=Math.min(128,Math.max(4,group.count))
+    const chunk={data:new Float32Array(capacity*15),capacity,count:0}
+    group.chunks.push(chunk)
+    return chunk
+  }
+  // All transforms produced by piece() are affine, including banked ramps.
+  // Stage only the four XYZ columns and the tint until the final LOD order is known.
+  function stageInstance(chunk,transform,tint){
+    const data=chunk.data,start=chunk.count*15
+    for(let column=0;column<4;column++){
+      const source=column*4,destination=start+column*3
+      data[destination]=transform[source]
+      data[destination+1]=transform[source+1]
+      data[destination+2]=transform[source+2]
+    }
+    tint.toArray(data,start+12)
+    chunk.count++
+  }
+  function appendInstances(group,transforms,colors,index){
+    for(const {data,count} of group.chunks){
+      for(let start=0;start<count*15;start+=15){
+        const base=index*16
+        for(let column=0;column<4;column++){
+          const source=start+column*3,destination=base+column*4
+          transforms[destination]=data[source]
+          transforms[destination+1]=data[source+1]
+          transforms[destination+2]=data[source+2]
+        }
+        transforms[base+15]=1
+        colors[index*3]=data[start+12]
+        colors[index*3+1]=data[start+13]
+        colors[index*3+2]=data[start+14]
+        index++
+      }
+    }
+    group.chunks.length=0
+    return index
+  }
+  const heading=new T.Quaternion()
+  let canopyShadeCount=0,previousBatch=null,previousYaw=NaN
+  function batchFor(geo,mat,casts,grandstand,tile){
+    let shapes=materials.get(mat)
+    if(!shapes){
+      shapes=new Map()
+      materials.set(mat,shapes)
+    }
+    let shapesByShadow=shapes.get(geo)
+    if(!shapesByShadow){
+      shapesByShadow=new Map()
+      shapes.set(geo,shapesByShadow)
+    }
+    let cells=shapesByShadow.get(casts)
+    if(!cells){
+      cells=new Map()
+      shapesByShadow.set(casts,cells)
+    }
+    // Named stands and numeric map tiles have disjoint keys. Preserve first-use
+    // order separately because some atlas materials depend on gl_InstanceID.
+    const cell=grandstand??tile
+    let batch=cells.get(cell)
+    if(!batch){
+      batch={geo,mat,casts,grandstand,tile,items:instanceGroup(),fine:instanceGroup(),fasteners:instanceGroup()}
+      cells.set(cell,batch)
+      batches.push(batch)
+    }
+    return batch
+  }
   function piece(geo,mat,point,east,height,forward,width,up,depth,color,rotY=0,rotZ=0,rotX=0,casts=false){
     const [worldX,worldY,worldZ]=offset(point,east,height)
     const pos=zero.set(worldX+point.rz*forward,worldY+point.grade*forward,worldZ-point.rx*forward)
@@ -1739,22 +2038,42 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
       if(ratio<.63)return
       if(ratio<1){width*=ratio;depth*=ratio;up*=Math.sqrt(ratio)}
     }
-    qWorld.setFromAxisAngle(axis,-point.yaw)
-    if(rotY||rotZ||rotX)qWorld.multiply(qLocal.setFromEuler(new T.Euler(rotX,rotY,rotZ,'YXZ')))
-    matrix.compose(pos,qWorld,scale.set(width,up,depth))
+    if(previousYaw!==point.yaw){
+      previousYaw=point.yaw
+      heading.setFromAxisAngle(axis,-previousYaw)
+    }
+    const orientation=rotY||rotZ||rotX?qWorld.multiplyQuaternions(heading,qLocal.setFromEuler(rotation.set(rotX,rotY,rotZ))):heading
+    matrix.compose(pos,orientation,scale.set(width,up,depth))
     if(point.ramp&&(geo===box||geo.type==='PlaneGeometry'||geo.name==='monza-balcony'||geo.userData.grounded)){
       const basis=matrix.elements
       for(let column=0;column<12;column+=4)basis[column+1]+=point.grade*(point.rz*basis[column]-point.rx*basis[column+2])
     }
-    const stride=geo.userData.woodland||geo.userData.seats||geo.userData.crew||geo.userData.bleacher||geo.userData.distant||monza&&geo.userData.broadcastCamera?128:mat===structure||mat===castStone||geo.userData.terraceBanner?256:crowdMaterials.has(mat)?(track.id==='US8'?144:288):mat===glass||mat.userData.district||mat.userData.roof?384:0
+    const stride=geo.userData.wingGallery?64:geo.userData.pitTyre&&!monza?32:geo.userData.woodland||geo.userData.seats||geo.userData.crew||geo.userData.bleacher||geo.userData.distant||monza&&geo.userData.broadcastCamera?128:mat===structure||mat===castStone||geo.userData.terraceBanner?256:crowdMaterials.has(mat)?(track.id==='US8'?144:288):mat===glass||mat.userData.district||mat.userData.roof?384:0
     const grandstand=point.terraceGroup??(geo===box?point.grandstand??null:null)
-    const tile=grandstand!==null?'stand'+grandstand:stride?Math.floor(worldX/stride)*30000+Math.floor(worldZ/stride):0
-    const id=mat.id+'_'+geo.id+'_'+tile+'_'+casts
-    if(!batches.has(id))batches.set(id,{geo,mat,casts,grandstand,items:[],fine:[],fasteners:[]})
-    const batch=batches.get(id)
+    const grove=geo.userData.woodland&&geo.userData.near?.attributes.hasProjection?.array[0]===1?groves.get(point):undefined
+    const tile=grove!==undefined?grove:grandstand===null&&stride?Math.floor(worldX/stride)*30000+Math.floor(worldZ/stride):0
+    let batch=previousBatch
+    if(!batch||batch.mat!==mat||batch.geo!==geo||batch.tile!==tile||batch.casts!==casts||batch.grandstand!==grandstand){
+      batch=batchFor(geo,mat,casts,grandstand,tile)
+      previousBatch=batch
+    }
     const slender=mat===structure&&!casts&&Number(width<0.112)+Number(up<0.112)+Number(depth<0.112)>=2
     const group=point.closeTrim||slender&&Math.max(width,up,depth)<.29?batch.fasteners:slender?batch.fine:batch.items
-    group.push([matrix.clone(),new T.Color(color)])
+    let tint=color
+    if(!color?.isColor){
+      tint=palette.get(color)
+      if(!tint){
+        tint=new T.Color(color)
+        palette.set(color,tint)
+      }
+    }
+    let chunk=group.chunks[group.chunks.length-1]
+    if(!chunk||chunk.count===chunk.capacity)chunk=nextChunk(group)
+    stageInstance(chunk,matrix.elements,tint)
+    if(shanghai&&point.photoWing&&(geo===box||geo===point.photoWing)){
+      (group.photoInstances??=[]).push(group.count)
+    }
+    group.count++
   }
   function block(point,east,up,forward,width,height,depth,color,rotZ=0,rotX=0,casts=false,mat=structure){
     if(mat===structure&&width*height*depth>2.4&&(color===concrete||color===0x878b8b))mat=castStone
@@ -1769,17 +2088,22 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
       mat=mat===rainy?rainMaterial(variation.index):crowds[variation.index]
       shade=new T.Color(shade).multiplyScalar(variation.shade)
       forward+=variation.shift
+      if(monza){
+        const scale=1+variation.shift*.74
+        up+=height*(scale-1)*.5
+        height*=scale
+      }
     }
     piece(crowdMaterials.has(mat)?terraces.terrace:quad,mat,point,east,up,forward,width,height,1,shade,-side*Math.PI/2,0,tilt)
   }
-  const trees=!track.desert&&!track.city?woodland(track,wall,piece,clear):null
+  const trees=!track.desert&&!track.city?woodland(track,wall,piece,clear,settings.wet,path):null
   const landmarkZone=waterfront(track,path)?.reserved
   const treeline=landmarkZone?(point,side,dist)=>{
     const [east,,south]=offset(point,side*dist,0)
     if(!landmarkZone(east,south))trees.plant(point,side,dist)
   }:trees?.plant
   const daytona=track.id==='US7',glen=track.id==='US5',monaco=track.id==='MC'
-  const martinsville=track.id==='US8',laguna=track.id==='US9'
+  const martinsville=track.id==='US8'
   const nordschleife=track.id==='DE2',lemans=track.id==='FR',hasGantry=!daytona&&!nordschleife&&!martinsville&&!laguna
   const gantryStation=monza?66:36
   const gantry=laguna?{...pitStation(27.9,4),rx:get(0).rx,rz:get(0).rz,yaw:get(0).yaw,grade:0}:get(Math.round(gantryStation/step))
@@ -1790,7 +2114,8 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
   const updateHands=['IT','BE','GB','IT2','FR3','DE','DE3'].includes(track.id)?lapChronograph(scene,gantry,wall,block,release,monza,settings.quality>.8):null
   const updateClock=track.id==='FR'?enduranceClock(get(0),wall+13.56,block,decal,release):null
   const startSign=gantryFace(track,release,bridgeSign)
-  let light,halo
+  let light,halo,unlit
+  const startLampBatches=[]
   if(hasGantry||laguna){
   const gantryPipe=new T.CylinderGeometry(0.5,0.5,1,monza?6:7)
   if(laguna){
@@ -1917,6 +2242,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
   }
   light=new T.MeshBasicMaterial({map:lensMap,color:0xff7f61,toneMapped:false})
   halo=new T.MeshBasicMaterial({map:lensBloom,transparent:true,opacity:settings.wet?.44:.65,depthWrite:false,blending:T.AdditiveBlending,toneMapped:false})
+  if(settings.race)unlit=new T.MeshBasicMaterial({map:darkLens,toneMapped:false})
   const closeLamps=settings.quality>.8
   const segments=closeLamps?48:24
   const disc=new T.CircleGeometry(0.225,segments)
@@ -1938,7 +2264,8 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
     block(gantry,side*2.34,6.48,-0.024,1.12,0.064,0.17,grey,side*0.62)
     if(!laguna)for(let rung=0;rung<(monza?24:17);rung++)block(gantry,side*(wall+0.41),1.13+rung*0.33,-0.643,0.56,0.041,0.08,steel)
   }
-  for(let col=-2;col<=2;col++){
+  const centerColumn=(gridSignalColumns-1)/2
+  for(let col=-centerColumn;col<=centerColumn;col++){
     const east=col*0.814
     block(lampMount,east,6.06,-0.18,0.733,1.46,0.73,0x111a21,0,0,true)
     if(monza&&closeLamps){
@@ -1961,6 +2288,9 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
     }else block(lampMount,east,6.08,-0.556,0.682,1.364,0.05,0x20252a)
     for(const level of [5.73,6.38]){
       piece(disc,light,lampMount,east,level,-0.596,1,1,1,0xffffff)
+      // Lit instances run left to right. The unlit batch runs in reverse so
+      // both can use prefixes and every lens draws only once.
+      if(unlit)piece(disc,unlit,lampMount,-east,level,-0.596,1,1,1,0xffffff)
       piece(rim,aluminum,lampMount,east,level,monza?-.597:-.594,1,1,1,0x65717b)
       if(monza){
         piece(collar,housing,lampMount,east,level,-.586,1,1,1,0x121922,0,0,Math.PI/2)
@@ -2030,6 +2360,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
   const details=paddock({block,box,piece,decal,crowdVariation,structure,glass,roofMetal,crowd,rainy,release,wall,bay,monza,track,wet:settings.wet,detail:settings.quality>.8,singleBay:miami||laguna||track.id==='CA'||track.id==='ZA'||!!pitPlan})
   if(liveSuite)liveSuite.value=details.screenFace.map
   terraces.bind(details.fans)
+  scene.userData.trackFlag=details.cloth
   let exitSign
   const suzuka=track.id==='JP',zandvoort=track.id==='NL'
   const madrid=track.id==='ES2'
@@ -2164,6 +2495,34 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
     exitSign=new T.MeshBasicMaterial({map})
     release.push(map)
   }
+  // Suspended loudspeakers use the stand's existing instance batches. The
+  // hanging frame follows each bay, including the sloping Spa start straight.
+  function speakerArray(point,side,distance,ceiling,along,cabinetCount){
+    const east=side*(wall+distance),near={...point,closeTrim:true}
+    block(point,east,ceiling-.19,along,.14,.46,.146,steel)
+    block(point,east,ceiling-.427,along,.648,.125,.733,grey)
+    for(let row=0;row<cabinetCount;row++){
+      const tilt=side*(.086+.092*row),up=ceiling-.657-.349*row
+      const x=east-side*.036*row*row
+      block(point,x,up,along,.603,.319,.657,0x20292d,tilt)
+      if(settings.quality>.8){
+        block(near,x-side*.31*Math.cos(tilt),up-side*.31*Math.sin(tilt),along,.031,.245,.572,0x435058,tilt)
+        for(const end of [-1,1])block(near,x,up,along+end*.349,.268,.094,.059,steel,tilt)
+      }
+    }
+  }
+  const spaAisle=francorchamps?[-1,0,1].map(zone=>{
+    const map=texture(768,192,context=>{
+      context.fillStyle='#243238';context.fillRect(0,0,768,192)
+      context.fillStyle='#e9b547';context.fillRect(0,0,181,192)
+      context.fillStyle='#1c262b';context.font='bold 119px Arial';context.fillText('G1',13,139,155)
+      context.fillStyle='#f5f5ef';context.font='bold 62px Arial';context.fillText('PIT STRAIGHT',207,84,524)
+      context.font='bold 45px Arial';context.fillText(['TRIBUNE  A','TRIBUNE  B','TRIBUNE  C'][zone+1],208,151,394)
+      context.fillStyle='#e9b547';context.fillRect(625,116,104,8);context.fillRect(625,139,104,8)
+    })
+    release.push(map)
+    return lit(map)
+  }):null
   function spaCanopy(point,section){
     const edge=distance=>-wall-distance
     const charcoal=0x343e42,front=1.43,back=16.72
@@ -2201,21 +2560,35 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
       block(point,edge(16.72),level,pipe,.237,.091,.224,steel)
       block(point,edge(16.39),level,pipe,.68,.061,.072,charcoal)
     }
-    if(section%4===0)decal(point,edge(front-.123),height(front)-.177,0,bay-.33,.393,startSign,-1)
+    if(section%4===0){
+      decal(point,edge(front-.123),height(front)-.177,0,bay-.33,.393,startSign,-1)
+      speakerArray(point,-1,front+.88,height(front+.88),bay*.247,3)
+    }
+    if(section%3===0){
+      const zone=section< -3?0:section>3?2:1
+      block(point,edge(2.48),1.218,0,.122,1.249,4.91,charcoal)
+      decal(point,edge(2.403),1.218,0,4.816,1.199,spaAisle[zone],-1)
+    }
+    for(const [i,tint] of [0x242627,0xe8b42f,0xb62831].entries()){
+      block(point,edge(2.495),1.957,(i-1)*bay/3,.094,.119,bay/3,tint)
+    }
   }
   function stand(point,side,section,style='cantilever'){
     if(monza&&[-10,-5,4,11].includes(section))return details.stairs(point,section)
     const edge=dist=>side*(wall+dist)
+    // Store the actual bay frame before batching the thirteen ranks of seats.
+    weatherStands?.push({point,offset:edge(8.91),halfDepth:6.7,halfSpan:bay*.5+.07,height:8.2})
     const stairs=!monza&&section%3===0,clearance=stairs?1.48:0
-    const exposed=settings.wet&&(madrid||suzuka||monza&&(section>=12||section< -9))
+    const hamiltonNorth=silverstone&&section>9
+    const exposed=settings.wet&&(madrid||suzuka||hamiltonNorth||monza&&(section>=12||section< -9))
     block(point,edge(3.55),0.73,0,1.21,2.92,bay+0.14,concrete)
     block(point,edge(8.91),3.78,0,13.39,0.55,bay+0.14,grey,side*0.469,0,true)
     for(let tier=0;tier<13;tier++){
       const height=2.01+tier*0.47,dist=3.4+tier*0.93
-      const shade=0.83-0.044*tier
-      const seat=francorchamps?(tier%4===0?0x547568:0x498471):(section%4===0?0x6c8293:0x828e97)
+      const shade=monza?.89-.028*tier:.83-.044*tier
+      const seat=silverstone?0x3c70a3:francorchamps?(tier%4===0?0x547568:0x498471):(section%4===0?0x6c8293:0x828e97)
       block(point,edge(dist),height,0,0.94,0.53,bay,new T.Color(seat).multiplyScalar(shade))
-      if(tier===0)details.fans.place(point,edge(dist),height+0.265,bay-0.52-clearance,side,clearance/2,exposed)
+      if(tier===0)details.fans.place(point,edge(dist+.102),height+0.265,bay-0.52-clearance,side,clearance/2,exposed)
       else decal(point,edge(dist),height+0.96,(random()-.5)*.19+clearance/2,bay-0.9-clearance,1.53,exposed&&(!madrid||tier<3)?rainy:crowd,side,new T.Color().setScalar(shade))
       if(stairs){
         const center=(clearance-bay)/2
@@ -2241,9 +2614,18 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
       if(section%3===0)details.flag(point,edge(15.43),roof,0,4.75)
       return
     }
-    if(section%3===0&&(!suzuka||section%4!==0))decal(point,edge(2.88),1.35,0,bay-0.42,1.18,bridgeSign,side)
+    if(!francorchamps&&section%3===0&&(!suzuka||section%4!==0))decal(point,edge(2.88),1.35,0,bay-0.42,1.18,bridgeSign,side)
     if(monza)return details.tribune(point,section)
     if(francorchamps)return spaCanopy(point,section)
+    if(hamiltonNorth){
+      for(const rise of [8.22,8.96])block(point,edge(15.23),rise,0,.084,.069,bay,steel)
+      for(let support=0;support<4;support++){
+        const along=(support/4-.5)*bay
+        block(point,edge(15.23),3.71,along,.148,10.55,.139,steel)
+        block(point,edge(11.09),3.19,along,10.84,.139,.133,grey,-.706)
+      }
+      return
+    }
     if(track.id==='SA')return details.cornicheStand(point,side,section)
     if(austin){
       const roof=65*.3048,slate=0x283b4f,ember=0xc33f26,aisle=section%3===0
@@ -2340,6 +2722,27 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
       }
       block(point,edge(8.47),height(8.47)-.15,0,.23,.952,bay+.108,white)
       block(point,edge(8.34),height(8.47)-.45,0,.068,.229,bay+.11,claret)
+      if(aisle)speakerArray(point,side,9.91,height(9.91),-bay*.237,4)
+      // A continuous parapet and alternating grab rails define the V2 aisle
+      // from the driver's low sight line beneath the overhanging roof.
+      for(const lift of [11.142,11.53])block(point,edge(11.612),lift,0,.069,.065,bay,steel)
+      for(let i=0;i<6;i++){
+        const along=bay*(i/6-.5)
+        block(point,edge(11.612),11.177,along,.076,.746,.074,grey)
+        if(settings.quality>.8)block(point,edge(11.612),10.916,along,.174,.077,.128,steel)
+      }
+      if(settings.quality>.8){
+        const along=-bay/2+.15
+        for(let n=0;n<6;n++){
+          const a=8.657+3.47*n,b=a+3.47
+          const lower=height(a)-1.162-.12*n,upper=height(b)-1.282-.12*n
+          const member=(bottom,top,girth,paint)=>block(point,edge((a+b)/2),(bottom+top)/2,along,
+            Math.hypot(b-a,top-bottom),girth,girth,paint,side*Math.atan2(top-bottom,b-a))
+          member(lower,upper,.151,navy)
+          member(n%2?height(a)-.53:lower,n%2?upper:height(b)-.53,.099,grey)
+          block(point,edge(a),(height(a)-.53+lower)/2,along,.107,height(a)-.53-lower,.133,steel)
+        }
+      }
       if(Math.abs(section)<=3){
         block(point,edge(33.53),13.01,0,4.16,27.23,bay,concrete,0,0,true)
         for(const floor of [24.37,28.46]){
@@ -2484,9 +2887,15 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
     }
     block(point,edge(0.8),12.43,0,0.2,0.8,bay+0.14,0x354254)
     block(point,edge(0.66),12.74,0,0.084,0.154,bay+0.14,section%3===0?red:white)
+    const pitch=Math.tan(.083)
     for(const start of [-bay/2,0]){
+      const roofLevel=11.85-(point.ramp?0:point.grade*start)
+      const joint=(across,index)=>index%2?11.02-(across-8.6)*pitch:roofLevel-(across-8.54)*pitch
       block(point,edge(8.6),11.02,start,15.72,0.14,0.12,grey,-side*0.083)
-      for(let brace=0;brace<16;brace++)block(point,edge(1.3+brace*0.96),12.05-brace*0.08,start,1.32,0.083,0.082,steel,side*(brace%2?0.61:-0.77))
+      for(let brace=0;brace<16;brace++){
+        const across=.82+brace*.96,low=joint(across,brace),high=joint(across+.96,brace+1)
+        block(point,edge(across+.48),(low+high)/2,start,Math.hypot(.96,high-low),.083,.082,steel,side*Math.atan2(high-low,.96))
+      }
     }
   }
   function garages(point,section,bay){
@@ -2501,13 +2910,16 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
       block(point,front-4.17,level-0.16,0,0.133,0.24,bay+0.18,grey)
       block(point,front-4.22,level+0.11,0,0.131,0.094,bay+0.18,section%5===0?red:0x325586)
     }
-    for(const level of [6.46,9.88]){
-      block(point,front-0.48,level,0,1.21,3.08,bay,0xabc8e2,0,0,false,glass)
-      for(let pane=-3;pane<=3;pane++)block(point,front-1.14,level,pane*bay/6,0.12,3.06,0.08,grey)
-      for(const height of [-0.88,-0.43])block(point,front-3.88,level+height,0,0.058,0.075,bay,steel)
-      for(let post=-2;post<=2;post++)block(point,front-3.88,level-0.98,post*bay/5,0.062,1.24,0.062,steel)
-      block(point,front-3.37,level,-bay/2,0.26,3.18,0.28,white)
-      if(section%3!==0)decal(point,front-2.51,level-0.71,0,bay-1.73,1.72,crowd,1,0xbbc3cd)
+    // Different storey heights put the upper terrace 30 mm higher relative
+    // to its balustrade. Use the slab faces as the datum for both storeys.
+    for(const [lower,upper] of [[4.72,8.11],[8.11,11.63]]){
+      const floor=lower+.145,ceiling=upper-.145,level=(floor+ceiling)/2,clearance=ceiling-floor+.02
+      block(point,front-.48,level,0,1.21,clearance,bay,0xabc8e2,0,0,false,glass)
+      for(let pane=-3;pane<=3;pane++)block(point,front-1.14,level,pane*bay/6,.12,clearance,.08,grey)
+      for(const height of [.71,1.16])block(point,front-3.88,floor+height,0,.058,.075,bay,steel)
+      for(let post=-2;post<=2;post++)block(point,front-3.88,floor+.602,post*bay/5,.062,1.256,.062,steel)
+      block(point,front-3.37,level,-bay/2,.26,clearance,.28,white)
+      if(section%3!==0)decal(point,front-2.51,floor+.86,0,bay-1.73,1.72,crowd,1,0xbbc3cd)
     }
     if(lemans&&Math.abs(section)<=3){
       block(point,front+3.6,11.98,0,15.52,0.48,bay+0.03,grey,0,0,true)
@@ -2559,7 +2971,10 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
     else for(const lift of [17.64,18.26])block(point,front-4.23,lift,0,.058,.069,pitch,steel)
     if(!bridge)for(const post of [-.5,-.25,0,.25])block(point,front-4.23,17.67,post*pitch,.078,1.29,.082,white)
   }
-  function gallery(point,span,wing){
+  function gallery(station,span,wing){
+    // Mark only the load-bearing gallery and its glazing. The crowd decals
+    // and the direction sign share this anchor but are not solid surfaces.
+    const point={...station,photoWing:wing.geometry}
     piece(wing.geometry,wing.material,point,0,0,0,1,1,1,0xffffff,0,0,0,true)
     for(const side of [-1,1]){
       const edge=span*side
@@ -2695,6 +3110,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
   if(monaco)details.harbourPits(pitStation,garageSites,before,after)
   if(nordschleife)details.eifelStand(pitStation,before,after)
   if(historicSouth)details.classicPits(pitStation,garageSites,before,after)
+  if(silverstone)hamiltonHotel(pitStation,wall,bay,pitPlan,{block,glass,roofMetal,decal,crowd,hotelGuests:details.fans.hotelGuests,crowdVariation,detail:settings.quality>.8})
   if(lemans){
     const span=(before+after)/31
     for(let section=-15;section<=15;section++)garages(pitStation(section*span,span),section,span)
@@ -2718,6 +3134,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
       if(clear(point,infield*(wall+18),wall+9))indySuite(point,section)
       continue
     }
+    if(silverstone&&section>=1&&section<=9)continue
     if((!zandvoort||Math.abs(section)<=5)&&clear(point,-wall-8,wall+6)){
       const row=francorchamps||monza?{...pitStation(section*bay,bay),width:get(0).width}:point
       stand(row,-1,section,shanghai?'shanghai':'cantilever')
@@ -2901,8 +3318,13 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
         block(point,front-.47,level,0,1.38,3.19,pitch+.02,0x92b9c5,0,0,false,glass)
         for(let pane=-2;pane<2;pane++)block(point,front-1.19,level,pane*pitch/4,.137,3.26,.094,steel)
         for(const up of [-1.27,-.53])block(point,front-4.48,level+up,0,.073,.076,pitch,steel)
-        for(let rib=-2;rib<2;rib++)block(point,front-4.49,level-.966,rib*pitch/4,.069,1.17,.065,steel)
-        if(!gap)decal(point,front-3.62,level-.62,0,pitch-.73,1.62,crowd,1)
+        // The two window rows do not share a floor-to-sill height.
+        const floor=(level===6.4?4.72:8.12)+.155,foot=floor-.026,top=level-.381
+        for(let rib=-2;rib<2;rib++)block(point,front-4.49,(foot+top)/2,rib*pitch/4,.069,top-foot,.065,steel)
+        if(!gap){
+          if(silverstone&&settings.quality>.8)details.fans.hotelGuests(point,front-3.62,floor,pitch-.73,crowdVariation(),true)
+          else decal(point,front-3.62,floor+.81,0,pitch-.73,1.62,crowd,1)
+        }
       }
       if(!unit||gap||gaps.includes(unit-1)){
         block(point,front-4.01,8.31,0,.37,7.41,.34,white,0,.18)
@@ -3438,11 +3860,15 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
     US9:[...lagunaSpans.map(([station,,,,width])=>[station,0,width<5?18:14]),[856,1,32],[1134,-1,81]],
     MX:[[3540,0,320]],MY:[[4915,-1,214],[5337,-1,55],[0,-1,184],[track.length,-1,211]]
   })[track.id]??[]
+  reserveCircuitSites(track,landmarks)
   if(track.id==='IT2')landmarks.push([track.landmarks[1].entry-193,0,17])
   if(monza)for(const turn of track.landmarks)if(turn.turn===6||turn.turn===7)landmarks.push([turn.entry+18,-1,13])
   if(track.id==='AZ')landmarks.push([track.landmarks[17].distance,-1,33])
   if(track.id==='US2')landmarks.push([track.landmarks[11].distance,0,40])
-  if(track.id==='BE')landmarks.push([track.landmarks[1].distance+24,0,5])
+  if(francorchamps){
+    landmarks.push([track.landmarks[1].distance+24,0,5])
+    landmarks.push(spaEndurance(path,wall,offset,bay,reserved,{block,box,piece,structure,glass,roofMetal,detail:settings.quality>.8}))
+  }
   if(istanbul){
     const stone=0xd9ceba,facing=0x23456b,terracotta=0xa3292d
     const radius=10.53,sides=16,frontage=2*radius*Math.tan(Math.PI/sides)
@@ -3814,7 +4240,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
     const umbrella=new T.ConeGeometry(1.37,0.56,10)
     const poolStation=(track.landmarks[13].exit+track.landmarks[14].entry)/2
     const pool=get(Math.round(poolStation/step))
-    poolClock=rainierPool(pool,wall,block,piece,decal,structure,release,umbrella,details)
+    poolClock=rainierPool(pool,wall,block,piece,decal,structure,release,umbrella,details,settings.quality>.8)
     harbourPlots.push([pool,wall+13.92,13.23,30.19],[pitStation((after-before)/2,after+before),wall+12.87,12.92,(after+before)/2])
     landmarks.push([poolStation,1,47])
     const limestone=0xe9e4d7,sunshade=0xf1ebdc,blue=0x275a7d
@@ -4316,12 +4742,14 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
     }
   }
   scene.userData.spectatorZones=reserved
+  const standAt=venueZones(reserved),landmarkAt=venueZones(landmarks)
   if(monza||track.id==='BE'){
     for(const [distance,side] of reserved)clearance.reserve(get(Math.round(distance/step)),side,bay*.5+2,25)
     for(const [distance,edge,extent,depth] of landmarks){
       const point=get(Math.round(distance/step))
       for(const side of [-1,1])if(!edge||side===edge)clearance.reserve(point,side,extent+3,depth??(edge?32:47))
     }
+    if(monza)reserveMonzaBanking(path,clearance)
     if(pitPlan)for(const side of [-1,1])clearance.reserve(get(Math.round(pitCenter/step)),side,pitHalf+23,side===infield?67:42)
     if(track.id==='BE'){
       const valley=track.landmarks[1].distance
@@ -4443,22 +4871,21 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
     block(point,edge-side*2.73,roof+1.56,2.31,0.18,1.74,5.96,shadow)
     if(random()>0.64)block(point,edge,roof+6.9,1.9,0.15,8,0.15,steel)
   }
+  const concreteRail=concreteWall(track.id)
   function fencePost(point,side,rail){
-    if(monza){
-      const [,base]=offset(point,side*rail,0),[,tip]=offset(point,side*(rail-.41),0)
-      const rise=.77+tip-base,tilt=side*Math.atan2(.41,rise)
-      const frame={...point,y:base,bank:0}
-      block(frame,side*(rail+.06),1.88,0,.12,3.86,.087,shadow)
-      block(frame,side*(rail-.159),3.75+rise*.5,0,.094,Math.hypot(.41,rise),.082,shadow,tilt)
-      if(settings.quality>.8){
-        frame.closeTrim=true
-        block(frame,side*(rail+.042),3.75,0,.177,.143,.149,grey)
-        block(frame,side*(rail-.364),3.75+rise,0,.147,.086,.153,0x9ca7af,tilt)
-      }
-      return
+    const foot=concreteRail?Math.max(track.width+.04,rail):wall
+    const tip=concreteRail?Math.max(track.width+.04,rail-.41):wall-.41
+    const [,base]=offset(point,side*foot,0),[,top]=offset(point,side*tip,0)
+    const reach=foot-tip,rise=.77+top-base,tilt=side*Math.atan2(reach,rise)
+    const frame={...point,y:base,bank:0}
+    block(frame,side*(foot+.06),1.83,0,.12,3.96,.087,shadow)
+    block(frame,side*(foot+.046-reach*.5),3.75+rise*.5,0,monza?.094:.092,Math.hypot(reach,rise),monza?.082:.081,shadow,tilt)
+    if(monza&&settings.quality>.8){
+      frame.closeTrim=true
+      block(frame,side*(foot+.042),3.75,0,.177,.143,.149,grey)
+      block(frame,side*(tip+.046),3.75+rise,0,.147,.086,.153,settings.wet?0x53616b:0x9ca7af,tilt)
     }
-    block(point,side*(rail+.06),1.88,0,.12,3.86,.087,shadow)
-    block(point,side*(rail-.18),4.13,0,.092,.97,.081,shadow,side*.52)
+    return {frame,foot,tip,rise,tilt}
   }
   if(wallRows){
     const mast=new T.BoxGeometry()
@@ -4532,8 +4959,8 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
     if(distance<after+29||distance>count*step-before-11)continue
     for(const side of [-1,1]){
       if(railInset(point,side)<0||!clear(point,side*(wall+3.31),wall+2))continue
-      if(reserved.some(([center,edge])=>edge===side&&Math.abs(distance-center)<21))continue
-      if(landmarks.some(([center,edge,extent])=>(!edge||edge===side)&&Math.abs(distance-center)<extent+4))continue
+      if(standAt(distance,side,21))continue
+      if(landmarkAt(distance,side,4))continue
       clearance.reserve(point,side,2.4,7.12)
       details.marshals({...point,grade:0},side)
     }
@@ -4543,20 +4970,24 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
     const straight=distance<after+29||distance>count*step-before-(zandvoort?56:11)
     for(const side of [-1,1]){
       const fenced=hasCatchFence(track.id,distance,side),rail=wall-railInset(point,side)
-      if(fenced&&!glen&&!wallRows)fencePost(point,side,rail)
+      const post=fenced&&!glen&&!wallRows?fencePost(point,side,rail):null
       if(martinsville||railInset(point,side)<0)continue
       const climb=climbFence(distance)
       if(fenced&&!daytona&&!wallRows&&(straight||climb)&&settings.quality>.8){
-        const edge=side*(rail+.06),glen=track.id==='US5',tint=glen?0x6597ca:0x9ca7af
+        const edge=side*((post?.foot??rail)+.06),tint=glen?0x6597ca:0x9ca7af
         const module=track.length/32
         const clearance=Math.abs((distance+module/2-14)%module-module/2)
         if(track.id!=='US6'||clearance>1.83){
           const support=monza||francorchamps?{...point,terraceGroup:climb?'catch-fence-hill':'catch-fence-straight'}:point
           if(monza||francorchamps)fenceCables(index,support,side,edge,climb)
           for(const flange of [-1,1])block(support,edge+side*flange*.068,2.33,0,.022,2.72,.154,steel)
-          if(!monza)block(support,edge,3.72,0,.186,.22,.204,grey)
+          if(!monza){
+            const joint=post?{...post.frame,terraceGroup:support.terraceGroup}:support
+            block(joint,edge,3.75,0,.186,.22,.204,grey)
+            if(post)block(joint,side*(post.tip+.046),3.75+post.rise,0,.145,.091,.171,tint,post.tilt)
+            else block(joint,edge-side*.476,4.51,0,.145,.091,.171,tint,side*.52)
+          }
           block(support,edge,1.11,0,.245,.173,.266,tint)
-          if(!monza)block(support,edge-side*.476,4.51,0,.145,.091,.171,tint,side*.52)
           for(const height of [1.23,2.51,3.63]){
             block(support,edge-side*.092,height,0,climb?.076:.068,.112,.232,tint)
             for(const offset of [-.076,.076])block(support,edge-side*.131,height,offset,.031,.048,.047,shadow)
@@ -4567,7 +4998,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
           }
         }
       }
-      if(reserved.some(([center,edge])=>edge===side&&Math.abs(distance-center)<21))continue
+      if(standAt(distance,side,21))continue
       if(ardennes&&distance>757&&distance<1256){
         const patch=.52+.26*Math.sin(distance*.041+side)+.2*Math.cos(distance*.079-side)
         const edge=side>0?16:25
@@ -4581,7 +5012,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
           if(!landmarkZone?.(east,south))trees.plant(row,side,wall+setback,{station:Math.round(distance*381+side*403+tier*1483),kind,height})
         }
       }
-      if(landmarks.some(([center,edge,extent])=>(!edge||edge===side)&&Math.abs(distance-center)<extent+4))continue
+      if(landmarkAt(distance,side,4))continue
       if(indy&&straight||nordschleife&&straight&&side===infield||daytona&&Math.min(distance,track.length-distance)<(side===1?623:310))continue
       if(glen&&Math.min(distance,track.length-distance)<(side===1?248:125))continue
       if(laguna&&(distance<84||distance>track.length-(side===1?215:279)))continue
@@ -4659,17 +5090,50 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
       }
     }
   }
+  details.fans.finish()
+  previousBatch=null
+  materials.clear()
+  space.cells.clear()
+  palette.clear()
   const distantBatches=[],grandstands=new Map(),supports=[]
-  for(const {geo,mat,casts,grandstand,items,fine,fasteners} of batches.values()){
-    const mesh=new T.InstancedMesh(geo,mat,items.length+fine.length+fasteners.length)
-    let index=0
-    for(const group of [items,fine,fasteners])for(const [transform,color] of group){
-      mesh.setMatrixAt(index,transform)
-      mesh.setColorAt(index++,color)
+  const instanceSphere=new T.Sphere()
+  for(const {geo,mat,casts,grandstand,items,fine,fasteners} of batches){
+    if(mat===bridgeSign&&!mat.map){
+      mat.map=shanghai?shanghaiSign():signMap(track)
+      release.push(mat.map)
     }
+    const mesh=new T.InstancedMesh(geo,mat,0)
+    mesh.matrixAutoUpdate=false
+    mesh.count=items.count+fine.count+fasteners.count
+    const transforms=new Float32Array(mesh.count*16),colors=new Float32Array(mesh.count*3)
+    let index=appendInstances(items,transforms,colors,0)
+    index=appendInstances(fine,transforms,colors,index)
+    index=appendInstances(fasteners,transforms,colors,index)
+    if(shanghai&&(items.photoInstances||fine.photoInstances||fasteners.photoInstances)){
+      const slots=mesh.userData.photoInstances=[]
+      mesh.userData.photoArchitecture=true
+      let base=0
+      for(const group of [items,fine,fasteners]){
+        if(group.photoInstances)for(const local of group.photoInstances)slots.push(base+local)
+        base+=group.count
+      }
+    }
+    mesh.instanceMatrix=new T.InstancedBufferAttribute(transforms,16)
+    mesh.instanceColor=new T.InstancedBufferAttribute(colors,3)
+    if(mat.isMeshStandardMaterial&&!mat.map&&!mat.transparent&&mat.onBeforeCompile===T.Material.prototype.onBeforeCompile&&
+      (mat.vertexColors||!geo.attributes.color))solidFitting(mesh)
+    if(geo.userData.seats)mesh.userData.gpuDrivenPadding=1.5
+    else if(geo===terraces.terrace)mesh.userData.gpuDrivenPadding=.78
     mesh.castShadow=casts;mesh.receiveShadow=mat===structure||mat===castStone||mat===glass||mat===roofMetal||crowdMaterials.has(mat)||cityStyles.includes(mat)||!!geo.userData.seats||!!geo.userData.bleacher||!!geo.userData.distant||!!mat.userData.apron
+    // Keep the same tree silhouette in the far sun map as the driver
+    // crosses the near/mid threshold. The detail geometries share vertices.
+    if(casts&&geo.userData.woodland&&geo.userData.near){
+      mesh.farShadowGeometry=geo.userData.near.userData.grove??geo.userData.near
+      mesh.farShadowMaterial=trees.lit
+    }
+    if(casts&&fasteners.count&&items.count+fine.count>0)mesh.farShadowCount=items.count+fine.count
     const reach=monza&&geo.userData.broadcastCamera?209:geo.userData.drawDistance??(geo.userData.crew?295:crowdMaterials.has(mat)?425:scene.fog.density>0.003?587:1050)
-    mesh.computeBoundingSphere()
+    batchSphere(mesh,instanceSphere)
     geo.userData.bindBanners?.(mesh)
     if(geo.userData.terraceSupport)supports.push(mesh)
     if(geo.userData.platformSupport)mesh.name='spa-platform-supports'
@@ -4679,12 +5143,19 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
       grandstands.get(grandstand).union(mesh.boundingSphere)
     }
     const {center,radius}=mesh.boundingSphere
-    const near=geo.userData.middle?(settings.quality>.8?82:65):geo.userData.seats?reach:geo.userData.crew?76:geo===terraces.terrace?terraces.range:geo.userData.detailDistance??128
-    const middleReach=geo.userData.middle?(radius+(settings.quality>.8?156:123))**2:0
-    distantBatches.push({mesh,geo,mat,grandstand,east:center.x,south:center.z,limit:((geo.userData.seats?425:reach)+radius)**2,detail:(radius+near)**2,middleReach,
-      fineLimit:(radius+229)**2,fastenerLimit:(radius+103)**2,total:index,middle:items.length+fine.length,coarse:items.length})
+    const near=geo.userData.middle?geo.userData.seatNear??(settings.quality>.8?82:65):geo.userData.seats?reach:geo.userData.crew?76:geo===terraces.terrace?terraces.range:geo.userData.detailDistance??128
+    const middleReach=geo.userData.middle?(radius+(geo.userData.seatMid??(settings.quality>.8?156:123)))**2:0
+    const limit=((geo.userData.seats?425:reach)+radius)**2
+    if(unlit&&(mat===light||mat===halo||mat===unlit)){
+      const dark=mat===unlit
+      startLampBatches.push({mesh,dark,east:center.x,south:center.z,limit})
+      if(!dark){mesh.count=0;mesh.visible=false}
+    }else distantBatches.push({mesh,geo,mat,grandstand,east:center.x,south:center.z,limit,detail:(radius+near)**2,middleReach,
+      fineLimit:(radius+229)**2,fastenerLimit:(radius+103)**2,total:index,middle:items.count+fine.count,coarse:items.count})
     scene.add(mesh)
   }
+  batches.length=0
+  if(settings.quality>.8)bakeVenueShelter(distantBatches,box,structure,castStone,roofMetal,glass,crowdMaterials)
   function groveFootprints(surface,plants){
     const points=[],tones=[],triangles=[]
     for(const [east,south,radius] of plants){
@@ -4710,7 +5181,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
     shade.name='monza-tower-grove-shade'
     scene.add(shade)
   }
-  if(laguna||glen||monza||track.id==='BE')scene.userData.fitWoodlandRoots=(groundAt,shadeGrove)=>{
+  if(laguna||glen||monza||suzuka||francorchamps)scene.userData.fitWoodlandRoots=(groundAt,shadeGrove)=>{
     const shade=new T.Color()
     const understory=[]
     for(const batch of distantBatches){
@@ -4762,12 +5233,14 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
       }
       if(altered){
         mesh.instanceMatrix.needsUpdate=true
-        mesh.computeBoundingSphere()
+        batchSphere(mesh,instanceSphere)
         const {center,radius}=mesh.boundingSphere
         batch.east=center.x;batch.south=center.z
         batch.limit=((geo.userData.drawDistance??758)+radius)**2
         batch.detail=(radius+(geo.userData.detailDistance??128))**2
+        refreshFarLimit(batch)
       }
+      if(mesh.layers.pending)mesh.layers.prepare()
     }
     if(understory.length)groveFootprints(groundAt,understory)
     scene.userData.canopyShadeCount=canopyShadeCount
@@ -4790,8 +5263,9 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
       }
       if(altered){
         mesh.instanceMatrix.needsUpdate=true
-        mesh.computeBoundingSphere()
+        batchSphere(mesh,instanceSphere)
       }
+      if(mesh.layers.pending)mesh.layers.prepare()
     }
     delete scene.userData.fitTerraceSupports
   }
@@ -4808,14 +5282,35 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
       batch.fastenerLimit=(radius+76)**2
     }
   }
+  // A hidden batch still needs its first transition to the lowest LOD. Only
+  // skip later visits outside every exit radius, including nested seat LODs.
+  let cells
+  function refreshFarLimit(batch){
+    cells=null
+    const exit=batch.geo.userData.exitMargin??(batch.geo.userData.crew&&monza?12:0)
+    batch.farLimit=Math.max(batch.limit,batch.fineLimit,batch.fastenerLimit,batch.detail*1.23,
+      batch.middleReach*1.13,(Math.sqrt(batch.detail)+exit)**2)
+    batch.distant=false
+  }
+  for(const batch of distantBatches)refreshFarLimit(batch)
+  const beginCulling=probeLayers(scene,distantBatches,get(0),terraces,details.fans)
   let lastEast=Infinity,lastSouth=Infinity
   scene.userData.update=sim=>{
+    beginCulling()
     if(light){
-      const waiting=!sim.started
-      if(halo.visible!==waiting){
-        light.map=waiting?lensMap:darkLens
-        light.color.set(waiting?0xff7f61:0xffffff)
-        halo.visible=waiting
+      if(unlit){
+        const litCount=gridLampCount(sim)
+        for(const {mesh,dark,east,south,limit} of startLampBatches){
+          mesh.count=2*(dark?gridSignalColumns-litCount:litCount)
+          mesh.visible=mesh.count>0&&(sim.x-east)**2+(sim.z-south)**2<limit
+        }
+      }else{
+        const waiting=!sim.started
+        if(halo.visible!==waiting){
+          light.map=waiting?lensMap:darkLens
+          light.color.set(waiting?0xff7f61:0xffffff)
+          halo.visible=waiting
+        }
       }
       updateTiming(sim)
     }
@@ -4824,17 +5319,19 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
     updateClock?.(sim)
     updatePylon?.(sim)
     if(poolClock)poolClock.value=sim.clock
-    terraces.update(sim)
     details.fans.animate(sim)
     details.aimCar.value.set(sim.x,(sim.y??sim.road?.y??0)+.68,sim.z)
     details.crew?.driver.value.set(sim.x,sim.z,sim.clock)
     const startArea=daytona||martinsville||sim.index*step<after+185||sim.index*step>track.length-before-185
-    if(reserved.length||startArea)details.wind(sim.clock)
+    if(reserved.length||startArea)details.wind(sim.clock,sim)
     if(startArea||laguna&&Math.abs(sim.index*step-856)<180||glen&&Math.abs(sim.index*step-innerLoopSite)<330)details.screen(sim)
     if((lastEast-sim.x)**2+(lastSouth-sim.z)**2<12**2)return
     lastEast=sim.x;lastSouth=sim.z
-    for(const batch of distantBatches){
+    cells??=venueCells(distantBatches,batch=>({x:batch.east,z:batch.south}),batch=>Math.sqrt(batch.farLimit))
+    for(const cell of cells)if(cell.visit(sim.x,sim.z))for(const batch of cell.items){
       const distance=(sim.x-batch.east)**2+(sim.z-batch.south)**2
+      if(batch.distant&&!batch.mesh.visible&&distance>batch.farLimit)continue
+      batch.distant=distance>batch.farLimit
       batch.mesh.count=distance<batch.fastenerLimit?batch.total:distance<batch.fineLimit?batch.middle:batch.coarse
       batch.mesh.visible=distance<batch.limit&&batch.mesh.count>0
       const distant=batch.geo.userData.pitTyre??batch.geo.userData.distant
@@ -4869,14 +5366,33 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
       }
       if(!batch.geo.userData.near)continue
       const extra=batch.geo.userData.exitMargin
-      const detailed=distance<batch.detail||!!extra&&batch.mesh.receiveShadow&&distance<(Math.sqrt(batch.detail)+extra)**2
-      if(detailed===batch.mesh.receiveShadow)continue
-      batch.mesh.geometry=detailed?batch.geo.userData.near:batch.geo
+      const retained=extra&&batch.mesh.receiveShadow
+      const inRange=distance<batch.detail||retained&&distance<(Math.sqrt(batch.detail)+extra)**2
+      const near=batch.geo.userData.near
+      const shape=!inRange?batch.geo:near.userData.grove?groveDetail(batch.mesh,batch.geo,sim.x,sim.z):near
+      if(shape===batch.mesh.geometry)continue
+      const detailed=shape!==batch.geo
+      batch.mesh.geometry=shape
       batch.mesh.material=detailed?trees.lit:trees.flat
       batch.mesh.receiveShadow=detailed
     }
   }
+  const contextTextures=scene.userData.contextTextures??=new Set()
+  for(const map of [lensMap,darkLens]){
+    if(Array.isArray(contextTextures))contextTextures.push(map)
+    else contextTextures.add(map)
+  }
+  maps.users++
+  let disposed=false
   scene.userData.dispose=()=>{
+    if(disposed)return
+    disposed=true
+    delete scene.userData.trackFlag
+    if(--maps.users===0){
+      sharedMaps=undefined
+      for(const map of [...spectatorMaps,glazing,concreteMap,lensMap,darkLens,lensBloom])map.dispose()
+    }
+    for(const material of crowdMaterials)material.dispose()
     terraces.distant.dispose()
     terraces.terrace.dispose()
     details.fans.dispose()
@@ -4886,6 +5402,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
       details.crew.material.dispose()
     }
     trees?.dispose()
-    release.forEach(map=>map.dispose())
+    for(const resource of release)resource.dispose()
+    release.length=0
   }
 }

@@ -41,13 +41,29 @@ for(const car of cars){
       previous=factor
     }
     near(average,setup.shiftTorque)
-    for(const frequency of [60,120,240]){
-      const frames=frequency*setup.shiftTime
+    for(const frequency of [5,15,30,59.94,60,120,144,240]){
+      const dt=1/frequency
       let deficit=0
-      for(let frame=0;frame<frames;frame++)deficit+=1-sample(frame/frames)
-      near(1-deficit/frames,setup.shiftTorque,0.016)
+      for(let shift=setup.shiftTime;shift>0;shift-=dt){
+        const factor=clutchTorqueFactor({setup,shift,throttle},dt)
+        assert(factor>=0&&factor<=1)
+        deficit+=dt*(1-factor)
+      }
+      near(1-deficit/setup.shiftTime,setup.shiftTorque)
       clutchCases++
     }
+    const steps=[0.015,0.066,0.017,0.31]
+    let remaining=setup.shiftTime,loss=0
+    for(const dt of steps){
+      const factor=clutchTorqueFactor({setup,shift:remaining},dt)
+      const samples=8192
+      let expected=0
+      for(let index=0;index<samples;index++)expected+=sample(1-(remaining-dt*(index+0.5)/samples)/setup.shiftTime)/samples
+      near(factor,expected,1e-7)
+      loss+=(1-factor)*dt
+      remaining-=dt
+    }
+    near(loss/setup.shiftTime,1-setup.shiftTorque)
   }
 }
 console.log(`${clutchCases} dual-clutch torque transfer curves and shift averages passed`)
@@ -208,7 +224,7 @@ for(const id of dualClutchModels){
         const uncut=powertrain({...sim,setup:full},dt,throttle,false)
         const actual=powertrain(sim,dt,throttle,false)
         const drag=-coasting*(1-throttle)**2
-        const factor=clutchTorqueFactor({setup,shift})
+        const factor=clutchTorqueFactor({setup,shift},dt)
         near(actual+drag,(uncut+drag)*factor,1e-7)
         if(!throttle)near(actual,coasting)
         else if(factor<1)assert(actual<uncut,car.name)
@@ -234,10 +250,10 @@ for(const id of dualClutchModels){
         powertrain(driver,dt,throttle,false,paddle)
         assert.equal(driver.gear,gear+direction)
         near(driver.shift,Math.max(0,setup.shiftTime-elapsed))
-        deficit+=dt*(1-clutchTorqueFactor(driver))
+        deficit+=dt*(1-clutchTorqueFactor(driver,dt))
         elapsed+=dt
       }
-      near(1-deficit/setup.shiftTime,setup.shiftTorque,0.016)
+      near(1-deficit/setup.shiftTime,setup.shiftTorque)
       near(clutchTorqueFactor(driver),1)
       clutchPaddleCases++
     }
@@ -246,24 +262,38 @@ for(const id of dualClutchModels){
 console.log(`${clutchPaddleCases} live dual-clutch shifts blocked conflicting paddles and restored torque`)
 let chironShifts=0
 const chiron=new Drive(path,cars[27],{race:true})
+for(const [index,kph] of [100,160,210,280,340,415].entries())near(chiron.setup.gears[index]*440,kph)
+near(chiron.setup.upshiftAt[6]*415,403)
+assert(chiron.setup.gears[6]>1)
+const reducedLimit=transmission({...chiron.car,limit:380})
+for(const [index,ratio] of chiron.setup.gears.entries())near(reducedLimit.gears[index]*380,ratio*440)
 for(const driver of [chiron,chiron.rivals[0]])for(const frequency of [60,120,240]){
   const {setup,car}=driver
   for(const scale of [1,0.97]){
     for(const wheel of driver.wheels)wheel.rollingRadius=wheel.radius*scale
     for(const kph of [402.99,403.01]){
       const speed=kph*scale/3.6
-      Object.assign(driver,{speed,gear:6,rev:0.984,shift:0,manualHold:0,boost:1,turbine:1})
+      Object.assign(driver,{speed,gear:6,rev:kph/415,shift:0,manualHold:0,boost:1,turbine:1})
       const force=powertrain(driver,1/frequency,1,false)
       assert(force>0)
       assert.equal(driver.gear,kph<403?6:7)
       near(driver.shift,kph<403?0:setup.shiftTime)
-      near(kph*car.rpm/(setup.gears[5]*car.limit),kph*7100*0.984/403)
+      near(kph*car.rpm/(setup.gears[5]*car.limit),kph*7100/415)
       chironShifts++
     }
-    for(const kph of [402,405]){
+    for(const kph of [402,405,411]){
       Object.assign(driver,{speed:kph*scale/3.6,gear:7,rev:0.85,shift:0,manualHold:0,boost:1,turbine:1})
       powertrain(driver,1/frequency,0.7,false,-1)
-      assert.equal(driver.gear,kph===402?6:7)
+      assert.equal(driver.gear,kph<410?6:7)
+      chironShifts++
+    }
+    for(const kph of [440,443]){
+      const speed=kph/3.6
+      Object.assign(driver,{speed,gear:7,rev:kph/(setup.gears[6]*car.limit*scale),shift:0,manualHold:1,boost:1,turbine:1})
+      const force=powertrain(driver,1/frequency,1,false)
+      assert(driver.rev<1)
+      if(kph===440)assert(force>0)
+      else near(force,0)
       chironShifts++
     }
   }
@@ -312,7 +342,7 @@ const reverseModels=[
   [60,3.75,3.42,4.19,0.350,23.01966731],
   [61,3.75,3.42,4.19,0.350,23.01966731]
 ]
-const forwardOnly=[0,3,5,31,34,43]
+const forwardOnly=[0,3,5,27,31,34,43]
 const gt3PDK=transmission(cars[61])
 assert.equal(transmission(cars[60]).gears,gt3PDK.gears)
 const gt3RS=transmission(cars[33])
@@ -343,19 +373,26 @@ for(const [id,forward,finalDrive,radius] of publishedGearsets){
     near(speed*60*ratio*finalDrive/(2*Math.PI*radius),car.rpm)
   }
 }
+let cruiseCases=0
 for(const [id,reference] of [[25,28.8],[29,49.1],[34,43.5],[35,29.6]]){
   const car=cars[id],setup=transmission(car)
-  const rpmPerMph=car.rpm*1.609344/(car.limit*setup.gears.at(-1))
-  const speed=100/3.6
   const player=new Drive(path,car,{stability:true,race:true})
-  for(const driver of [player,player.rivals[0]])for(const frequency of [60,120,240]){
-    Object.assign(driver,{speed,gear:setup.gears.length,rev:0.4,manualHold:1,shift:0})
-    for(let frame=0;frame<frequency/2;frame++)powertrain(driver,1/frequency,0,false)
-    assert.equal(driver.gear,setup.gears.length)
-    near(driver.rev*car.rpm,100*rpmPerMph/1.609344,0.0001)
+  const measured=[]
+  for(const [index,ratio] of setup.gears.entries()){
+    const kph=Math.min(100,0.85*car.limit*ratio)
+    const expected=car.rpm*kph/(car.limit*ratio)
+    for(const driver of [player,player.rivals[0]])for(const frequency of [60,120,240]){
+      Object.assign(driver,{speed:kph/3.6,gear:index+1,rev:0.4,manualHold:1,shift:0})
+      for(let frame=0;frame<frequency/2;frame++)powertrain(driver,1/frequency,0,false)
+      assert.equal(driver.gear,index+1)
+      near(driver.rev*car.rpm,expected,0.0001)
+      cruiseCases++
+    }
+    measured.push((player.rev*car.rpm*1.609344/kph).toFixed(2))
   }
-  console.log(`${car.name} top gear rpm/mph ${rpmPerMph.toFixed(2)}, EPA N/V comparison only ${reference.toFixed(1)}`)
+  console.log(`${car.name} gear 1-${measured.length} rpm/mph ${measured.join(' / ')}, EPA N/V comparison only ${reference.toFixed(1)}`)
 }
+console.log(`${cruiseCases} player and rival selected-gear cruise samples passed`)
 for(const id of mechanicalModels){
   const car=cars[id],standardSetup=transmission(car)
   const adjusted=transmission({...car,rpm:car.rpm*0.95,limit:car.limit*0.90})

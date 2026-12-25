@@ -1,5 +1,5 @@
 import {Vector3} from 'three'
-import {coachkit,steel,mix,hump,wave,ease,at,blend,engineBank,marking,roadWindow,honeycomb,lampHousing,hingedWing,coveredProjector,roadShifter} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,at,blend,engineBank,marking,roadWindow,honeycomb,lampHousing,roundGrid,hingedWing,coveredProjector,roadShifter} from './coachkit.js'
 
 const body=[
   [-2.138,0.741,0.377,0.414,0.043],[-2.052,0.795,0.443,0.516,0.058],[-1.853,0.849,0.565,0.679,0.067],
@@ -173,9 +173,9 @@ export function mclaren(config){
     const trailing=along=>wall(side,-0.173+0.593*along-0.084*along**6,mix(0.177,kit.deck(0.336,1),along))
     doorJoints(side,0.177,[[-0.214,-0.986,-0.936,0,leading],[-0.173,0.336,0.418,0,trailing]])
     const latch=(around,radius,push=0)=>wall(side,0.204+0.022*radius*Math.cos(2*Math.PI*around),0.605+0.022*radius*Math.sin(2*Math.PI*around),0.004+push)
-    grid(black,26,6,latch).name='door-handle'
+    roundGrid(grid,black,26,6,latch,true).name='door-handle'
     trim(silver,0.002,around=>latch(around,0.811,0.001),25)
-    grid(grate,26,6,(around,radius)=>latch(around,0.636*radius,0.002+0.002*radius**2))
+    roundGrid(grid,grate,26,6,(around,radius)=>latch(around,0.636*radius,0.002+0.002*radius**2),true)
     trim(black,0.0024,ratio=>wall(side,-0.193,0.179-0.071*ratio,0.004),12)
     trim(black,0.0023,along=>wall(side,mix(-0.819,-0.968,along),0.446-0.025*along,0.004),9)
     trim(black,0.0023,along=>wall(side,0.344+0.686*along,0.658+0.022*wave(along)-0.083*along**6,0.004),26)
@@ -230,6 +230,10 @@ export function mclaren(config){
         return head(across,depth,rise)
       }
       coveredProjector(config.parent,kit,carbon,white,ring,.049,true)
+      if(!low){
+        grid(grate,48,3,(around,ratio)=>ring(around,1.086-.079*ratio,-.015+.014*ratio))
+        grid(silver,48,2,(around,ratio)=>ring(around,1.094-.024*ratio,-.015+.002*wave(ratio)))
+      }
     }
     grid(glassCap,42,24,(along,ratio)=>head(along,ratio,dome(along,ratio))).name='covered-head-cover'
     const front=(along,ratio,push=0)=>{
@@ -240,7 +244,18 @@ export function mclaren(config){
     for(const edge of [0,1])grid(paint,34,5,(along,ratio)=>front(along,edge+(2*edge-1)*0.17*ratio,0.013*wave(ratio)))
     trim(carbon,0.005,along=>front(along,0.454,0.008),34)
     trim(paint,0.013,ratio=>front(0.193,ratio,0.015),14)
-    if(!low)for(let fin=1;fin<25;fin++)trim(grate,0.0014,ratio=>front(0.214+0.764*fin/25,ratio,0.002),7)
+    if(!low){
+      for(const edge of [0,1]){
+        grid(carbon,34,2,(along,ratio)=>front(along,edge+(1-2*edge)*.065*ratio,.002+.009*ratio*wave(along)))
+        grid(grate,2,14,(along,ratio)=>front(edge+(1-2*edge)*.025*along,ratio,.003+.01*along*wave(ratio)))
+      }
+      for(let fin=1;fin<25;fin++){
+        const center=.214+.764*fin/25
+        const blade=(along,ratio)=>front(center+.004*along,.042+.916*ratio,.001+.006*along)
+        grid(carbon,1,7,blade)
+        grid(grate,1,7,(along,ratio)=>front(center+.004+.006*along,.042+.916*ratio,.007-.001*along))
+      }
+    }
     const indicator=(along,ratio,push=0)=>cap(side,nose+0.009+0.053*ratio,0.531+0.353*along+0.027*(1-2*along)*(2*ratio-1)**4,0.006+push)
     grid(carbon,27,9,indicator);border(black,0.003,indicator,26,9)
     grid(amber,12,6,(along,ratio)=>indicator(0.513+0.396*along,0.133+0.745*ratio,0.002))
@@ -283,8 +298,13 @@ export function mclaren(config){
         continue
       }
       grid(color,108,21,(around,ratio)=>lamp(around,ratio,0.002+0.002*wave(around*36)**2+0.001*wave(10*ratio)**2))
+      grid(carbon,64,2,(around,ratio)=>lamp(around,.967+.064*ratio,.005-.012*ratio))
+      grid(grate,64,2,(around,ratio)=>lamp(around,.966+.029*ratio,.006+.001*wave(ratio)))
+      grid(color,36,4,(around,ratio)=>lamp(around,.148*ratio,.008+.001*wave(around*12)**2*ratio))
       for(const radius of [0.151,0.241,0.358,0.516,0.681,0.826,0.924])trim(outside?amber:red,0.0018,around=>lamp(around,radius,0.0067),62)
-      for(let rib=0;rib<36;rib++)trim(color,0.0014,ratio=>lamp(rib/36,0.113+0.831*ratio,0.006),8)
+      for(let rib=0;rib<36;rib++){
+        grid(color,3,7,(across,ratio)=>lamp((rib+.26*(across-.5))/36,.113+.831*ratio,.005+.0024*wave(across)))
+      }
       if(!outside)grid(lensCover,52,12,(around,ratio)=>lamp(around,ratio,0.009))
     }
     for(const column of [0,1])for(const row of [0,1]){
@@ -307,6 +327,11 @@ export function mclaren(config){
       const center=face(1,side*across/.761,.227,.085)
       center[0]=side*across
       outlet(center,.036,.036,grate,[foil,grate],.143)
+      if(!low){
+        const throat=(around,radius,push)=>[center[0]+radius*Math.cos(2*Math.PI*around),center[1]+radius*Math.sin(2*Math.PI*around),center[2]+push]
+        grid(silver,48,2,(around,ratio)=>throat(around,.0357-.0022*ratio,.0015+.002*wave(ratio)))
+        grid(grate,48,3,(around,ratio)=>throat(around,.0303-.003*ratio,-.006-.012*ratio))
+      }
     }
     for(const across of [0.425,0.672]){
       const blade=(along,ratio)=>{

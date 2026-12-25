@@ -1,7 +1,8 @@
 const assert=require('node:assert/strict')
+const checkFreeWheel=require('./wheel-spin-reference.cjs')
 const {buildSync}=require('esbuild')
 const bundle=buildSync({
-  stdin:{contents:`export {cars,tracks} from './catalog.js';export {Drive,pedalDemand} from './drive.js';export {brakeCapacity} from './brakes.js';export {accountPower} from './energy.js';export {steeringLock,rearSteerRatio,frontTangent} from './steering.js';export {frontDrive} from './transmission.js';export {drsActivations,drsAllowed,straightLineTrim} from './aero.js';export {steerWheels,bodyMotion,contactPatch,roadProfile,groundGrip,rollingResistance,tyreCondition,tyreWork,heat,kerbZones,flatDrop,wetGrip,recordWaterTrail,powertrain,suspension,antiRoll} from './tyres.js'`,resolveDir:__dirname},
+  stdin:{contents:`export {cars,tracks} from './catalog.js';export {Drive,pedalDemand} from './drive.js';export {brakeCapacity} from './brakes.js';export {accountPower} from './energy.js';export {steeringLock,rearSteerRatio,frontTangent} from './steering.js';export {frontDrive} from './transmission.js';export {drsActivations,drsAllowed,straightLineTrim} from './aero.js';export {steerWheels,bodyMotion,footprint,contactPatch,roadProfile,groundGrip,rollingResistance,tyreCondition,tyreWork,heat,kerbZones,flatDrop,wetGrip,previewHydro,recordWaterTrail,powertrain,suspension,antiRoll} from './tyres.js'`,resolveDir:__dirname},
   bundle:true,platform:'node',format:'cjs',write:false
 })
 const runtime={exports:{}}
@@ -128,8 +129,8 @@ if(process.argv.includes('--altitude')){
         }
         for(const index of [0,2]){
           const cool=(driver,rollingSpeed)=>{
-            const wheel={...driver.wheels[index],rollingSpeed,brakeTemp:420,brakeHeat:0,tyreHeat:0}
-            heat(driver,1/120,wheel)
+            const wheel={...driver.wheels[index],rollingSpeed,rimSpeed:0,brakeTemp:420,brakeHeat:0,tyreHeat:0}
+            heat({setup:driver.setup,settings:driver.settings,speed:rollingSpeed},1/120,wheel)
             return wheel
           }
           const still=cool(sea,0),moving=cool(sea,45),highStill=cool(high,0),highMoving=cool(high,45)
@@ -139,7 +140,8 @@ if(process.argv.includes('--altitude')){
           const brakeLoss=thermalChange(sea.setup.brakes,moving.brakeTemp,still.brakeTemp)
           const mountainLoss=thermalChange(high.setup.brakes,highMoving.brakeTemp,highStill.brakeTemp)
           assert(tyreLoss>0&&Math.abs(still.temperature-highMoving.temperature-tyreLoss*density)<1e-9)
-          assert(brakeLoss>0&&Math.abs(mountainLoss-brakeLoss*density)<1e-9)
+          const duct=testDuctScale(car.id,id)
+          assert(brakeLoss>0&&Math.abs(mountainLoss-brakeLoss*density*duct)<1e-9)
           cooling++
         }
       }
@@ -466,7 +468,7 @@ const hyperHardware={23:[[420,385],[35,29]],24:[[398,380],[38,34]],25:[[391,391]
   28:[[398,380],[36,34]],29:[[410,390],[36,32]],30:[[380,380],[34,34]],35:[[410,390],[38,32]]}
 const historicHardware={3:[[275,265],[25,24]],5:[[265,255],[24,23]],11:[[355,345],[36,32]]}
 const racingHardware={1:[[328,280],[32,32]],2:[[328,280],[32,32]],4:[[278,266],[32,28]],
-  6:[[380,380],[38,38]],7:[[380,380],[38,38]],8:[[380,380],[38,38]],9:[[380,380],[38,38]],10:[[380,355],[36,32]]}
+  6:[[380,380],[38,38]],7:[[380,380],[38,38]],8:[[380,380],[38,38]],9:[[380,380],[38,38]],10:[[380,355],[32,32]]}
 const ironRoad=[0,31,37,38,49,51]
 const roadHardware={0:[[410,390],[35,29]],31:[[332,305],[35,29]],32:[[390,390],[35,29]],33:[[410,390],[35,29]],34:[[398,360],[36,32]],
   36:[[410,390],[35,29]],37:[[348,345],[36,24]],38:[[298,303],[28,23]],44:[[400,380],[38,28]],45:[[440,370],[40,30]],
@@ -518,6 +520,7 @@ if(process.argv.includes('--brake-recovery')){
           heat(driver,dt,wheel)
         }
         wheel.brakeTemp=brakes.fade-5
+        wheel.brakeExcess=0
         const cold=brakeCapacity(brakes,wheel)
         const retained=wheel.retainedFade??0
         heat(driver,0,wheel)
@@ -1092,22 +1095,37 @@ if(process.argv.includes('--brake-wake')){
         Object.assign(wheel,{brakeTemp:brakes.fade+brakes.range*0.8,temperature:65,rollingSpeed:60,rimSpeed:60,tyreHeat:0,brakeHeat:0})
         for(let frame=0;frame<frequency*2;frame++)heat(sim,1/frequency,wheel)
         const early=[wheel.brakeTemp,brakeCapacity(brakes,wheel)]
+        let recovered=0
+        if(id===1){
+          const rotor={...wheel}
+          while(rotor.brakeTemp>brakes.fade&&recovered<frequency*30){
+            heat(sim,1/frequency,rotor)
+            recovered++
+          }
+          assert.equal(brakeCapacity(brakes,rotor),1)
+        }
         for(let frame=0;frame<frequency*4;frame++)heat(sim,1/frequency,wheel)
         const later=[wheel.brakeTemp,brakeCapacity(brakes,wheel)]
         for(let frame=0;frame<frequency*2;frame++)heat(sim,1/frequency,wheel)
-        return [...early,...later,wheel.brakeTemp,brakeCapacity(brakes,wheel)]
+        return [...early,...later,wheel.brakeTemp,brakeCapacity(brakes,wheel),recovered/frequency]
       }
       const clean=trial(0),wake=trial(0.8)
       assert(wake[0]>clean[0]&&wake[1]<clean[1],`${cars[id].name} ${frequency} Hz clean ${clean.join('/')} wake ${wake.join('/')}`)
       assert(wake[2]>clean[2]&&wake[3]<=clean[3])
       assert(wake[4]>clean[4]&&wake[5]<=clean[5])
       if(id===1){
-        assert(wake[3]<1&&wake[3]>wake[1])
-        assert.equal(wake[5],1)
+        assert(wake[3]<=1&&wake[3]>wake[1])
+        assert(wake[6]>clean[6]&&clean[6]>0)
+        assert(wake[5]>wake[3]&&wake[5]<=1)
       }
-      const profile=[...clean,...wake]
+      const profile=[clean,wake]
       reference??=profile
-      for(const [index,value] of profile.entries())near(value,reference[index],index%2===0?0.1:0.0005)
+      for(const [run,readings] of profile.entries()){
+        for(const [index,value] of readings.entries()){
+          const limit=index===6?1/60+1e-8:index%2===0?0.1:0.0005
+          near(value,reference[run][index],limit)
+        }
+      }
       if(frequency===120)console.log(`${cars[id].name} at 60 m/s in 80% wake for 2 and 6 s: ${(wake[0]-clean[0]).toFixed(2)}/${(wake[2]-clean[2]).toFixed(2)} °C hotter, ${((clean[1]-wake[1])*100).toFixed(2)}/${((clean[3]-wake[3])*100).toFixed(2)} points less brake capacity`)
     }
   }
@@ -1175,7 +1193,7 @@ if(process.argv.includes('--brake-altitude')){
           const latent=rate*seconds*area*0.008*evaporationHeat(temperature,localBoiling)
           const scale=source.front?brakes.frontScale:brakes.rearScale
           const airflow=sim.setup.densityRatio*45*(30/45)**0.8*(drum?0.62:1)
-          const cooling=scale*(16+1.18*airflow*brakes.cooling)*(temperature-sim.setup.roadTemperature)
+          const cooling=scale*(16+1.18*airflow*brakes.cooling*testVentilation(car.id,true,source.front,id))*(temperature-sim.setup.roadTemperature)
           const radiation=radiatedPower(brakes,source.front,temperature,sim.setup.roadTemperature)
           const removed=capacity*thermalChange(brakes,moving.brakeTemp,temperature)
           refillError=Math.max(refillError,Math.abs(removed-sensible-latent-(cooling+radiation)/frequency))
@@ -1192,6 +1210,99 @@ if(process.argv.includes('--brake-altitude')){
   console.log(`${samples} pressure-sensitive evaporation trials; peak difference from IAPWS ${largestDeviation.toExponential(3)} kPa, peak latent energy residual ${largestEnergyError.toExponential(2)} J`)
   process.exit()
 }
+function testDuctScale(id,venue){
+  if(![1,2,4].includes(id))return 1
+  if(['MX','SG','AE','CA'].includes(venue))return 1.25
+  return ['BR','GB','JP'].includes(venue)?0.75:1
+}
+function testVentilation(id,wet,front,venue){
+  const pair=[1,2,4].includes(id)?[0.18,0.054]:id===7?[0.14,0.042]:[6,8,9].includes(id)?[0.042,0.14]:null
+  return pair?pair[front?0:1]*(wet?0.32:1)*testDuctScale(id,venue):1
+}
+function expectedRotorPump(id,brakes,front){
+  const axle=front?0:1,diameter=brakes.discs[axle]
+  if(!front&&id===58)return diameter/2000*0.15
+  if(!front&&[39,55,57,59].includes(id))return diameter/2000*0.24
+  const specification=[1,2].includes(id)?[1050,900,3]:id===4?[1470,900,2.5]:[6,7,8,9].includes(id)?[432,432,5.6]:null
+  const base=diameter/2000*0.55
+  if(!specification)return base
+  const ports=specification[axle]*Math.PI*(specification[2]/2)**2
+  const surface=Math.PI*diameter*brakes.thickness[axle]
+  const reference=1050*Math.PI*1.5**2/(Math.PI*328*32)
+  return base*ports/surface/reference
+}
+if(process.argv.includes('--carbon-ducts')){
+  let cases=0,temperatureDrift=0
+  for(const id of [1,2,4,6,7,8,9])for(const wet of [false,true]){
+    const car=cars[id]
+    for(const venue of ['CA','AE','MX','SG','GB','JP','BR','IT']){
+      const circuit={...path,track:{...track,id:venue}}
+      const sim=new Drive(circuit,car,{race:true,wet}),{brakes}=sim.setup
+      const scale=testDuctScale(id,venue)
+      for(const corner of [0,2]){
+        const front=corner===0,duct=front?brakes.frontDuct:brakes.rearDuct
+        assert(Math.abs(duct-testVentilation(id,false,front,venue))<1e-10)
+        const standard={...sim.setup,brakes:{...brakes,frontDuct:brakes.frontDuct/scale,rearDuct:brakes.rearDuct/scale}}
+        let baseline
+        for(const frequency of [60,120,240]){
+          const cycle=(driver,setup)=>{
+            const wheel={...driver.wheels[corner],rollingSpeed:60,rimSpeed:60,brakeTemp:700,temperature:60,tyreHeat:0,brakeHeat:0,water:wet?0.55:0}
+            const air={setup,settings:driver.settings,speed:60}
+            let loss=0
+            for(let frame=0;frame<frequency*10;frame++){
+              heat(air,1/frequency,wheel)
+              loss+=wheel.brakeHeatLoss
+            }
+            const stored=testRotorCapacity(brakes,front)*thermalChange(brakes,wheel.brakeTemp,700)
+            assert(Math.abs(loss-stored)<0.001)
+            return wheel.brakeTemp
+          }
+          const configured=cycle(sim,sim.setup),control=cycle(sim,standard)
+          assert.equal(configured,cycle(sim.rivals[0],sim.setup))
+          assert.equal(Math.sign(control-configured),Math.sign(scale-1))
+          baseline??=configured
+          temperatureDrift=Math.max(temperatureDrift,Math.abs(configured-baseline))
+          cases++
+          if(id===1&&front&&!wet&&frequency===120)console.log(venue+' RB19 front after 10 s, venue '+configured.toFixed(2)+' C, standard '+control.toFixed(2)+' C')
+        }
+      }
+    }
+  }
+  assert(temperatureDrift<0.1)
+  console.log(cases+' venue duct trials, maximum temperature drift '+temperatureDrift.toFixed(3)+' C')
+  process.exit()
+}
+if(process.argv.includes('--brake-conduction')){
+  let trials=0,largestError=0
+  for(const car of cars)for(const wet of [false,true])for(const frequency of [60,120,240]){
+    const sim=new Drive(path,car,{wet,race:true})
+    const {brakes,roadTemperature:ambient}=sim.setup
+    for(const driver of [sim,sim.rivals[0]])for(const source of [driver.wheels[0],driver.wheels[2]]){
+      const capacity=testRotorCapacity(brakes,source.front),scale=source.front?brakes.frontScale:brakes.rearScale
+      for(const [disc,tyre] of [[ambient,ambient],[ambient,125],[ambient+0.001,ambient],[105,135],[450,55],[1190,ambient]]){
+        const wheel={...source,temperature:tyre,innerTemp:tyre,outerTemp:tyre,brakeTemp:disc,
+          rollingSpeed:0,rimSpeed:0,brakeHeat:0,tyreHeat:0,water:0,rotorFilm:0}
+        let transfer=0,discLoss=0,tyreLoss=0
+        for(let frame=0;frame<frequency;frame++){
+          transfer+=(wheel.brakeTemp-wheel.temperature)*1.04/frequency
+          discLoss+=(scale*16*(wheel.brakeTemp-ambient)+radiatedPower(brakes,wheel.front,wheel.brakeTemp,ambient))/frequency
+          tyreLoss+=15*(wheel.temperature-ambient)/frequency
+          heat(driver,1/frequency,wheel)
+          assert(wheel.brakeTemp>=ambient&&wheel.temperature>=ambient)
+        }
+        const discChange=capacity*thermalChange(brakes,disc,wheel.brakeTemp)
+        const tyreChange=10400*(wheel.temperature-tyre)
+        largestError=Math.max(largestError,Math.abs(discChange+discLoss+transfer),Math.abs(tyreChange+tyreLoss-transfer))
+        if(disc===ambient&&tyre>ambient)assert(transfer<0&&discChange>0)
+        if(tyre===ambient&&disc>ambient)assert(transfer>0&&tyreChange>0)
+        trials++
+      }
+    }
+  }
+  assert(largestError<0.001)
+  console.log(trials+' stationary two-way brake and tyre heat trials, largest energy imbalance '+largestError.toExponential(3)+' J')
+  process.exit()
+}
 if(process.argv.includes('--brake-thermal')){
   let samples=0,maxResidual=0
   for(const car of cars)for(const wet of [false,true]){
@@ -1200,9 +1311,10 @@ if(process.argv.includes('--brake-thermal')){
       const {brakes,roadTemperature:ambient,densityRatio}=driver.setup
       const capacity=testRotorCapacity(brakes,wheel.front)
       const scale=wheel.front?brakes.frontScale:brakes.rearScale
-      const drum=car.id===58&&!wheel.front,solid=!wheel.front&&[39,55,57,59].includes(car.id)
+      const drum=car.id===58&&!wheel.front
       const duct=drum?0.62:1
-      const pump=brakes.discs[wheel.front?0:1]/2000*(drum?0.15:solid?0.24:0.55)
+      const pump=expectedRotorPump(car.id,brakes,wheel.front)
+      assert(Math.abs(pump-(wheel.front?brakes.frontPump:brakes.rearPump))<1e-12)
       for(const initial of [ambient,426.84,540,726.88,768.83,768.88,826.87,1050,1188])for(const [speed,rimSpeed] of [[0,0],[0,45],[15,15],[45,0],[45,45],[45,-45],[90,90]])for(const input of [0,240000]){
         const spray=wet?1:0
         Object.assign(wheel,{temperature:ambient,brakeTemp:initial,rollingSpeed:speed,rimSpeed,brakeHeat:input,tyreHeat:0,
@@ -1212,7 +1324,7 @@ if(process.argv.includes('--brake-thermal')){
         const rotorHeat=thermalChange(brakes,initial,wheel.brakeTemp)
         const heatChange=capacity*rotorHeat+10400*(wheel.temperature-ambient)
         const airflow=Math.sqrt(speed**2+(spinRate*pump)**2)
-        const forced=brakes.cooling*45*(airflow/45)**0.8*densityRatio*duct*(1+0.18*spray)
+        const forced=brakes.cooling*45*(airflow/45)**0.8*densityRatio*duct*testVentilation(car.id,wet,wheel.front)*(1+0.18*spray)
         const cooling=scale*(initial-ambient)*(16+forced)+radiatedPower(brakes,wheel.front,initial,ambient)
         const residual=Math.abs(0.75*input-120*heatChange-cooling)
         assert(residual<1e-6,`${car.name} ${initial} °C ${speed} m/s ${input} W: ${residual} W`)
@@ -1315,7 +1427,7 @@ if(process.argv.includes('--brake-thermal')){
         const cold={...trial,brakeTemp:55,rotorFilm}
         const ambient=sim.setup.roadTemperature
         const forced=brakes.cooling*45*(Math.hypot(30,30*(wheel.front?brakes.frontPump:brakes.rearPump)/wheel.rollingRadius)/45)**0.8
-        const air=(55-ambient)*(wheel.front?brakes.frontScale:brakes.rearScale)*(16+forced*sim.setup.densityRatio*(drum?0.62:1)*1.18)
+        const air=(55-ambient)*(wheel.front?brakes.frontScale:brakes.rearScale)*(16+forced*sim.setup.densityRatio*(drum?0.62:1)*testVentilation(car.id,true,wheel.front)*1.18)
         const rate=0.08+(drum?0.005:0.019)*30
         heat(sim,1/frequency,cold)
         const removed=(rotorFilm-cold.rotorFilm+drumRate/frequency)*rate/(drumRate+rate)
@@ -1371,6 +1483,329 @@ if(process.argv.includes('--brake-thermal')){
   console.log(`${recoveries} wet brake recovery cycles passed locked, forward and reverse rotor comparisons`)
   process.exit()
 }
+if(process.argv.includes('--carbon-stops')){
+  let trials=0,worst=0,worstShare=0
+  for(const id of [1,2,4,6,7,8,9])for(const wet of [false,true]){
+    const car=cars[id],target=80/3.6
+    let reference
+    for(const frequency of [60,120,240]){
+      const run=condition=>{
+        const sim=new Drive(path,car,{wet,stability:true,assist:false})
+        const {brakes}=sim.setup,dt=1/frequency
+        const start=condition==='cold'?80:condition==='hot'?brakes.fade+brakes.range:brakes.warmup.initial
+        const net=[0,0,0,0]
+        let frontWork=0,rearWork=0,recovered=0
+        sim.speed=160/3.6
+        sim.started=true
+        for(const wheel of sim.wheels)wheel.brakeTemp=start
+        for(let frame=0;frame<frequency*12;frame++){
+          const before=sim.speed,distance=sim.progress
+          sim.tick(dt,{brake:0.32})
+          const fraction=sim.speed<=target?(before-target)/(before-sim.speed):1
+          let regenerated=0
+          for(const wheel of sim.wheels){
+            const recovery=wheel.recoveryForce*wheel.signedSpeed
+            assert(recovery>=0&&wheel.brakeHeat>=0)
+            if(wheel.front!==sim.energy.frontMotor)assert.equal(recovery,0)
+            regenerated+=recovery
+            const work=(wheel.brakeHeat+recovery)*dt*fraction
+            if(wheel.front)frontWork+=work
+            else rearWork+=work
+            net[wheel.corner]+=0.75*wheel.brakeHeat*dt-wheel.brakeHeatLoss
+            const stored=testRotorCapacity(brakes,wheel.front)*thermalChange(brakes,start,wheel.brakeTemp)+(wheel.brakeExcess??0)
+            assert(Math.abs(stored-net[wheel.corner])<0.001)
+          }
+          assert(Math.abs(sim.energy.regenKW*1000-0.88*regenerated)<1e-6)
+          recovered+=regenerated*dt*fraction
+          if(sim.speed<=target){
+            assert(sim.valid&&frontWork>0&&rearWork>0&&recovered>0)
+            const share=frontWork/(frontWork+rearWork)
+            return {distance:distance+(sim.progress-distance)*fraction,share,recovered}
+          }
+        }
+        assert.fail(car.name+' did not reach 80 km/h')
+      }
+      const stops=['cold','ready','hot'].map(run)
+      const distances=stops.map(stop=>stop.distance)
+      const [cold,ready,hot]=distances
+      assert(cold>ready&&hot>ready,car.name+' '+distances.join('/'))
+      reference??=stops
+      for(const [index,stop] of stops.entries()){
+        worst=Math.max(worst,Math.abs(stop.distance/reference[index].distance-1))
+        worstShare=Math.max(worstShare,Math.abs(stop.share-reference[index].share))
+      }
+      if(frequency===120)console.log(car.name+(wet?' wet ':' dry ')+distances.map(value=>value.toFixed(2)).join(' / ')+' m cold, ready, hot. Ready front work '+(stops[1].share*100).toFixed(2)+'%, mechanical regen '+(stops[1].recovered/1000).toFixed(1)+' kJ')
+      trials+=distances.length
+    }
+  }
+  assert(worst<0.005&&worstShare<0.0005)
+  console.log(trials+' stops from 160 to 80 km/h, maximum distance spread '+(worst*100).toFixed(3)+'%, front share spread '+(worstShare*100).toFixed(3)+' percentage points')
+  process.exit()
+}
+if(process.argv.includes('--carbon-pulses')){
+  const {brakeCapacity}=runtime.exports
+  let trials=0,peakError=0,drift=0,hot=0
+  for(const id of [1,2,4,6,7,8,9])for(const wet of [false,true]){
+    const car=cars[id],high=300/3.6,low=100/3.6,pulses=6
+    const demand=0.5*car.mass*(high**2-low**2)*pulses
+    let reference
+    for(const frequency of [60,120,240]){
+      const dt=1/frequency
+      const run=charge=>{
+        const sim=new Drive(path,car,{wet}),{energy,wheels}=sim,{brakes}=sim.setup
+        const net=[0,0,0,0],peak=[0,0],initial=brakes.warmup.initial
+        energy.soc=charge
+        let mechanical=0,friction=0,minimum=1
+        for(let pulse=0;pulse<pulses;pulse++)for(let frame=0;frame<frequency*13;frame++){
+          const braking=frame<frequency*3
+          const phase=braking?(frame+0.5)*dt/3:(frame+0.5-3*frequency)*dt/10
+          sim.speed=braking?high-(high-low)*phase:low+(high-low)*phase
+          const power=braking?car.mass*sim.speed*(high-low)/3:0
+          for(const wheel of wheels){
+            const request=power*(wheel.front?0.28:0.22)
+            Object.assign(wheel,{rollingSpeed:sim.speed,rimSpeed:sim.speed,signedSpeed:sim.speed,shaftForce:0,shaftPower:0,
+              brakeHeat:request,recoverable:request,tyreHeat:0,water:wet?0.55:0})
+          }
+          accountPower(sim,dt)
+          for(const wheel of wheels){
+            const recovery=wheel.recoveryForce*sim.speed,axle=wheel.front?0:1
+            assert(Math.abs(wheel.brakeHeat+recovery-power*(wheel.front?0.28:0.22))<1e-6)
+            mechanical+=recovery*dt
+            friction+=wheel.brakeHeat*dt
+            heat(sim,dt,wheel)
+            net[wheel.corner]+=0.75*wheel.brakeHeat*dt-wheel.brakeHeatLoss
+            peak[axle]=Math.max(peak[axle],wheel.brakeTemp)
+            minimum=Math.min(minimum,brakeCapacity(brakes,wheel))
+          }
+        }
+        for(const wheel of wheels){
+          const stored=testRotorCapacity(brakes,wheel.front)*thermalChange(brakes,initial,wheel.brakeTemp)+(wheel.brakeExcess??0)
+          peakError=Math.max(peakError,Math.abs(stored-net[wheel.corner]))
+        }
+        peakError=Math.max(peakError,Math.abs(friction+mechanical-demand),Math.abs(0.88*mechanical-energy.lapRecovered),
+          Math.abs(0.88*mechanical-(energy.soc-charge)*energy.capacity))
+        if(charge===1)assert(mechanical===0)
+        else assert(mechanical>0)
+        if(peak.some(value=>value>brakes.fade))hot++
+        trials++
+        return {peak,friction,mechanical,minimum,motor:energy.frontMotor?0:1}
+      }
+      const partial=run(0.25),limited=run(0.98),full=run(1)
+      const {motor}=partial
+      assert(partial.friction<limited.friction&&limited.friction<full.friction)
+      assert(partial.peak[motor]<limited.peak[motor]&&limited.peak[motor]<full.peak[motor])
+      assert.equal(partial.peak[1-motor],full.peak[1-motor])
+      const samples=[partial,limited,full].flatMap(result=>result.peak)
+      reference??=samples
+      for(const [index,temperature] of samples.entries())drift=Math.max(drift,Math.abs(temperature-reference[index]))
+      if(frequency===120)console.log(car.name+(wet?' wet ':' dry ')+[partial,limited,full].map(result=>result.peak[motor].toFixed(1)).join('/')+' C on recovery axle at 25/98/100% SOC, '+(partial.mechanical/1e6).toFixed(3)+' MJ extra friction at full charge, full-charge minimum capacity '+(full.minimum*100).toFixed(1)+'%')
+    }
+  }
+  assert(peakError<0.001&&drift<0.5)
+  console.log(trials+' repeated brake cycles, '+hot+' reached thermal fade, peak drift '+drift.toFixed(3)+' C, energy error '+peakError.toExponential(3)+' J')
+  process.exit()
+}
+if(process.argv.includes('--carbon-balance')){
+  const near=(actual,expected)=>assert(Math.abs(actual-expected)<1e-7,actual+' vs '+expected)
+  let trials=0,mirrors=0
+  for(const id of [1,2,4,6,7,8,9])for(const wet of [false,true])for(const frequency of [60,120,240]){
+    const car=cars[id],dt=1/frequency
+    const measure=(condition,transfer,soc)=>{
+      const sim=new Drive(path,car,{wet,stability:false,assist:false})
+      const {brakes}=sim.setup
+      sim.energy.soc=soc
+      sim.speed=160/3.6
+      sim.longTransfer=transfer
+      for(const wheel of sim.wheels){
+        const selected=condition==='left'?wheel.corner===0:condition==='right'?wheel.corner===1:
+          condition.startsWith('front')?wheel.front:condition.startsWith('rear')&&!wheel.front
+        if(selected)wheel.brakeTemp=condition.endsWith('Hot')?brakes.fade+brakes.range:80
+      }
+      contactPatch(sim,dt,point(0),0,0.24)
+      assert(!sim.abs)
+      let frontForce=0,totalForce=0,regenerated=0,friction=0,frontLoad=0,totalLoad=0
+      for(const wheel of sim.wheels){
+        const recovery=wheel.recoveryForce*wheel.signedSpeed
+        const force=(wheel.brakeHeat+recovery)/wheel.signedSpeed
+        const drag=wheel.load*rollingResistance(sim,wheel)*Math.tanh(wheel.rollingSpeed*2.1)
+        near(force,-wheel.forceLong*Math.cos(wheel.steer)-wheel.forceLat*Math.sin(wheel.steer)-drag)
+        if(wheel.front){frontForce+=force;frontLoad+=wheel.load}
+        totalLoad+=wheel.load
+        totalForce+=force
+        regenerated+=recovery
+        friction+=wheel.brakeHeat
+      }
+      near(regenerated*0.88,sim.energy.regenKW*1000)
+      if(soc===1)near(regenerated,0)
+      else assert(regenerated>0)
+      trials++
+      return {share:frontForce/totalForce,load:frontLoad/totalLoad,totalForce,regenerated,friction,yaw:sim.yawRate,pull:sim.steeringPull}
+    }
+    let previous=0
+    for(const transfer of [0,-8,-15]){
+      const ready=measure('ready',transfer,0.5)
+      near(ready.share,Math.max(0.362,Math.min(0.782,ready.load+0.015)))
+      assert(ready.share>previous)
+      previous=ready.share
+      for(const condition of ['ready','frontCold','rearCold','frontHot','rearHot']){
+        const partial=condition==='ready'?ready:measure(condition,transfer,0.5)
+        const full=measure(condition,transfer,1)
+        near(partial.share,full.share)
+        near(partial.totalForce,full.totalForce)
+        near(partial.friction+partial.regenerated,full.friction)
+        if(condition.startsWith('front'))assert(partial.share<ready.share)
+        if(condition.startsWith('rear'))assert(partial.share>ready.share)
+      }
+      const left=measure('left',transfer,0.5),right=measure('right',transfer,0.5)
+      assert(left.yaw>0&&left.pull>0)
+      near(left.yaw,-right.yaw)
+      near(left.pull,-right.pull)
+      near(left.totalForce,right.totalForce)
+      mirrors++
+    }
+  }
+  console.log(trials+' carbon brake load, axle temperature and charge tests, '+mirrors+' mirrored steering and yaw pairs passed')
+  process.exit()
+}
+if(process.argv.includes('--carbon-yaw')){
+  let pairs=0,maxHeatError=0,maxChargeError=0,peakDrift=0
+  for(const id of [1,2,4,6,7,8,9])for(const wet of [false,true])for(const frequency of [60,120,240]){
+    const car=cars[id],dt=1/frequency
+    const run=(corner,hot,stability)=>{
+      const sim=new Drive(path,car,{wet,stability,assist:false})
+      const {brakes}=sim.setup,{energy,wheels}=sim
+      const input={brake:0.46,wheelSteer:true}
+      sim.started=true
+      sim.speed=160/3.6
+      const limit=Number.isFinite(energy.lapRegenLimit)
+      if(limit)energy.lapRecovered=energy.lapRegenLimit-40000
+      const initialCharge=energy.soc*energy.capacity,initialRecovery=energy.lapRecovered
+      wheels[corner].brakeTemp=hot?brakes.fade+brakes.range:80
+      const temperatures=wheels.map(wheel=>wheel.brakeTemp),net=[0,0,0,0]
+      let recovered=0,peakYaw=0,peakPull=0,friction=0
+      for(let frame=0;frame<frequency*6;frame++){
+        sim.tick(dt,input)
+        assert(sim.valid&&energy.driveKW===0)
+        peakYaw=Math.max(peakYaw,Math.abs(sim.yawRate))
+        peakPull=Math.max(peakPull,Math.abs(sim.steeringPull))
+        for(const wheel of wheels){
+          const index=wheel.corner
+          recovered+=wheel.recoveryForce*wheel.signedSpeed*dt
+          friction+=wheel.brakeHeat*dt
+          net[index]+=0.75*wheel.brakeHeat*dt-wheel.brakeHeatLoss
+          const stored=testRotorCapacity(brakes,wheel.front)*thermalChange(brakes,temperatures[index],wheel.brakeTemp)+(wheel.brakeExcess??0)
+          maxHeatError=Math.max(maxHeatError,Math.abs(net[index]-stored))
+        }
+        maxChargeError=Math.max(maxChargeError,Math.abs(energy.soc*energy.capacity-initialCharge-recovered*0.88),
+          Math.abs(energy.lapRecovered-initialRecovery-recovered*0.88))
+        if(sim.speed<=80/3.6)break
+      }
+      assert(sim.speed<=80/3.6&&friction>0&&recovered>0&&peakYaw>0)
+      if(limit)assert(energy.lapRecovered===energy.lapRegenLimit&&energy.regenKW===0)
+      return {side:sim.side,peakYaw,peakPull,friction,recovered}
+    }
+    for(const axle of [0,2])for(const hot of [false,true]){
+      const mirror=stability=>{
+        const left=run(axle,hot,stability),right=run(axle+1,hot,stability)
+        const drift=Math.abs(left.side+right.side)
+        peakDrift=Math.max(peakDrift,drift)
+        assert(left.side>0&&right.side<0,JSON.stringify({id,wet,frequency,axle,hot,stability,left,right}))
+        if(!wet){
+          assert(drift<1e-7)
+          for(const key of ['peakYaw','peakPull','friction','recovered'])assert(Math.abs(left[key]-right[key])<1e-6)
+        }
+        pairs++
+        return left
+      }
+      const free=mirror(false),controlled=mirror(true)
+      assert(controlled.peakYaw<free.peakYaw&&controlled.side<free.side,JSON.stringify({id,wet,frequency,axle,hot,free,controlled}))
+      if(frequency===120&&!wet&&[1,6].includes(id)&&axle===0)console.log(car.name+(hot?' hot':' cold')+' front left, offset '+free.side.toFixed(3)+' / '+controlled.side.toFixed(3)+' m with stability off / on')
+    }
+  }
+  assert(maxHeatError<0.001&&maxChargeError<0.001)
+  console.log(pairs+' opposed temperature pairs, maximum drift '+peakDrift.toFixed(5)+' m, heat residual '+maxHeatError.toExponential(3)+' J, charge residual '+maxChargeError.toExponential(3)+' J')
+  process.exit()
+}
+if(process.argv.includes('--brake-warmup')){
+  const {brakeCapacity}=runtime.exports
+  let samples=0,cycles=0,overheated=0
+  for(const car of cars)for(const wet of [false,true]){
+    const sim=new Drive(path,car,{race:true,wet}),{brakes}=sim.setup
+    const formula=[1,2,4].includes(car.id),prototype=[6,7,8,9].includes(car.id)
+    const minimum=formula?350:prototype?250:0
+    const initial=minimum?minimum+50:80
+    for(const driver of [sim,sim.rivals[0]])for(const wheel of driver.wheels){
+      assert.equal(wheel.brakeTemp,initial)
+      assert.equal(brakeCapacity(brakes,wheel),1)
+    }
+    if(!minimum){
+      assert.equal(brakeCapacity(brakes,{brakeTemp:20}),1)
+      continue
+    }
+    assert.equal(brakes.warmup.minimum,minimum)
+    const maximum=formula?1000:850
+    const saturated=formula?1190:1096
+    assert.equal(brakes.fade,maximum)
+    assert.equal(brakes.fade+brakes.range,saturated)
+    for(const rotorFilm of [0,0.5,1]){
+      let previous=0
+      for(let temperature=0;temperature<=minimum+50;temperature++){
+        const capacity=brakeCapacity(brakes,{brakeTemp:temperature,rotorFilm})
+        const phase=Math.min(1,temperature/minimum)
+        const expected=1-(formula?0.18:0.12)*(1-3*phase**2+2*phase**3)
+        assert(Math.abs(capacity-expected*(1-rotorFilm*0.16))<1e-10)
+        assert(capacity>=previous-1e-12)
+        previous=capacity
+        samples++
+      }
+      for(let temperature=minimum+51;temperature<=1190;temperature++){
+        const capacity=brakeCapacity(brakes,{brakeTemp:temperature,rotorFilm})
+        const phase=Math.max(0,Math.min(1,(temperature-maximum)/(saturated-maximum)))
+        const expected=1-0.294*phase**2*(3-2*phase)
+        assert(Math.abs(capacity-expected*(1-rotorFilm*0.16))<1e-10)
+        assert(capacity<=previous+1e-12)
+        previous=capacity
+        overheated++
+      }
+    }
+    for(const corner of [0,2]){
+      let reference
+      for(const frequency of [60,120,240]){
+        const cycle=driver=>{
+          const wheel={...driver.wheels[corner],rollingSpeed:45,rimSpeed:45,tyreHeat:0,brakeHeat:0}
+          for(let step=0;step<frequency*60;step++)heat(driver,1/frequency,wheel)
+          const cold=brakeCapacity(brakes,wheel),cooled=wheel.brakeTemp
+          assert(cold<1&&cooled<minimum)
+          wheel.brakeHeat=testRotorCapacity(brakes,wheel.front)*140
+          for(let step=0;step<frequency*4;step++)heat(driver,1/frequency,wheel)
+          assert(wheel.brakeTemp>=minimum&&wheel.brakeTemp<brakes.fade)
+          assert.equal(brakeCapacity(brakes,wheel),1)
+          return [cooled,cold,wheel.brakeTemp]
+        }
+        const readings=cycle(sim)
+        assert.deepEqual(readings,cycle(sim.rivals[0]))
+        reference??=readings
+        for(const [index,value] of readings.entries())assert(Math.abs(value-reference[index])<(index===1?0.001:0.2))
+        cycles++
+      }
+    }
+    sim.wheels[0].brakeTemp=80
+    sim.reset()
+    assert.equal(sim.wheels[0].brakeTemp,80)
+    const stop=temperature=>{
+      const trial=new Drive(path,car,{wet,stability:false})
+      trial.speed=30
+      for(const wheel of trial.wheels)wheel.brakeTemp=temperature
+      contactPatch(trial,1/120,point(0),0,0.15)
+      return -trial.accel
+    }
+    const ready=stop(initial)
+    assert(ready>stop(80)&&ready>stop(saturated))
+    assert.equal(ready,stop(maximum))
+  }
+  console.log(`${samples} carbon warm-up and ${overheated} operating and high-temperature samples, ${cycles} player and rival cooling and reheating cycles passed`)
+  process.exit()
+}
 if(process.argv.includes('--racing-carbon')){
   const readings={}
   const enthalpy=[[350,487],[400,1039],[450,1667],[500,2365],[600,3943],[700,5716],[800,7637],[900,9672],
@@ -1398,7 +1833,7 @@ if(process.argv.includes('--racing-carbon')){
       assert.deepEqual(brakes.discs,diameters);assert.deepEqual(brakes.thickness,thickness)
       const result=[]
       for(const driver of [sim,sim.rivals[0]])for(const wheel of [driver.wheels[0],driver.wheels[2]]){
-        Object.assign(wheel,{rollingSpeed:55,tyreHeat:0,brakeHeat:240000})
+        Object.assign(wheel,{brakeTemp:80,rollingSpeed:55,tyreHeat:0,brakeHeat:240000})
         for(let frame=0;frame<frequency*4;frame++)heat(driver,1/frequency,wheel)
         const peak=wheel.brakeTemp
         assert(peak>150&&peak<620)
@@ -1415,7 +1850,8 @@ if(process.argv.includes('--racing-carbon')){
     console.log(`${car.name} peak and cooled temperatures C for both axles ${samples[1].map(value=>value.toFixed(2)).join(' ')}`)
   }
   assert.deepEqual(readings[1],readings[2])
-  for(const id of [7,8,9])assert.deepEqual(readings[id],readings[6])
+  for(const id of [8,9])assert.deepEqual(readings[id],readings[6])
+  for(const index of [0,1])assert(readings[7][index]<readings[6][index]&&readings[7][index+2]>readings[6][index+2])
   for(const index of [0,2])assert(readings[4][index]>readings[1][index]&&readings[1][index]>readings[10][index]&&readings[10][index]>readings[6][index])
   process.exit()
 }
@@ -1921,9 +2357,9 @@ for(const car of cars)for(const frequency of [60,120,240])for(const side of [-1,
       assert(wheel.airborne&&wheel.curbShare>0&&wheel.curb===0&&wheel.curbPeak===0)
       assert(!wheel.water&&!wheel.hydro&&!wheel.tyreHeat&&!wheel.forceLong&&!wheel.forceLat&&!wheel.slip)
       assert(wheel.rotationRate*direction>=0&&Math.abs(wheel.rotationRate)<=Math.abs(initial[index]))
-      const inertia=(wheel.staticLoad/9.81*0.046+6)*wheel.radius**2
-      const kineticLoss=0.5*inertia*((initial[index]*Math.exp(-0.12*dt))**2-wheel.rotationRate**2)
-      assert(Math.abs(kineticLoss-wheel.brakeHeat*dt)<1e-8&&!wheel.recoveryForce)
+      const service=(car.mass*sim.normalGravity+sim.downforce)*car.grip*sim.setup.longitudinalGrip*sim.setup.brakingGrip*0.12*1.09
+      const axle=wheel.front?sim.brakeBias:1-sim.brakeBias
+      checkFreeWheel(wheel,initial[index],dt,service*axle*0.5*wheel.brakeEfficiency)
     }
     assert(!front.abs&&!rear.abs&&front.load>0&&rear.load>0)
     const pressure=wheel=>{
@@ -2464,8 +2900,13 @@ for(const car of cars)for(const frequency of [60,120,240])for(const direction of
       wheel.slipAngle=Math.atan2(sim.lat,sim.speed)-wheel.staticToe
     }
     const [left,right]=sim.wheels
-    const length=left.contactLength
+    const patch={...left}
     contactPatch(sim,1/frequency,points[0],0,brake)
+    // Steering reads the post-suspension load with the pressure at step
+    // entry. A subsequent heat update changes the next step's pressure.
+    patch.load=left.load
+    runtime.exports.footprint(patch)
+    const length=patch.contactLength
     const scrub=(wheelLongitudinal(left)-wheelLongitudinal(right))*sim.setup.scrubRadius
     const trail=(scrub-sim.steeringTorque*sim.setup.steeringRatio)/(wheelLateral(left)+wheelLateral(right))
     const pneumatic=trail-left.rollingRadius*left.casterSin
@@ -2881,7 +3322,8 @@ for(const car of cars){
     assert(hot.rotorFilm===0&&stationary.rotorFilm===0&&unloaded.rotorFilm===0)
     const wet=wheel.rotorFilm
     assert(wet>0.45&&wet<0.7)
-    assert(Math.abs(brakeCapacity(sim.setup.brakes,wheel)-(1-wet*(car.id===49?0.128:0.16)))<1e-10)
+    const dryCapacity=()=>brakeCapacity(sim.setup.brakes,{...wheel,rotorFilm:0})
+    assert(Math.abs(brakeCapacity(sim.setup.brakes,wheel)-dryCapacity()*(1-wet*(car.id===49?0.128:0.16)))<1e-10)
     sim.reset()
     assert.equal(wheel.rotorFilm,wet)
     const coasting={...wheel,rollingSpeed:30,rimSpeed:30,water:0}
@@ -2891,7 +3333,7 @@ for(const car of cars){
       heat(sim,1/frequency,wheel)
     }
     assert(coasting.rotorFilm<wet&&wheel.rotorFilm<coasting.rotorFilm*0.05)
-    assert(brakeCapacity(sim.setup.brakes,wheel)>0.99)
+    assert(brakeCapacity(sim.setup.brakes,wheel)>0.99*dryCapacity())
     return [wet,coasting.rotorFilm,wheel.rotorFilm]
   })
   for(const index of [0,1,2]){
@@ -2943,7 +3385,19 @@ for(const car of cars)for(const wet of [false,true]){
     heat(sim,1/120,wheel)
     const removed=thermalChange(sim.setup.brakes,wheel.brakeTemp,initial)*capacity
     const gained=(wheel.temperature-ambient)*10400
-    assert(gained>0&&Math.abs((removed-gained)*120-expected)<1e-6)
+    // At rest the tread starts at ambient and sheds some of the incoming
+    // heat during this very step. Integrate the fraction still stored.
+    const interval=15/(120*10400)
+    const retained=(1+4*Math.exp(-interval/2)+Math.exp(-interval))/6
+    // Disc brakes also soak heat into the caliper (brake-heat-soak-notes.md).
+    // Recover the disc-to-caliper share from the caliper's stored heat and its
+    // parked, unbraked exchange rates, using the shared interval-mean temperature.
+    const caliperScale=(wheel.front?sim.setup.brakes.frontScale:sim.setup.brakes.rearScale)??1
+    const fromDisc=2.2*caliperScale,toAir=3.5*caliperScale
+    const caliperStored=wheel.caliperTemp===undefined?0:(wheel.caliperTemp-ambient)*1650*caliperScale
+    const caliperMean=(fromDisc*initial+toAir*ambient-caliperStored*120)/(fromDisc+toAir)
+    const soaked=wheel.caliperTemp===undefined?0:fromDisc*(initial-caliperMean)/120
+    assert(gained>0&&Math.abs((removed-gained/retained-soaked)*120-expected)<1e-6)
     const parked=wheel.brakeTemp
     const cool=damage=>{
       Object.assign(wheel,{brakeTemp:initial,temperature:ambient,rollingSpeed:38,suspensionDamage:damage})
@@ -3007,6 +3461,7 @@ console.log(`${cars.length} vehicles passed per-wheel brake dust accumulation, r
 function repeatedBraking(car,frequency,wet){
   const sim=new Drive(path,car,{wet})
   const wheel=sim.wheels[0]
+  wheel.brakeTemp=80
   let peak=0
   for(let event=0;event<6;event++){
     wheel.rollingSpeed=33
@@ -3157,9 +3612,11 @@ for(const car of cars)for(const wet of [false,true]){
     const grip=tyre=>wetGrip(sim,tyre,point(0),0,0,0,38)
     assert(grip(wheel)<grip(control))
   }
-  const previous=wheel.spin,radius=wheel.rollingRadius
+  const previous=wheel.spin,loss=wheel.pressureLoss
   sim.speed=24
   contactPatch(sim,1/120,point(0),0,0)
+  const deflection=Math.min(0.075*wheel.radius,wheel.runFlatHeight?0.22*wheel.runFlatHeight:Infinity)
+  const radius=wheel.radius-deflection*loss**2*Math.min(1.2,wheel.load/wheel.staticLoad)
   assert(Math.abs((previous-wheel.spin)*radius*120-wheel.rimSpeed)<1e-8)
   assert(previous-wheel.spin>wheel.rimSpeed/(120*wheel.radius))
 }
@@ -3228,7 +3685,7 @@ for(const car of cars)for(const frequency of [60,120,240])for(const sign of [-1,
   contactPatch(sim,1/frequency,points[0],0,0)
   assert(!wheel.load&&rate*sign>0&&Math.abs(wheel.rimSpeed)>20)
   assert(Math.abs(wheel.rotationRate-rate*Math.exp(-0.12/frequency))<1e-8)
-  assert(Math.abs(wheel.spin-start+wheel.rotationRate/frequency)<1e-8)
+  assert(Math.abs(wheel.spin-start-rate*Math.expm1(-0.12/frequency)/0.12)<1e-8)
   sim.reset()
   assert(!wheel.rotationRate&&!wheel.spin)
 }
@@ -3239,12 +3696,13 @@ for(const car of cars)for(const frequency of [60,120,240])for(const sign of [-1,
   sim.speed=sign*22
   contactPatch(sim,1/frequency,points[0],0,0)
   const wheel=sim.wheels[2]
-  const free=wheel.rimSpeed*Math.exp(-0.12/frequency)
+  const initial=wheel.rotationRate
   wheel.bump=0.32
   contactPatch(sim,1/frequency,points[0],0,0,1)
-  const energy=0.5*(wheel.staticLoad/9.81*0.046+6)*(free**2-wheel.rimSpeed**2)
+  const parking=wheel.staticLoad*car.grip*sim.setup.longitudinalGrip*1.16*wheel.brakeEfficiency
   assert(!wheel.load&&!wheel.tyreHeat&&!wheel.forceLong&&!wheel.recoveryForce)
-  assert(energy>0&&Math.abs(wheel.brakeHeat/frequency-energy)<1e-8)
+  assert(wheel.brakeHeat>0)
+  checkFreeWheel(wheel,initial,1/frequency,parking)
   assert(wheel.rimSpeed*sign>=0)
 }
 console.log(`${cars.length*6} airborne handbrake tests converted wheel rotational energy into brake heat`)
@@ -3290,7 +3748,12 @@ function turnIn(car,wet,temperature,pressure,frequency){
   sim.speed=12;sim.steer=0.085
   for(const wheel of sim.wheels){
     wheel.temperature=sim.setup.optimum+temperature
-    wheel.pressureKPa=wheel.hotPressureKPa*pressure
+    // Set the gas charge so the load-dependent footprint refresh retains
+    // the prescribed gauge pressure before the tyre forces are evaluated.
+    const target=wheel.hotPressureKPa*pressure
+    wheel.charge=(target+wheel.atmosphereKPa)/(wheel.gasTemp+273.15)
+    runtime.exports.footprint(wheel)
+    assert(Math.abs(wheel.pressureKPa-target)<1e-10)
   }
   contactPatch(sim,1/frequency,points[0],0,0)
   const wheel=sim.wheels[0]
@@ -3336,8 +3799,11 @@ console.log(`${cars.length} cars passed rear tyre water clearing, front lift, re
 
 for(const speed of [0,42,66])for(const across of [-5,0,5]){
   const sim=new Drive(path,cars[33],{wet:true})
-  const tyre=sim.wheels[0],preview={front:true,treadWidth:tyre.treadWidth}
+  const tyre=sim.wheels[0],preview={front:true,treadWidth:tyre.treadWidth,contactLength:tyre.contactLength,
+    rollingRadius:tyre.rollingRadius,steer:tyre.steer,pressureKPa:tyre.pressureKPa,sidewallPressureKPa:tyre.sidewallPressureKPa}
+  const predicted=runtime.exports.previewHydro(path,point(0),0,across,{speed,settings:sim.settings},tyre)
   const grip=wetGrip(sim,tyre,point(0),0,across,0,speed)
+  assert.equal(predicted,tyre.hydro)
   assert.equal(wetGrip(sim,preview,point(0),0,across,0,speed),grip)
   assert.equal(preview.water,tyre.water)
   assert.equal(preview.hydro,tyre.hydro)
@@ -3364,11 +3830,15 @@ for(const car of cars)for(const frequency of [60,120,240])for(const corner of [2
   const covered=film(0)
   const fraction=Math.min(1,lead.treadWidth/rear.treadWidth)
   assert(Math.abs(covered/baseline-(1-0.14*fraction*Math.exp(-car.base/(42*0.76))))<1e-9)
-  assert.equal(lead.waterTrail.count,128)
+  // Unloaded steps write no samples and close the full trail into history
+  // (tyre-water-trail-check.mjs).
+  assert.equal(lead.waterTrail.count,0)
+  assert.deepEqual(lead.waterTrail.history.map(entry=>entry.count),[128])
   assert(!sim.rivals[0].wheels[corner-2].waterTrail)
   sim.clock+=0.3
   const delayed=film(0)
   assert(delayed>covered&&delayed<baseline)
+  lead.load=lead.staticLoad
   recordWaterTrail(lead,track.length+3,0,42,sim.clock)
   assert.equal(film(0),delayed)
   assert.equal(lead.waterTrail.count,1)
@@ -3764,6 +4234,9 @@ for(const car of cars)for(const wet of [false,true]){
     }
     const inside=grip(1),middle=grip(0),outside=grip(-1)
     assert(inside<middle&&middle<outside)
+    // Align this footprint to the road for the mirror comparison. With
+    // stock toe the two shoulders sample different longitudinal stations.
+    sim.yaw=sim.road.yaw-wheel.steer
     const hydro=load=>{
       grip(load)
       wetGrip(sim,wheel,point(0),0,0,0,44)

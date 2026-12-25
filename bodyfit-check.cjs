@@ -265,8 +265,16 @@ function bodyIntakes(parent,car,report,Vector3,Raycaster,side=false){
   const solid=parent.children.filter(mesh=>flank?mesh.material===carPaint||walls.includes(mesh)||flares.includes(mesh):classic||road?mesh.userData.frontPanel:rally?mesh.name==='rally-nose':mesh.isMesh&&!mesh.material.transparent&&(!side||!['fin','bead','edge'].some(part=>mesh.name===prefix+part)))
   const ray=new Raycaster(new Vector3(),new Vector3(0,0,1),0,.09995)
   for(const [index,screen] of screens.entries()){
-    assert.ok(screen.material.userData.panelFollower,`${car.name} fixed intake surface`)
-    if(!report.low&&!roadster&&(!rally||car.id<=41))assert.ok(screen.material.customProgramCacheKey().startsWith('hexagonal-grille-'),`${car.name} grille pattern`)
+    const fairing=car.id===33&&!side
+    if(fairing){
+      assert.equal(screen.userData.part,'rs-nose-fairing')
+      assert.ok(!screen.material.transparent&&!screen.material.customProgramCacheKey().startsWith('hexagonal-grille-'))
+      if(!report.low){
+        assert.equal(parent.children.filter(mesh=>mesh.name==='gt3-center-radiator'&&mesh.material.userData.panelFollower).length,1)
+        assert.equal(parent.children.filter(mesh=>mesh.name==='gt3-center-mesh'&&mesh.geometry.index?.count>0).length,1)
+      }
+    }else assert.ok(screen.material.userData.panelFollower,`${car.name} fixed intake surface`)
+    if(!fairing&&!report.low&&!roadster&&(!rally||car.id<=41))assert.ok(screen.material.customProgramCacheKey().startsWith('hexagonal-grille-'),`${car.name} grille pattern`)
     const position=screen.geometry.attributes.position,stride=width(screen),rows=position.count/stride
     if(side)for(let row=1;row<rows-1;row+=3)for(let col=1;col<stride-1;col+=4){
       ray.ray.origin.fromBufferAttribute(position,row*stride+col).applyMatrix4(screen.matrixWorld)
@@ -676,7 +684,7 @@ function lampHousings(parent,car,report,Vector3,Raycaster,front=false,section=nu
   const name=front?'head':'tail',category=name+'Joints',direction=front?1:-1
   const [lenses,walls]=['-lens','-wall'].map(label=>parent.children.filter(mesh=>mesh.name===(section??prefix+name)+label))
   const panels=parent.children.filter(mesh=>section?mesh.userData[front?'frontPanel':'rearPanel']:mesh.name===prefix+(front?'nose':'valance'))
-  const bonnet=['nismo-head','cayenne-head','epnine-head','fastback-head','ultra-head','hyper-head','spyder-head','valkyrie-head'].includes(section)?parent.children.filter(mesh=>mesh.name==='coach-deck'):null
+  const bonnet=['nismo-head','cayenne-head','epnine-head','fastback-head','ultra-head','hyper-head','laferrari-head','spyder-head','valkyrie-head'].includes(section)?parent.children.filter(mesh=>mesh.name==='coach-deck'):null
   assert.deepEqual([lenses.length,walls.length,panels.length],[count,count*(round?1:joined?3:4),car.type==='P'||car.id===23?2:1])
   const point=new Vector3(),joint=new Vector3(),ray=new Raycaster(new Vector3(),new Vector3(0,0,direction),0,.08)
   const stride=mesh=>mesh.geometry.index.array[2]-1
@@ -1588,7 +1596,12 @@ function coveredHeadlamps(parent,car,report,Vector3,Raycaster){
   }
   let margin=Infinity,depth=Infinity,miss=0,count=0
   const daylight=meshes('daylight'),markers=meshes('marker')
-  assert.equal(daylight.length,car.id===34?42:car.id===58?2:0)
+  if(car.id===34){
+    // Six rows of three LEDs plus the two-cell lower row in each pod.
+    for(const side of [-1,1])assert.equal(daylight.filter(mesh=>Math.sign(new Vector3().fromBufferAttribute(mesh.geometry.attributes.position,0).applyMatrix4(mesh.matrixWorld).x)===side).length,20)
+    assert.equal(parent.children.filter(mesh=>mesh.name==='ferrari458-led-reflector').length,14)
+  }
+  assert.equal(daylight.length,car.id===34?40:car.id===58?2:0)
   assert.equal(markers.length,car.id===30?4:car.id===38?report.low?2:6:0)
   for(const mesh of [...meshes('optic'),...daylight,...markers]){
     const position=mesh.geometry.attributes.position
@@ -3078,7 +3091,12 @@ function beamWing(parent,car,report,Vector3,Raycaster){
 }
 
 function rearWing(parent,car,report,Vector3,Raycaster){
-  const {update,hinge}=parent.userData.formulaWing
+  const {update,hinge,ram,socket}=parent.userData.formulaWing
+  const pin=hinge.getObjectByName('drs-pin')
+  if(!report.low){
+    assert.ok(pin&&socket.name==='drs-sleeve',car.name+' DRS fittings')
+    assert.equal(hinge.children.filter(mesh=>mesh.name==='drs-washer').length,2)
+  }
   const columns=report.low?10:28,rows=report.low?13:53
   const vector=new Vector3()
   const plates=parent.children.filter(mesh=>mesh.name==='rear-endplate')
@@ -3138,6 +3156,22 @@ function rearWing(parent,car,report,Vector3,Raycaster){
   for(let step=12;step>=0;step--){
     update(step/12)
     parent.updateMatrixWorld(true)
+    if(!report.low){
+      const head=pin.getWorldPosition(new Vector3())
+      const middle=ram.getWorldPosition(new Vector3())
+      const foot=middle.clone().multiplyScalar(2).sub(head)
+      const axis=head.clone().sub(foot).normalize()
+      const sleeveCenter=socket.getWorldPosition(new Vector3())
+      const end=foot.clone().addScaledVector(axis,.078)
+      assert.ok(sleeveCenter.distanceTo(foot.clone().addScaledVector(axis,.039))<1e-6,car.name+' DRS pivot '+step)
+      assert.ok(socket.getWorldDirection(new Vector3()).dot(axis)<1e-6&&
+        new Vector3(0,1,0).transformDirection(socket.matrixWorld).dot(axis)>.999999,car.name+' DRS alignment '+step)
+      assert.ok(head.distanceTo(end)>.02,car.name+' DRS exposed stroke '+step)
+      const right=new Vector3(1,0,0).transformDirection(parent.matrixWorld)
+      const probe=new Raycaster(end.clone().addScaledVector(right,.003).addScaledVector(axis,.01),axis.negate())
+      const hit=probe.intersectObject(socket,false)[0]
+      assert.ok(hit&&Math.abs(hit.distance-.022)<1e-5,car.name+' DRS sleeve bore '+step)
+    }
     for(const cap of caps){
       const position=cap.geometry.attributes.position
       for(let index=0;index<position.count;index++){
@@ -3425,7 +3459,7 @@ async function check(){
     if(!low&&car.id===30)lampHousings(parent,car,report,Vector3,Raycaster,false,'huayra-tail')
     if(car.id===23)assert.equal(parent.children.filter(mesh=>mesh.name==='valkyrie-led').length,18)
     if(!low&&[23,24,25,26,27,28,29,32,35].includes(car.id)){
-      const model=car.id===23?'valkyrie':car.id===27?'chiron':'hyper'
+      const model=car.id===23?'valkyrie':car.id===27?'chiron':car.id===28?'laferrari':'hyper'
       if(car.id!==32)emitterClearance(parent,car,report,Vector3,Raycaster,car.id===29?'spyder':model)
       lampHousings(parent,car,report,Vector3,Raycaster,true,car.id===29?'spyder-head':model+'-head')
       lampHousings(parent,car,report,Vector3,Raycaster,false,car.id===28?'laferrari-tail':model+'-tail')

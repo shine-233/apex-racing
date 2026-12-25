@@ -1,18 +1,16 @@
 const {chromium}=require('playwright-core')
-const esbuild=require('esbuild')
-const fs=require('node:fs')
+const visualEntry=require('./qa/visual-entry.cjs')
+const previewPath=require('./qa/preview-path.cjs')
 const assert=require('node:assert/strict')
 
-const entry=fs.readFileSync('main.js','utf8')+`
+const entry=`
 import {pitSide,railInset,roadHeight,hasCatchFence,glenPost} from './surface.js'
 import {innerLoopSite,outerLoopSite} from './woodland.js'
 window.pitCamera=async(id,station,sideView)=>{
   if(sim)garage()
   showTrack(tracks.findIndex(item=>item.id===id))
   Object.assign(settings,{cam:0,line:false,sound:false,quality:2,race:false})
-  resize();start()
-  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
-  if(!sim)throw Error('Missing race '+id)
+  resize();await startVisualRace()
   const {step,get:row,count}=sim.path,side=pitSide(id)
   const index=Math.round(station/step)
   sim.index=(index+count)%count;sim.totalIndex=sim.index;sim.progress=sim.index*step
@@ -127,8 +125,7 @@ window.pitCamera=async(id,station,sideView)=>{
 }`
 
 async function run(){
-  const script=esbuild.buildSync({stdin:{contents:entry,resolveDir:__dirname},bundle:true,write:false}).outputFiles[0].text
-  const html=fs.readFileSync('index.html','utf8').replace('STYLES',()=>fs.readFileSync('design.css','utf8')).replace('<script>SCRIPT</script>','')
+  const {script,html}=visualEntry(entry)
   const browser=await chromium.launch({channel:'msedge',headless:true,args:['--enable-unsafe-swiftshader']})
   try{
     const mobile=process.argv.includes('--mobile')
@@ -142,7 +139,7 @@ async function run(){
       const [id,station,sideView]=spec.split(':')
       const stats=await page.evaluate(args=>window.pitCamera(...args),[id,Number(station),sideView])
       console.log(stats)
-      await page.screenshot({path:'pit-'+spec.replaceAll(':','_')+(mobile?'-mobile':'')+'.jpg',quality:94})
+      await page.screenshot({path:previewPath('pit-'+spec.replaceAll(':','_')+(mobile?'-mobile':'')),quality:94})
       assert.equal(stats.panels,Number(stats.expected))
       assert.equal(stats.rails,stats.panels*2)
       if(stats.expected)assert.ok(stats.clearance>.15)

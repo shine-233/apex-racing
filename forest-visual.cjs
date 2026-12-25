@@ -1,11 +1,11 @@
 const {chromium}=require('playwright-core')
-const esbuild=require('esbuild')
-const fs=require('node:fs')
+const visualEntry=require('./qa/visual-entry.cjs')
+const previewPath=require('./qa/preview-path.cjs')
 const assert=require('node:assert/strict')
 async function capture(page,spec,mobile){
   const [track,distance,pan='0',weather,vehicle='34']=spec.split('-')
   const info=await page.evaluate(data=>window.inspection(...data),[track,Number(distance),Number(pan),weather==='wet',Number(vehicle)])
-  await page.screenshot({path:'wood-'+spec+(mobile?'-mobile':'')+'.jpg',quality:94})
+  await page.screenshot({path:previewPath('wood-'+spec+(mobile?'-mobile':'')),quality:94})
   assert.ok(info)
   if(pan==='48'&&track==='JP')assert.ok(info.spectatorRows>0&&info.spectatorDepth>.45,JSON.stringify(info))
   if(info.mirrors)assert.equal(info.mapOverlap,0,JSON.stringify(info))
@@ -62,11 +62,11 @@ async function withDeadline(page,spec,operation){
   }
 }
 async function run(){
-  const entry=fs.readFileSync('main.js','utf8')+`
+  const entry=`
   import {environmentSource} from './graphics-recovery.js'
   import {gridPosition as startingSlot} from './grid-position.js'
   import {corkscrewOaks,crestOaks,infieldOaks,fifthOaks,sixthOaks,rahalOaks,raineyOaks,tenthOak,eleventhOaks,woodlandClearance} from './woodland.js'
-  window.inspection=(location,distance,pan,wet,vehicle)=>{
+  window.inspection=async(location,distance,pan,wet,vehicle)=>{
     renderer.debug.onShaderError=(gl,program,vertex,fragment)=>{
       const details=[vertex,fragment].map(shader=>{
         const source=gl.getShaderSource(shader)
@@ -77,10 +77,9 @@ async function run(){
     }
     if(photographing)photoMode(false)
     if(sim)garage()
-    showCar(vehicle);showTrack(tracks.findIndex(item=>item.id===location));Object.assign(settings,{cam:pan===3?1:0,line:false,sound:false,wet,quality:2,race:false,grid:pan!==15});resize();start()
-    return new Promise((resolve,reject)=>requestAnimationFrame(()=>requestAnimationFrame(()=>{
-      try{
-      if(!sim)return resolve(false)
+    showCar(vehicle);showTrack(tracks.findIndex(item=>item.id===location));Object.assign(settings,{cam:pan===3?1:0,line:false,sound:false,wet,quality:2,race:false,grid:pan!==15});resize()
+    try{
+      await startVisualRace()
       sim.index=Math.round(distance/sim.path.step);sim.totalIndex=sim.index;sim.progress=distance;sim.reset(true);sim.started=true;cameraYaw=sim.yaw;paused=true
       if(pan===12){
         sim.speed=44;sim.gear=4;settings.cam=1;settings.measured=false
@@ -102,6 +101,20 @@ async function run(){
         settings.cam=pan===6?0:2
         chaseBack=Infinity
       }
+      let platformBase,platformAim
+      if(pan===46){
+        platformBase=new T.Matrix4()
+        scene.getObjectByName('media-platform').getMatrixAt(0,platformBase)
+        platformAim=new T.Vector3(0,1.46,0).applyMatrix4(platformBase)
+        let nearest=Infinity
+        sim.path.points.forEach((road,index)=>{
+          const gap=platformAim.distanceToSquared(road)
+          if(gap<nearest){nearest=gap;sim.index=index}
+        })
+        sim.totalIndex=sim.index;sim.progress=sim.index*sim.path.step;sim.reset(true);sim.started=true;cameraYaw=sim.yaw;sim.clock=.04
+      }
+      if(pan===45){sim.clock=0;sim.speed=28}
+      if(pan===54){sim.clock=.02;sim.impact=.75}
       let towerBase,towerAim
       if(pan===48){
         towerBase=new T.Matrix4()
@@ -115,6 +128,37 @@ async function run(){
         sim.totalIndex=sim.index;sim.progress=sim.index*sim.path.step;sim.reset(true);sim.started=true;cameraYaw=sim.yaw;sim.clock=.04
       }
       drawRace(.016)
+      if(pan===45){
+        const name=location==='JP'?'suzuka-corner-board':'silverstone-corner-board'
+        const signs=scene.getObjectByName(name),base=new T.Matrix4(),focus=new T.Vector3()
+        let slot,nearest=Infinity
+        for(let index=0;index<signs.count;index++){
+          signs.getMatrixAt(index,base);focus.setFromMatrixPosition(base)
+          const range=Math.hypot(focus.x-sim.x,focus.z-sim.z)
+          if(range<nearest){nearest=range;slot=index}
+        }
+        signs.getMatrixAt(slot,base);focus.setFromMatrixPosition(base)
+        const point=sim.path.get(sim.index)
+        sim.x=focus.x-point.rz*car.length*.498;sim.z=focus.z+point.rx*car.length*.498;sim.y=focus.y
+        sim.side=(sim.x-point.x)*point.rx+(sim.z-point.z)*point.rz
+        sim.clock=.032;scene.userData.update(sim);drawRace(.016)
+        signs.getMatrixAt(slot,base)
+        if(base.elements[5]>.94)throw Error('Corner board did not tilt after contact')
+        view.position.set(focus.x+point.rx*5.1-point.rz*4.3,focus.y+2.35,focus.z+point.rz*5.1+point.rx*4.3)
+        focus.y+=.8;view.lookAt(focus);renderer.render(scene,view)
+      }
+      if(platformBase){
+        if(!scene.getObjectByName('media-footings')?.visible||!scene.getObjectByName('media-photographers')?.visible)throw Error('Missing photography platform hardware or photographer')
+        view.position.set(-2.7,2.31,2.56).applyMatrix4(platformBase)
+        view.lookAt(platformAim);renderer.render(scene,view)
+      }
+      if(pan===54){
+        const pool=scene.getObjectByName('rescue-light-pool')
+        if(!pool?.visible||!scene.getObjectByName('rescue-light-glow')?.visible)throw Error('Missing active rescue light or wet platform reflection')
+        const station=new T.Matrix4();pool.getMatrixAt(0,station)
+        const eye=new T.Vector3(0,.74,1.26).applyMatrix4(station)
+        view.position.set(-3,3.25,6.01).applyMatrix4(station);view.lookAt(eye);renderer.render(scene,view)
+      }
       if(towerBase){
         view.position.set(6.18,6.68,-7.65).applyMatrix4(towerBase)
         view.lookAt(towerAim);renderer.render(scene,view)
@@ -541,12 +585,10 @@ async function run(){
         stats.sixthOaks=sixth.filter(oak=>oak.found).length
         stats.rahalOaks=rahal.filter(oak=>oak.found).length
       }
-      resolve(stats)
-      }catch(error){reject(new Error(location+' '+distance+' view '+pan+': '+error.message))}
-    })))
+      return stats
+    }catch(error){throw new Error(location+' '+distance+' view '+pan+': '+error.message)}
   }`
-  const script=esbuild.buildSync({stdin:{contents:entry,resolveDir:__dirname},bundle:true,write:false}).outputFiles[0].text
-  const html=fs.readFileSync('index.html','utf8').replace('STYLES',()=>fs.readFileSync('design.css','utf8')).replace('<script>SCRIPT</script>','')
+  const {script,html}=visualEntry(entry)
   const browser=await chromium.launch({channel:'msedge',headless:true,args:['--enable-unsafe-swiftshader']})
   try{
     const mobile=process.argv.includes('--mobile')

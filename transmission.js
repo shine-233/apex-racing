@@ -2,13 +2,22 @@ import {clamp} from './catalog.js'
 
 const gearsets=new WeakMap()
 
+const finiteOr=(value,fallback)=>Number.isFinite(value)?value:fallback
+const positiveOr=(value,fallback)=>Number.isFinite(value)&&value>0?value:fallback
+
 function forwardSpeeds(ratios,{rpm,limit}){
+  // Keep the stock calibration shared by cars with the same transmission
+  // while a different rev or road-speed limit is being evaluated.
   const cached=gearsets.get(ratios)
-  if(cached&&cached.rpm===rpm&&cached.limit===limit)return cached.gears
-  const {forward,finalDrive,radius}=ratios
-  const speed=2*Math.PI*radius*rpm*3.6/(60*finalDrive*limit)
-  const gears=forward.map(ratio=>speed/ratio)
-  if(!cached)gearsets.set(ratios,{rpm,limit,gears})
+  if(cached)for(const entry of cached){
+    if(entry.rpm===rpm&&entry.limit===limit)return entry.gears
+  }
+  const {forward,finalDrive,radius,redlineKph,referenceRpm}=ratios
+  const scale=redlineKph?rpm/(referenceRpm*limit):2*Math.PI*radius*rpm*3.6/(60*finalDrive*limit)
+  const gears=redlineKph?redlineKph.map(speed=>speed*scale):forward.map(ratio=>scale/ratio)
+  const entry={rpm,limit,gears}
+  if(cached)cached[1]=entry
+  else gearsets.set(ratios,[entry])
   return gears
 }
 
@@ -25,6 +34,7 @@ const mechanicalRatios={
   0:{forward:[3.49,2.47,1.87,1.47,1.21,1.025,0.876],finalDrive:3.71,radius:0.346},
   3:{forward:[4,2.94,2.29,1.85,1.55,1.33],finalDrive:3.30,radius:0.321},
   5:{forward:[3.47,2.28,1.71,1.34,1.05],finalDrive:3.92,radius:0.326},
+  27:{redlineKph:[100,160,210,280,340,415,472.56],referenceRpm:7100,upshiftAt:{6:403/415}},
   29:{forward:[3.91,2.29,1.58,1.19,0.97,0.83,0.67],reverse:3.55,finalDrive:3.09,radius:0.354},
   31:{forward:[3.23,2.19,1.71,1.39,1.16,0.93],finalDrive:2.37,radius:0.350},
   33:{...touringPDK,finalDrive:4.30,radius:0.353},
@@ -67,7 +77,7 @@ const profiles={
   civicFL5:[0.238,0.018],
   f1road:[0.192,0.018],
   double6:[0.105,0.586],
-  chiron:[0.113,0.456,[0.238,0.352,0.478,0.644,0.772,403/(440*0.984),1.074]],
+  chiron:[0.113,0.456],
   nsxr:[0.187,0.016],
   mx5:[0.247,0.014],
   auto8:[0.159,0.41,[0.211,0.32,0.471,0.596,0.766,0.912,1.07,1.236]],
@@ -182,13 +192,35 @@ export function rearCoupling(setup,hand){
 
 const dualClutch=new Set(['double6','pdk','touringPDK','street','chiron'])
 
-export function clutchTorqueFactor(sim){
-  const {setup,shift}=sim
+function handoverArea(phase){
+  if(phase<=0)return 0
+  if(phase>=1)return 0.75
+  if(phase>=0.25&&phase<=0.75)return phase-0.125
+  const ramp=4*Math.min(phase,1-phase)
+  const area=ramp**3*(2-ramp)/8
+  return phase<0.25?area:0.75-area
+}
+
+export function clutchTorqueFactor(sim,dt=0){
+  const setup=sim?.setup??{}
+  const shift=finiteOr(sim?.shift,0)
   if(!(shift>0))return 1
-  const baseline=clamp(setup.shiftTorque)
-  if(!(setup.shiftTime>0)||!dualClutch.has(setup.gearbox))return baseline
-  const remaining=clamp(shift/setup.shiftTime)
-  const ramp=clamp(4*Math.min(remaining,1-remaining))
+  const baseline=clamp(finiteOr(setup.shiftTorque,1))
+  const shiftTime=positiveOr(setup.shiftTime,0)
+  const elapsed=positiveOr(dt,0)
+  // The part of the physics step after the clutch closes carries full torque.
+  if(!shiftTime||!dualClutch.has(setup.gearbox)){
+    return elapsed>shift?1-(1-baseline)*shift/elapsed:baseline
+  }
+  const remaining=clamp(shift/shiftTime)
+  const step=elapsed/shiftTime
+  if(step>1e-7){
+    const average=(handoverArea(remaining)-handoverArea(remaining-step))/step
+    return clamp(1-(1-baseline)*average*4/3)
+  }
+  // Midpoint sampling avoids subtracting nearly identical areas for tiny steps.
+  const midpoint=remaining-step*0.5
+  const ramp=clamp(4*Math.min(midpoint,1-midpoint))
   const handover=ramp*ramp*(3-2*ramp)
   return clamp(1-(1-baseline)*handover*4/3)
 }
@@ -204,6 +236,18 @@ export function drivenSpin(sim){
     share+=weight
   }
   return share?excess/share:0
+}
+
+// At wide throttle, a road-speed kickdown can skip several ratios. Keep
+// the lowest requested gear that still leaves room for driven-wheel spin.
+export function kickdownGear(sim,requested,fraction,gearScale){
+  const {gear,setup,car}=sim
+  if(requested>=gear-1||sim.speed<0||!sim.wheels?.length)return requested
+  const spin=drivenSpin(sim)
+  if(!Number.isFinite(spin))return gear
+  const shaft=fraction+spin*3.6/(car.limit*gearScale)
+  while(requested<gear&&shaft>=0.988*setup.gears[requested-1])requested++
+  return requested
 }
 
 export function prototypeFrontDrive(speed,id){
@@ -354,6 +398,7 @@ export function transmission(car,atmosphere){
   const rallyDiff=rallyDiffs[car.id]
   const axleDiff=gearbox==='gt'?gtDiff:car.type==='C'?classicDiff:electronicDiffs[car.id]??rallyDiff
   const drivenFront=car.drive==='RWD'?0:car.drive==='FWD'?1:car.id===53?0.35:car.id===45||car.id===52?0.40:rallyDiff?.nominal??0.44
-  return {gearbox,shiftTime,shiftTorque,gears,reverseRedline,gearTeeth:ratios?.gearTeeth,reverseTeeth:ratios?.reverseTeeth,
+  const upshiftAt=mechanical?.upshiftAt
+  return {gearbox,shiftTime,shiftTorque,gears,upshiftAt,reverseRedline,gearTeeth:ratios?.gearTeeth,reverseTeeth:ratios?.reverseTeeth,
     variator,turbo,aspiration,compressionWork:compressionWork(turbo,atmosphere),prototypeAxle:prototypeAxles[car.id],rallyDiff,axleDiff,drivenFront}
 }

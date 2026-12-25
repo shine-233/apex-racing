@@ -32,6 +32,37 @@ const analog=report([-135,-100,-75,-50,-25,0],
 const result=await replayReport(analog,{detail:true,advice:true})
 assert.equal(result.splitPedals,false)
 assert.equal(result.spanMs,135)
+assert.equal(result.curvePreview,undefined)
+{
+  const values={throttle:[0,0.8,0.5,0.2,0],brake:[0,0,0.2,0.75,0.9]}
+  const control=report([-100,-80,-50,-35,0],{throttle:'b0',brake:'b1'},{throttle:pedal,brake:pedal},values,values)
+  control.pedalHandoff={latest:'Private ID'}
+  const response=await replayReport(control,{advice:true})
+  assert.deepEqual(response.pedalHandoff.latest,{phase:'overlap',from:'throttle',to:'brake',observedMs:50,minimumMs:15,maximumMs:80})
+  assert.equal(response.pedalHandoff.simultaneous,2)
+  assert.doesNotMatch(JSON.stringify(response),/Private ID/)
+  assert.match(response.advice.join(' '),/油门转刹车.*重叠约 50 毫秒/)
+}
+{
+  const withCurves=await replayReport({...analog,curvePreview:'Private ID'},{curves:true})
+  const {steer,throttle,brake}=withCurves.curvePreview
+  assert.equal(withCurves.timeline,undefined)
+  assert.equal(withCurves.curvePreview.hand,undefined)
+  assert.deepEqual(steer.map(point=>point.travel),[-1,-0.75,-0.5,-0.25,0,0.25,0.5,0.75,1])
+  assert.deepEqual(throttle.map(point=>point.raw),[-1,-0.5,0,0.5,1])
+  assert.equal(steer[2].raw,0.5)
+  assert(Math.abs(steer[6].raw+0.2)<1e-10)
+  assert(Math.abs(steer[6].command-0.5)<1e-10)
+  assert.equal(steer[6].degrees,null)
+  assert(Math.abs(brake[1].raw-0.71)<1e-10)
+  assert(Math.abs(brake[1].command-0.25)<1e-10)
+  assert.doesNotMatch(JSON.stringify(withCurves),/Private ID/)
+  const wheel=structuredClone(analog)
+  Object.assign(wheel.inputs.steer,{wheelSteer:true,wheelTravel:720,vehicleId:24,vehicleTravel:360})
+  const fixed=await replayReport(wheel,{curves:true})
+  assert.equal(fixed.curvePreview.steer[0].degrees,-180)
+  assert.equal(fixed.curvePreview.steer.at(-1).degrees,180)
+}
 for(const [field,expected] of Object.entries(analog.trace.output)){
   checkFrames(result,field,expected)
   assert.equal(result.channels[field].firstNonzeroMs,-75)
@@ -58,6 +89,20 @@ const motorReport={...analog,vibration:{enabled:true,strength:0.75,dualRumble:tr
     'dual-rumble':{complete:4,rejected:0,timeout:0,preempted:0,recovered:3}}}}
 const feedbackNotes=async vibration=>(await replayReport({...analog,vibration},{advice:true})).advice.join('\n')
 const motorNotes=await feedbackNotes(motorReport.vibration)
+{
+  const vehicle={speedKmh:105.2,beforeStrong:0.46,beforeWeak:0.12,absWheels:5,absLevel:0.86,brake:0.56}
+  const abs={type:'trigger-rumble',strongMagnitude:0.26,weakMagnitude:0.14,leftTrigger:0.39,rightTrigger:0,duration:45,vehicle}
+  const read=command=>feedbackNotes({driveSignals:{abs:command,'Private ID':command}})
+  assert.match(await read(abs),/驾驶ABS.*左前、左后轮.*105.2 km\/h.*86%.*56%.*46%.*握把强 26%、弱 14%.*扳机左 39%、右 0%/)
+  const fallback=await read({...abs,type:'pulse',strength:0.42,recovered:true,source:'Private ID'})
+  assert.match(fallback,/回退后请求单马达 42%.*45 毫秒/)
+  assert.doesNotMatch(fallback,/Private ID|扳机左/)
+  for(const override of [{duration:0},{duration:'Private ID'},{leftTrigger:1.1},{strongMagnitude:-1},{type:'Private ID'},
+    {vehicle:{...vehicle,absLevel:2}},{vehicle:{...vehicle,speedKmh:'Private ID'}},{vehicle:{...vehicle,beforeStrong:null}}]){
+    assert.doesNotMatch(await read({...abs,...override}),/驾驶ABS|Private ID/)
+  }
+  assert.doesNotMatch(await read({...abs,vehicle:{...vehicle,absWheels:'Private ID',brake:'Private ID',curbLevel:{toString:'Private ID'}}}),/Private ID|制动输入|混合请求/)
+}
 assert.match(motorNotes,/扳机接口.*3 次拒绝.*1 次超时.*2 次被中断/)
 assert.match(motorNotes,/握把双马达.*3 次.*接替/)
 assert.match(motorNotes,/单侧试振/)
@@ -67,7 +112,22 @@ for(const overrides of [{totalMs:111},{fallbackWaitMs:'Private ID'},{routeMs:-1,
   assert.doesNotMatch(await feedbackNotes({...timingReport,lastTiming:{...timingReport.lastTiming,...overrides}}),/回退前等待|Private ID/)
 }
 assert.doesNotMatch(await feedbackNotes({...timingReport,lastCommand:{recovered:false}}),/回退前等待/)
+const distribution=(medianMs,p95Ms=medianMs,maximumMs=p95Ms)=>({medianMs,p95Ms,maximumMs})
+const timingWindow={samples:35,recovered:3,total:distribution(47,104,115),route:distribution(47,48,52),requested:distribution(45),fallback:distribution(60,65)}
+const notesForWindow=stats=>feedbackNotes({timingSummary:{drive:{'dual-rumble':stats,'Private ID':timingWindow},'Private ID':{pulse:timingWindow}}})
+const windowAdvice=await notesForWindow(timingWindow)
+assert.match(windowAdvice,/驾驶.*握把双马达.*35 次.*45 毫秒.*47 毫秒.*95%.*104 毫秒.*3 次回退.*60 毫秒/)
+assert.match(windowAdvice,/无法测量实体马达启动延迟/)
+assert.doesNotMatch(windowAdvice,/Private ID|单马达/)
+for(const bad of [{samples:0},{samples:65},{samples:3.5},{recovered:36},{recovered:0},{recovered:-2},{requested:distribution('Private ID')},
+  {requested:distribution(0)},{total:distribution(48,44)},{fallback:null},{fallback:distribution(100,116)},
+  {route:distribution(45,47,48)},{route:distribution(48,52)},{route:distribution(47,48,60001)}]){
+  assert.doesNotMatch(await notesForWindow({...timingWindow,...bad}),/Private ID|接口完成耗时|单马达/)
+}
 const manualOff=await feedbackNotes({enabled:false,strength:0.75})
+assert.match(await feedbackNotes({steeringGain:0,absGain:0,curbGain:0,impactGain:0,tractionGain:0,slideGain:0}),/回正、ABS、路肩、碰撞、牵引力与空转、侧滑振动比例为 0%/)
+assert.doesNotMatch(await feedbackNotes({enabled:false,curbGain:0}),/路肩振动比例/)
+assert.doesNotMatch(await feedbackNotes({impactGain:'Private ID',absGain:false,steeringGain:'0'}),/Private ID|振动比例为 0%/)
 assert.match(manualOff,/路感振动已关闭/)
 assert.match(await feedbackNotes({enabled:true,strength:0}),/驾驶振动强度为 0%/)
 assert.match(await feedbackNotes({enabled:true,strength:0.9,pulse:false,triggerRumble:false,dualRumble:false}),/未报告可用的振动接口/)

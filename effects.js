@@ -1,11 +1,16 @@
 import * as T from 'three'
 import {groundProjection} from './underbody.js'
+import {plankWidth,plankLength,plankContactDepth,plankRoadSide} from './formula-skid-dimensions.js'
 import {lagunaShoulder,lagunaStripe,lipBands,lipProfile} from './laguna.js'
 import {clamp} from './catalog.js'
 import {sampleRoad} from './drive.js'
 import {abrasiveContact,brakeSteam,coveredSection,damagedFlow,deckPlanes,gravelContact,kerbContact,paverContact,rainfallWind,releaseWater,sampleKerb,sampleSpray,shelter,unpaved,wakeSpread,waterFlux,wheelspin} from './weather-cover.js'
-import {collisionComposite,contactWater,exposedTyre,frictionSpeed,grazeStrength,impactBody,impactMark,impactRise,lampPower,oppositeContact,parallelTyre,plankContact,plankCooling,plankSparkOffset,poolDepth,poolExitDepth,scrapeContact,scrapePulse,shoulderShare,tyreShoulder,vehicleImpactPoint,wallStrikeRise,wallStrikeSpeed} from './scrape.js'
+import {collisionComposite,contactWater,exposedTyre,frictionSpeed,grazeStrength,impactBody,impactMark,impactRise,lampPower,oppositeContact,parallelTyre,plankEffects,sampleSparkOffset,poolDepth,poolExitDepth,scrapeContact,scrapePulse,shoulderShare,tyreShoulder,vehicleImpactPoint,wallStrikeRise,wallStrikeSpeed} from './scrape.js'
 import {headLamps,tailLamps} from './reflection-hulls.js'
+import {dippedHeadlightAim} from './race-headlight-aim.js'
+import {headlightFlux} from './race-light-state.js'
+import {weatherInputs} from './weather-volume-inputs.js'
+import {sampleCloudLight} from './rain-sky-field.js'
 import {kerbScale,raisedKerb,roadProfile,wheelRoad,worldFootprint} from './tyres.js'
 import {roadHeight as surfaceHeight,kerbDivisions,kerbProfile,shoulderLevel,railInset,paddedSpan,pitShoulder,concreteWall,speedwayWall} from './surface.js'
 
@@ -54,6 +59,7 @@ export function roadContact(path,quality){
   const shoulderWidth=laguna?lagunaShoulder:1.56
   const divisions=kerbDivisions(path.track,quality)
   const edges=new Array(path.points.length)
+  const deckFaces=new Array(edges.length*2)
   function edgeAt(index){
     if(edges[index])return edges[index]
     const point=path.points[index]
@@ -146,13 +152,39 @@ export function roadContact(path,quality){
     if(normal)normal.set((alongY*crossZ-crossY*alongZ)/area,(crossY*alongX-alongY*crossX)/area)
     return start.y+alongY*along+crossY*across+.009
   }
+  // The contact patches and spray share hundreds of queries on the same
+  // two asphalt triangles. Compute their planes once per visited segment.
+  function deckFace(start,middle,end){
+    const alongX=middle.x-start.x,alongZ=middle.z-start.z,crossX=end.x-start.x,crossZ=end.z-start.z
+    const alongY=middle.y-start.y,crossY=end.y-start.y
+    const area=alongX*crossZ-alongZ*crossX
+    if(Math.abs(area)<.0001)return null
+    const slopeX=(alongY*crossZ-crossY*alongZ)/area,slopeZ=(crossY*alongX-alongY*crossX)/area
+    return {start,alongX,alongZ,crossX,crossZ,alongY,crossY,area,slopeX,slopeZ}
+  }
+  function deckHeight(face,east,south,normal){
+    if(!face)return
+    const offsetX=east-face.start.x,offsetZ=south-face.start.z
+    const along=(offsetX*face.crossZ-offsetZ*face.crossX)/face.area
+    if(along<-.001)return
+    const across=(offsetZ*face.alongX-offsetX*face.alongZ)/face.area
+    if(across<-.001||along+across>1.001)return
+    if(normal)normal.set(face.slopeX,face.slopeZ)
+    return face.start.y+face.alongY*along+face.crossY*across+.009
+  }
   function roadHeight(index,east,south,fallback,normal,deckOnly=false){
-    const base=((index%edges.length)+edges.length)%edges.length
+    const base=index>=0&&index<edges.length?index:((index%edges.length)+edges.length)%edges.length
     for(let search=0;search<=4;search++){
       const shift=search%2?(search+1)/2:-search/2
-      const segment=(base+shift+edges.length)%edges.length
-      const front=edgeAt(segment),rear=edgeAt((segment+1)%edges.length)
-      const height=sample(east,south,front[0],front[1],rear[0],normal)??sample(east,south,front[1],rear[1],rear[0],normal)
+      const nearby=base+shift
+      const segment=nearby>=0&&nearby<edges.length?nearby:(nearby+edges.length)%edges.length
+      const slot=segment*2
+      if(deckFaces[slot]===undefined){
+        const front=edgeAt(segment),rear=edgeAt((segment+1)%edges.length)
+        deckFaces[slot]=deckFace(front[0],front[1],rear[0])
+        deckFaces[slot+1]=deckFace(front[1],rear[1],rear[0])
+      }
+      const height=deckHeight(deckFaces[slot],east,south,normal)??deckHeight(deckFaces[slot+1],east,south,normal)
       if(height!==undefined)return height
     }
     for(let search=0;search<=4;search++){
@@ -278,10 +310,12 @@ function shoulderOffset(trim,right){
 }
 
 const wetTreadLife=4.4,dryTreadLife=25
+// One ownership bit per driver, including the player and up to nine rivals.
+const driverCount=10
 
 function rubber(layer,capacity,tyres,wet){
   const geometry=layer.own(new T.BufferGeometry()),count=capacity*4
-  const owners=new Uint8Array(capacity)
+  const owners=new Uint16Array(capacity)
   const position=dynamic(geometry,'position',3,count),uv=dynamic(geometry,'uv',2,count)
   const marks=dynamic(geometry,'treadMark',4,count)
   const residue=dynamic(geometry,'treadDirt',1,count)
@@ -291,13 +325,22 @@ function rubber(layer,capacity,tyres,wet){
   if(water)attributes.push(water)
   const clock={value:0},lifetime={value:wet?wetTreadLife:dryTreadLife}
   const expiry=wet?new Float64Array(capacity):null
-  const triangles=[]
-  for(let offset=0;offset<count;offset+=4)triangles.push(offset,offset+1,offset+2,offset+2,offset+1,offset+3)
-  geometry.setIndex(triangles.concat(triangles));geometry.setDrawRange(0,0)
+  // Duplicate the index sequence in-place so a wrapped trail uses one draw.
+  const triangles=new Uint16Array(capacity*12)
+  for(let slot=0;slot<capacity;slot++){
+    const index=slot*6,offset=slot*4
+    triangles[index]=offset
+    triangles[index+1]=triangles[index+4]=offset+1
+    triangles[index+2]=triangles[index+3]=offset+2
+    triangles[index+5]=offset+3
+  }
+  triangles.copyWithin(capacity*6,0,capacity*6)
+  geometry.setIndex(new T.BufferAttribute(triangles,1));geometry.setDrawRange(0,0)
   const map=tread(layer)
   const material=layer.own(new T.MeshBasicMaterial({color:0x242320,map,transparent:true,depthWrite:false,
     side:T.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1}))
   material.forceSinglePass=true
+  material.treadUniforms={clock,lifetime}
   if(wet)material.defines={...material.defines,WET_TREAD:1}
   material.onBeforeCompile=shader=>{
     shader.uniforms.treadClock=clock;shader.uniforms.treadLife=lifetime
@@ -628,10 +671,9 @@ const vehicleMask=`
             float gap=lamp.z-behind;
             if(lamp.w<=0.||gap<=0.||gap>=8.||beamShape[index][2+side]<=0.)continue;
             vec2 source=vec2(lamp.w,beamShape[index][side]);
-            vec2 delta=vec2(across,height)-lamp.xy+axis.xy*gap;
+            vec2 delta=vec2(across,height)-lamp.xy;
             delta=mat2(axis.z,-axis.w,axis.w,axis.z)*delta;
             delta-=(side==0?headTilt[index].xy:headTilt[index].zw)*gap;
-            delta.y+=.025*gap;
             vec2 spread=source+vec2(.21,.17)+gap*vec2(.32,.15);
             vec2 footprint=delta/spread;
             float radial=dot(footprint,footprint);
@@ -670,8 +712,18 @@ const portalMask=`
 const frustumMask=`
   bool outsideView(vec3 eye,float extent){
     vec4 projected=projectionMatrix*vec4(eye,1.);
+    // Camera-facing quads have a single eye-space depth, even for offset lenses.
+    if(abs(projected.z)>projected.w)return true;
     vec2 limit=vec2(projected.w)+extent*abs(vec2(projectionMatrix[0][0],projectionMatrix[1][1]));
     return any(greaterThan(abs(projected.xy),limit));
+  }`
+
+const rainLighting=`
+  uniform vec4 rainLight[1],rainPatch[1];
+  vec3 waterLight(vec2 point){
+    vec2 uv=clamp((point-vehicles[0].xy)/56.+.5,0.,1.);
+    vec2 row=mix(rainPatch[0].xz,rainPatch[0].yw,uv.x);
+    return rainLight[0].rgb*mix(row.x,row.y,uv.y);
   }`
 
 const sprayVertex=`
@@ -679,6 +731,9 @@ const sprayVertex=`
   ${frustumMask}
   ${portalMask}
   uniform vec3 sunlight,ambientSpray;
+  #ifdef WET_SPRAY
+    ${rainLighting}
+  #endif
   uniform vec3 cameraSpeed,angularVelocity;
   attribute vec4 origin;
   attribute vec4 speed;
@@ -766,12 +821,26 @@ const sprayVertex=`
     if(eye.z>=-fade.x||eye.z<=-90.||outsideView(eye.xyz,reach)){
       gl_Position=vec4(2.,2.,2.,1.);return;
     }
-    float rotation=timing.w+age*mix(0.34,13.0,solid);
-    float sine=sin(rotation),cosine=cos(rotation);
-    eddy=vec2(sine,cosine)*(1.7+life*3.8);
-    local=mat2(cosine,-sine,sine,cosine)*position.xy;
+    // A nearly transparent quad can still cover half of a chase camera.
+    // Cull before trigonometry, lamp iteration and glass clipping. Keep the
+    // particle alive in the simulation for wake sampling and other cameras.
+    float alpha=mix(smoothstep(0.,.11,life)*(1.-life)*(1.-life),1.-smoothstep(.66,1.,life),solid);
+    float visible=smoothstep(fade.x,fade.y,-eye.z)*(1.-smoothstep(58.,90.,-eye.z));
+    if(solid<.5&&alpha*tint.a*visible<.0007){gl_Position=vec4(2.,2.,2.,1.);return;}
     vec2 offset=position.xy*radius;
     float streak=speed.w<0. ? radiant : speed.w;
+    bool trailing=solid>.5&&burst<=0.&&streak>0.;
+    eddy=vec2(0.);
+    if(trailing){
+      // The solid mask reaches zero at .78 / (1.68, 1.02). Leave a
+      // small guard band around that ellipse and skip the transparent rim.
+      local=position.xy*vec2(.47,.77);
+    }else{
+      float rotation=timing.w+age*mix(0.34,13.0,solid);
+      float sine=sin(rotation),cosine=cos(rotation);
+      eddy=vec2(sine,cosine)*(1.7+life*3.8);
+      local=mat2(cosine,-sine,sine,cosine)*position.xy;
+    }
     float dilution=1.;
     float spread=radius;
     if(solid<.5){
@@ -787,15 +856,14 @@ const sprayVertex=`
       spread*=1.+stretch;
     }else if(burst>0.){
       dilution=.82*(1.-burst);
-    }else if(streak>0.0){
+    }else if(trailing){
       velocity=mat3(modelViewMatrix)*(velocity-cameraSpeed-cross(angularVelocity,center-cameraPosition));
       vec2 projected=velocity.xy+eye.xy*velocity.z/max(-eye.z,0.01);
       float lengthXY=length(projected);
       vec2 axis=lengthXY>0.001?projected/lengthXY:vec2(0.,1.);
       float exposure=min(.09,lengthXY*streak);
-      offset=vec2(axis.y,-axis.x)*offset.x+axis*position.y*(radius+exposure);
+      offset=vec2(axis.y,-axis.x)*(local.x*radius)+axis*local.y*(radius+exposure);
       dilution=inversesqrt(1.+exposure/max(.02,radius));
-      local=position.xy;
     }
     floorFade=1.;
     vec3 worldOffset=vec3(offset,0.)*mat3(viewMatrix);
@@ -811,7 +879,6 @@ const sprayVertex=`
       floorFade=(surface.z+shift.y-dot(surface.xy,shift.xz))/max(.036,radius*.26);
     }
     eye.xy+=offset;
-    float visible=smoothstep(fade.x,fade.y,-eye.z)*(1.0-smoothstep(58.0,90.0,-eye.z));
     vec3 pigment=tint.rgb;
     if(visible>0.){
       #ifdef WET_SPRAY
@@ -826,7 +893,11 @@ const sprayVertex=`
           clipWater=clipWater||rivalMist;
           if(rivalMist&&mountedView){
             float coverage=spread*abs(projectionMatrix[1][1])/-eye.z;
-            dilution*=1.-.62*smoothstep(.55,1.7,coverage);
+            // Once the eye passes into a wake, one billboard can blanket
+            // the entire glass. Hand its near-field contribution to the
+            // sampled windshield wash without hiding the more distant mist.
+            if(coverage>=2.){gl_Position=vec4(2.,2.,2.,1.);return;}
+            dilution*=1.-smoothstep(.55,2.,coverage);
           }
           #endif
           if(droplet)spread=reach;
@@ -853,7 +924,12 @@ const sprayVertex=`
         float daylight=rainExposure(center.xz);
         float facing=dot(normalize(center-cameraPosition),sunlight);
         float scatter=pow(max(0.,facing),5.);
-        pigment*=mix(ambientSpray,vec3(.87,.89,.91)+vec3(.57,.52,.44)*scatter,daylight);
+        vec3 sunlit=vec3(.87,.89,.91)+vec3(.57,.52,.44)*scatter;
+        #ifdef WET_SPRAY
+          sunlit*=waterLight(center.xz);
+          visible/=1.+rainLight[0].w*max(0.,-eye.z-3.);
+        #endif
+        pigment*=mix(ambientSpray,sunlit,daylight);
         #ifdef WET_SPRAY
           pigment+=vec3(.87,.027,.008)*glow.x+vec3(.63,.76,.83)*glow.y;
         #endif
@@ -872,8 +948,11 @@ const sprayVertex=`
         visible*=1.-smoothstep(.79,1.,cooling);
       }
     }
-    float alpha=mix(smoothstep(0.0,0.11,life)*(1.0-life)*(1.0-life),1.0-smoothstep(0.66,1.0,life),solid);
-    shade=vec4(pigment,tint.a*visible*alpha*dilution);
+    float opacity=tint.a*visible*alpha*dilution;
+    #ifdef WET_SPRAY
+      if(solid<.5)opacity/=1.+.5*opacity;
+    #endif
+    shade=vec4(pigment,opacity);
     gl_Position=projectionMatrix*eye;
   }`
 
@@ -919,6 +998,14 @@ const sprayFragment=`
     vec2 sides=max(tyreClearance.xy,tyreClearance.zw);
     float visibility=smoothstep(0.,1.,floorFade)*smoothstep(0.,1.,max(sides.x,sides.y));
     if(visibility<=0.)discard;
+    // Grain lies in [-1, 1]. Even its widest possible eddy cannot exceed
+    // this profile. Reject faint edges before the glass and turbulence work.
+    float radial=0.,edge=1.;
+    if(solid<.5||burst>0.){
+      radial=sqrt(distanceSq);
+      edge=1.-smoothstep(.84,1.,radial);
+      if(solid<.5&&shade.a*visibility*edge*(1.-smoothstep(0.,.96,radial*.87))<.0007)discard;
+    }
     #ifdef RAIN_GLASS
       if(mistChassis.w>.5){
         visibility*=smoothstep(0.,mix(.085,.014,solid),glassClearance(mistChassis.xyz));
@@ -934,11 +1021,11 @@ const sprayFragment=`
       mask=1.-smoothstep(.42,.78,length(local*vec2(1.68,1.02)));
     }else{
       float grain=sin(7.*local.x+cos(8.*local.y+eddy.x)+eddy.y)*cos(5.*local.y+sin(6.*local.x+eddy.y)+eddy.x);
-      float radius=sqrt(distanceSq)*(1.+grain*.13);
+      float radius=radial*(1.+grain*.13);
       mask=(1.-smoothstep(0.,.96,radius))*(.83+.17*grain);
     }
-    mask*=1.-smoothstep(.84,1.,sqrt(distanceSq));
-    gl_FragColor=vec4(shade.rgb,shade.a*mask*visibility);
+    if(mask<=0.)discard;
+    gl_FragColor=vec4(shade.rgb,shade.a*mask*visibility*edge);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }`
@@ -994,7 +1081,7 @@ function rainGlass(rig,uniforms){
 
 function particles(layer,capacity,settings,weather,glass,motion,path,tyres){
   const wet=settings.wet
-  const owners=new Uint8Array(capacity)
+  const owners=new Uint16Array(capacity)
   const volume=wet&&settings.race?new Float32Array(capacity):null
   const priority=settings.race?new Uint8Array(capacity):null
   const geometry=layer.own(new T.InstancedBufferGeometry())
@@ -1005,7 +1092,11 @@ function particles(layer,capacity,settings,weather,glass,motion,path,tyres){
   const origin=attribute('origin',4),speed=attribute('speed',4),timing=attribute('timing',4),tint=attribute('tint',4)
   const radiant=attribute('radiant',1),surface=attribute('surface',3)
   const attributes=[origin,speed,timing,tint,radiant,surface]
-  let scratch,retained
+  // The native particle pass reads these exact streaming buffers. Keep the
+  // three-float surface packed so hit tests and WebGL see the original data.
+  for(const buffer of attributes)buffer.trackParticleStream=true
+  const retained=new Uint16Array(capacity)
+  let scratch
   const clock={value:0}
   const uniforms={...weather,clock},defines=wet?{WET_SPRAY:1}:{}
   let sprayCover=null
@@ -1028,11 +1119,14 @@ function particles(layer,capacity,settings,weather,glass,motion,path,tyres){
     if(volume)defines.RIVAL_SPRAY=1
   }
   const material=layer.own(new T.ShaderMaterial({vertexShader:sprayVertex,fragmentShader:sprayFragment,uniforms,defines,transparent:true,depthWrite:false}))
+  material.rainEffect='spray'
   const mesh=new T.Mesh(geometry,material)
   motion.bind(mesh)
   mesh.visible=false;mesh.frustumCulled=false;mesh.renderOrder=2;layer.add(mesh)
   let cursor=0,written=0,end=0,mistEnd=0,reclaimAt=0,nextExpiry=Infinity,expired=0
-  let order,scores,ranked=false,focusX=0,focusZ=0,firstChange=capacity,lastChange=-1,pressure=0
+  const order=priority?new Uint16Array(capacity):null
+  const scores=priority?new Float32Array(capacity):null
+  let ranked=false,focusX=0,focusZ=0,firstChange=capacity,lastChange=-1,pressure=0
   const look=new T.Vector3()
   let cameraX=0,cameraZ=0,forwardX=0,forwardZ=0,washReach=0
   const ordinaryWeight=2
@@ -1090,8 +1184,6 @@ function particles(layer,capacity,settings,weather,glass,motion,path,tyres){
   }
   function replace(east,south,birth,duration,death,weight,velocityX,velocityZ,radius,streak,road){
     if(!ranked){
-      order??=new Uint16Array(capacity)
-      scores??=new Float32Array(capacity)
       expired=0
       for(let index=0;index<capacity;index++){
         const start=timing.getX(index),life=timing.getY(index),finish=start+life-Math.min(0,surface.getZ(index))
@@ -1127,7 +1219,6 @@ function particles(layer,capacity,settings,weather,glass,motion,path,tyres){
     const first=count===capacity?cursor:0
     const crowded=priority&&count>=capacity*.82
     reclaimAt=time+(crowded?.12:wet?.24:.48)
-    retained??=new Uint16Array(capacity)
     let live=0
     nextExpiry=Infinity;end=0;mistEnd=0
     for(let slot=0;slot<count;slot++){
@@ -1232,8 +1323,10 @@ function particles(layer,capacity,settings,weather,glass,motion,path,tyres){
 }
 
 const exposureShader=`
+  uniform vec4 rainSun[1];
   ${portalMask}
   ${vehicleMask}
+  ${rainLighting}
   uniform vec2 deckLimits;
   float deckDistance(vec2 point){
     float portal=portalDistance(point);
@@ -1268,9 +1361,12 @@ const exposureShader=`
 const splashVertex=`
   ${exposureShader}
   uniform float clock;
+  uniform float splashScale;
+  uniform vec3 velocity,angularVelocity;
   uniform vec2 roadLimits;
   varying float opacity;
   varying vec3 splashColor;
+  varying vec2 streakAxis;
   float hash(vec2 pos){
     vec3 key=fract(pos.xyx*vec3(.1031,.1030,.0973));
     key+=dot(key,key.yzx+33.33);
@@ -1278,7 +1374,13 @@ const splashVertex=`
   }
   void main(){
     gl_Position=vec4(2.,2.,2.,1.);gl_PointSize=1.;
-    vec2 cell=floor(cameraPosition.xz*2.7)+vec2(gl_VertexID%48,gl_VertexID/48)-24.;
+    // Each 144-point prefix adds one world-locked cell in every 4x4 tile.
+    // Cropping the draw range must not remove one side of the road.
+    int tier=gl_VertexID/144;
+    vec2 block=vec2(gl_VertexID%12,(gl_VertexID/12)%12)*4.;
+    vec2 phase=vec2((tier%2)*2+(tier/4)%2,((tier/2)%2)*2+tier/8);
+    vec2 base=floor(cameraPosition.xz*2.7)-24.;
+    vec2 cell=base+block+mod(phase-base,4.);
     vec2 offset=(cell+.5)/2.7-cameraPosition.xz;
     if(dot(offset,offset)>8.56*8.56)return;
     vec2 heightDepth=(cameraPosition.y-roadLimits)*viewMatrix[1].z;
@@ -1296,6 +1398,16 @@ const splashVertex=`
     vec2 point=(cell+center)/2.7;
     float visibility=1.-smoothstep(4.,8.5,distance(point,cameraPosition.xz));
     if(visibility<=0.)return;
+    // Only a bounded height range can contribute a splash. Clip the entire
+    // column before the road triangle search, including the arc's lateral drift.
+    float halfHeight=(roadLimits.y-roadLimits.x)*.5;
+    vec3 midpoint=vec3(point.x,roadLimits.x+halfHeight,point.y)-cameraPosition;
+    vec3 eyeCenter=mat3(viewMatrix)*midpoint;
+    vec3 extent=abs(viewMatrix[1].xyz)*(halfHeight+.08)+.036;
+    vec4 clip=projectionMatrix*vec4(eyeCenter,1.);
+    vec2 allowance=extent.xy*abs(vec2(projectionMatrix[0][0],projectionMatrix[1][1]))
+      +extent.z*(1.+abs(projectionMatrix[2].xy));
+    if(any(greaterThan(abs(clip.xy),vec2(clip.w)+allowance)))return;
     vec3 plane;
     if(!surfaceAt(point,plane))return;
     float daylight=smoothstep(-.85,.85,deckDistance(point));
@@ -1304,7 +1416,8 @@ const splashVertex=`
     if(visibility<=0.)return;
     vec3 contact=vec3(point.x,plane.z,point.y);
     float angle=strength*31.;
-    vec2 drift=vec2(cos(angle),sin(angle))*seconds*.23;
+    vec2 lateral=vec2(cos(angle),sin(angle))*.23;
+    vec2 drift=lateral*seconds;
     point+=drift;
     float height=plane.z+dot(drift,plane.xy)+.004+seconds*(launch-4.905*seconds);
     vec4 eye=viewMatrix*vec4(point.x,height,point.y,1.);
@@ -1315,27 +1428,61 @@ const splashVertex=`
     visibility*=vehicleExposure(contact,true,true,glow);
     if(visibility<=0.)return;
     glow*=.78+.22*cos(angle+life*4.7);
-    splashColor=vec3(.80,.89,1.)+vec3(.88,.037,.016)*glow.x+vec3(.62,.76,.87)*glow.y;
+    splashColor=vec3(.80,.89,1.)*waterLight(point)+vec3(.88,.037,.016)*glow.x+vec3(.62,.76,.87)*glow.y;
+    visibility*=rainSun[0].w;
     visibility*=1.+min(1.12,.81*glow.x+glow.y);
-    gl_PointSize=clamp(8./-eye.z,1.4,4.5);
-    opacity=visibility*(.12+.25*strength)*(1.-smoothstep(.45,1.,life));
+    // Project the short ballistic arc in the moving camera's frame. The
+    // motion exposure stays constant as the refresh rate changes.
+    vec3 relative=vec3(point.x,height,point.y)-cameraPosition;
+    vec3 drop=vec3(lateral.x,launch-9.81*seconds+dot(plane.xy,lateral),lateral.y);
+    vec3 motion=mat3(viewMatrix)*(drop-velocity-cross(angularVelocity,relative));
+    vec2 projectedSpeed=motion.xy+eye.xy*motion.z/-eye.z;
+    float rate=length(projectedSpeed);
+    float stretch=1.+min(1.35,rate*.035);
+    streakAxis=projectedSpeed/max(.001,rate)*sqrt(stretch*stretch-1.);
+    gl_PointSize=clamp(8./-eye.z,1.4,4.5)*splashScale*stretch;
+    opacity=visibility*(.12+.25*strength)*(1.-smoothstep(.45,1.,life))/stretch;
     gl_Position=projected;
   }`
 
-function rainSplashes(layer,uniforms){
-  const geometry=layer.own(new T.BufferGeometry())
-  geometry.setAttribute('position',new T.BufferAttribute(new Float32Array(48*48*3),3))
+// Rain moves in front of the road. Its opacity must not rewrite the water
+// depth stored in the reflection pass's alpha channel. Mirror, cubemap and
+// canvas renders still use the usual source-over equation for all channels.
+function preserveWetRoad(material){
+  material.blendSrcAlpha=T.ZeroFactor
+  material.blendDstAlpha=T.OneFactor
+  material.onBeforeRender=renderer=>{
+    const masked=renderer?.getRenderTarget?.()?.texture?.userData?.wetRoadMask
+    material.blending=masked?T.CustomBlending:T.NormalBlending
+  }
+}
+function rainSplashes(layer,uniforms,native){
+  const geometry=layer.own(native?new T.InstancedBufferGeometry():new T.BufferGeometry())
+  if(native){
+    // WebGPU points cover one pixel. Expand the same ballistic impacts in clip space.
+    geometry.setAttribute('position',new T.Float32BufferAttribute([-1,-1,0,1,-1,0,-1,1,0,1,1,0],3))
+    geometry.setIndex([0,1,2,2,1,3])
+    geometry.instanceCount=48*48
+    uniforms.splashViewport={value:new T.Vector2(1,1)}
+  }else geometry.setAttribute('position',new T.BufferAttribute(new Float32Array(48*48*3),3))
   const material=layer.own(new T.ShaderMaterial({uniforms,defines:{WET_SPRAY:1},transparent:true,depthWrite:false,vertexShader:splashVertex,fragmentShader:`
     varying float opacity;
     varying vec3 splashColor;
+    varying vec2 streakAxis;
     void main(){
-      vec2 local=gl_PointCoord*2.-1.;
-      gl_FragColor=vec4(splashColor,opacity*(1.-smoothstep(.15,1.,dot(local,local))));
+      vec2 local=(gl_PointCoord-.5)*vec2(2.,-2.);
+      float side=dot(local,vec2(-streakAxis.y,streakAxis.x));
+      float radiusSq=dot(local,local)+side*side;
+      gl_FragColor=vec4(splashColor,opacity*(1.-smoothstep(.15,1.,radiusSq)));
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
     }`}))
-  const mesh=new T.Points(geometry,material)
-  mesh.frustumCulled=false;mesh.renderOrder=2;layer.add(mesh)
+  preserveWetRoad(material)
+  material.rainEffect='splash'
+  const mesh=native?new T.Mesh(geometry,material):new T.Points(geometry,material)
+  // Road impacts lie behind airborne spray. Keep them ordered regardless
+  // of the stale local bounds of these shader-positioned geometries.
+  mesh.frustumCulled=false;mesh.renderOrder=1.5;layer.add(mesh)
   return mesh
 }
 
@@ -1368,12 +1515,15 @@ function bodySections(rig,car,sections){
   }
 }
 
-function atmosphere(scene,path,rig,opponents){
-  const vehicles={value:Array.from({length:6},()=>new T.Vector4())},roadPlane={value:Array.from({length:6},()=>new T.Vector4())}
-  const suspension={value:Array.from({length:6},()=>new T.Vector4(1,0,1,0))}
-  const wheelState={value:Array.from({length:24},()=>new T.Vector3())}
-  const rotorLight={value:Array.from({length:24},()=>new T.Vector4(0,0,0,0))}
-  const rotorGain={value:Array.from({length:6},()=>new T.Vector4(0,0,0,0))}
+function atmosphere(scene,path,rig,opponents,native){
+  // WebGPU's vehicle mask covers the full grid. WebGL has a fixed six-car
+  // vertex uniform budget, so prioritise the closest spray occluders there.
+  const slots=native?driverCount:6
+  const vectors=(count=slots)=>({value:Array.from({length:count},()=>new T.Vector4(0,0,0,0))})
+  const vehicles=vectors(),roadPlane=vectors()
+  const suspension={value:Array.from({length:slots},()=>new T.Vector4(1,0,1,0))}
+  const wheelState={value:Array.from({length:slots*4},()=>new T.Vector3())}
+  const rotorLight=vectors(slots*4),rotorGain=vectors()
   const discCache=new WeakMap()
   function brakeDiscs(model){
     if(!model?.root)return null
@@ -1391,22 +1541,48 @@ function atmosphere(scene,path,rig,opponents){
     return discs
   }
   const roofline={value:Array.from({length:17},()=>new T.Vector4())}
-  const endCompression={value:Array.from({length:6},()=>new T.Vector4(0,0,0,0))}
+  const endCompression=vectors()
   let fittedCar
-  const carSize={value:new T.Vector3()},carCount={value:0},brakeGlow={value:Array.from({length:6},()=>new T.Vector2())}
+  const carSize={value:new T.Vector3()},carCount={value:0},brakeGlow={value:Array.from({length:slots},()=>new T.Vector2())}
   const openFront={value:new T.Vector4(0,0,0,0)},openRear={value:new T.Vector4(0,0,0,0)}
-  const lampShape={value:Array.from({length:18},()=>new T.Vector4(0,0,0,0))}
-  const lampHeight={value:Array.from({length:6},()=>new T.Vector3())},center=new T.Vector3()
-  const headlights={value:Array.from({length:12},()=>new T.Vector4(0,0,0,0))}
-  const beamShape={value:Array.from({length:6},()=>new T.Vector4(0,0,0,0))}
-  const beamAxis={value:Array.from({length:6},()=>new T.Vector4(0,0,1,0))}
-  const headTilt={value:Array.from({length:6},()=>new T.Vector4(0,0,0,0))}
-  const tailTilt={value:Array.from({length:6},()=>new T.Vector4(0,0,0,0))}
+  const lampShape=vectors(slots*3)
+  const lampHeight={value:Array.from({length:slots},()=>new T.Vector3())},center=new T.Vector3()
+  const headlights=vectors(slots*2),beamShape=vectors()
+  const beamAxis={value:Array.from({length:slots},()=>new T.Vector4(0,0,1,0))}
+  const headTilt=vectors(),tailTilt=vectors()
   const level=new T.Vector4(0,0,0,0)
   const entrance={value:new T.Vector4(0,0,0,0)},exitPlane={value:new T.Vector4(0,0,0,0)}
   const deckLimits={value:new T.Vector2()}
   const sunlight={value:scene.userData.sunOffset?.clone().normalize()??new T.Vector3(0,1,0)}
   const ambientSpray={value:path.track.id==='MC'?new T.Vector3(.38,.34,.28):new T.Vector3(.59,.64,.71)}
+  // Single-row columns use the same weather table in the node material and
+  // native compute path. The fourth components hold extinction and exposure.
+  const rainLight={value:[new T.Vector4(1,1,1,0)]},rainSun={value:[new T.Vector4(0,1,0,1)]}
+  const rainPatch={value:[new T.Vector4(1,1,1,1)]}
+  function illuminateWater(sim){
+    const sky=scene.userData.driveSky,light=rainLight.value[0],sun=rainSun.value[0]
+    const fog=clamp(sim.fogDensity??sim.settings.fogDensity??(sim.settings.fog?1:0))
+    const rain=clamp(sim.rainfall??sim.settings.rainfall??1)
+    light.w=fog*.017+rain*.0025
+    if(sky?.diffuse?.length>=3&&sky.horizon?.length>=3){
+      const diffuse=.64*(scene.environmentIntensity??1),horizon=.36*(scene.backgroundIntensity??1)
+      for(let i=0;i<3;i++){
+        const energy=Math.max(0,sky.diffuse[i]*diffuse+sky.horizon[i]*horizon)
+        light.setComponent(i,.13+1.45*energy/(.48+energy))
+      }
+    }else light.set(1,1,1,light.w)
+    // The sky already includes the mean cloud cover. Apply only the local
+    // contrast, sharing four samples across rain, impacts and spray.
+    const patch=rainPatch.value[0]
+    for(let i=0;i<4;i++){
+      const x=sim.x+(i&1?28:-28),z=sim.z+(i&2?28:-28)
+      patch.setComponent(i,sampleCloudLight(scene,x,z,sim.y))
+    }
+    const mean=(patch.x+patch.y+patch.z+patch.w)*.25
+    patch.multiplyScalar(1.8).addScalar(1-1.8*mean)
+    if(scene.userData.sunOffset)sunlight.value.copy(scene.userData.sunOffset).normalize()
+    sun.set(sunlight.value.x,sunlight.value.y,sunlight.value.z,sun.w)
+  }
   let cover=null
   function transformLamps(body,lamps,buffer,offset){
     for(let slot=0;slot<lamps.length;slot++){
@@ -1415,7 +1591,17 @@ function atmosphere(scene,path,rig,opponents){
       buffer.value[offset+slot].set(center.x,center.y+.008,center.z,source.w)
     }
   }
-  function lamps(index,model,braking,damage){
+  const beamForward=new T.Vector3(),beamAim=new T.Vector2(),beamDirection=new T.Vector3()
+  function setHeadSlope(target,slot,model,yaw,pitch,vehicle,plane,cosine,sine){
+    beamDirection.set(yaw,pitch,-1).applyQuaternion(model.root.quaternion)
+    const {x,y,z}=beamDirection
+    const ahead=Math.max(.001,x*vehicle.w-z*vehicle.z)
+    const across=(x*vehicle.z+z*vehicle.w)/ahead
+    const height=(y-plane.x*x-plane.y*z)/ahead
+    target.setComponent(slot,across*cosine+height*sine)
+    target.setComponent(slot+1,-across*sine+height*cosine)
+  }
+  function lamps(index,model,braking,damage,driver,station,sim){
     const glow=brakeGlow.value[index],offset=index*3,heights=lampHeight.value[index]
     if(!model){
       beamShape.value[index].copy(level)
@@ -1432,9 +1618,16 @@ function atmosphere(scene,path,rig,opponents){
       const lateral=Math.max(.001,Math.hypot(frame[0],frame[1])),depth=Math.max(.001,frame[10])
       beamAxis.value[index].set(frame[8]/depth,frame[9]/depth,frame[0]/lateral,frame[1]/lateral)
       const head=headLamps(model.body)
-      const output=!openFront.value.x&&head.lens?.visible&&head.lens.material.visible?head.lens.material.color.b:0
+      const output=head.lens?.visible&&head.lens.material.visible?
+        clamp(headlightFlux(path.track,sim.settings,driver,station,sim)/116,0,2):0
       const beam=head.lens?.material.userData.headLight
-      headTilt.value[index].copy(head.lens?.material.userData.beamTilt??level)
+      beamForward.set(0,0,-1).applyQuaternion(model.root.quaternion)
+      dippedHeadlightAim(beamAim,path,station,beamForward,driver,model.body.rotation.x)
+      const tilt=head.lens?.material.userData.beamTilt??level
+      const cosine=frame[0]/lateral,sine=frame[1]/lateral
+      const slopes=headTilt.value[index],vehicle=vehicles.value[index],plane=roadPlane.value[index]
+      setHeadSlope(slopes,0,model,beamAim.x-.045+tilt.x,beamAim.y+tilt.y,vehicle,plane,cosine,sine)
+      setHeadSlope(slopes,2,model,beamAim.x+.045+tilt.z,beamAim.y+tilt.w,vehicle,plane,cosine,sine)
       beamShape.value[index].set(head.heights.x,head.heights.y,output*(beam?.x??1),output*(beam?.y??1))
       transformLamps(model.body,head.lamps,headlights,index*2)
       const {lens,lamps,heights:extent}=tailLamps(model.body)
@@ -1455,8 +1648,28 @@ function atmosphere(scene,path,rig,opponents){
   }
   const worldToChassis={value:new T.Matrix4()}
   const fallbackTranslation=rig?.root?null:new T.Matrix4()
+  const nearest=new Uint8Array(slots),distances=new Float64Array(slots)
+  function selectRivals(sim){
+    let count=0
+    for(let i=0;i<sim.rivals.length;i++){
+      const {road,side}=sim.rivals[i]
+      const distance=(road.x+side*road.rx-sim.x)**2+(road.z+side*road.rz-sim.z)**2
+      if(distance>36**2)continue
+      let rank=count+1
+      while(rank>1&&distance<distances[rank-1]){
+        if(rank<slots){distances[rank]=distances[rank-1];nearest[rank]=nearest[rank-1]}
+        rank--
+      }
+      if(rank<slots){
+        distances[rank]=distance;nearest[rank]=i+1
+        if(count<slots-1)count++
+      }
+    }
+    return count
+  }
   function update(sim){
     const chassis=rig?.body??rig?.root
+    if(sim.settings.wet)illuminateWater(sim)
     if(chassis){
       chassis.updateWorldMatrix(true,false)
       worldToChassis.value.copy(chassis.matrixWorld).invert()
@@ -1474,10 +1687,13 @@ function atmosphere(scene,path,rig,opponents){
       }
     }
     let count=0
-    for(let slot=0;slot<=sim.rivals.length;slot++){
+    const crowded=sim.rivals.length>=slots
+    const limit=crowded?selectRivals(sim):sim.rivals.length
+    for(let i=0;i<=limit;i++){
+      const slot=crowded?nearest[i]:i
       const body=slot?sim.rivals[slot-1]:sim,road=body.road
       const east=slot?road.x+body.side*road.rx:sim.x,south=slot?road.z+body.side*road.rz:sim.z
-      if((east-sim.x)**2+(south-sim.z)**2>36**2)continue
+      if(!crowded&&(east-sim.x)**2+(south-sim.z)**2>36**2)continue
       const yaw=slot?road.yaw+body.heading:sim.yaw
       vehicles.value[count].set(east,south,Math.cos(yaw),Math.sin(yaw))
       roadPlane.value[count].set(road.grade*road.rz-road.bank*road.rx,-road.grade*road.rx-road.bank*road.rz,slot?road.y-road.bank*body.side:sim.y,(body.heave||0)+.008)
@@ -1501,9 +1717,9 @@ function atmosphere(scene,path,rig,opponents){
       }
       const damage=sim.settings.damage===false?null:body.damage
       endCompression.value[count].copy(damage?.total?model?.body?.userData?.endCompression??level:level)
-      if(sim.settings.wet)lamps(count,model,slot?body.braking:sim.brake>.08,damage)
+      if(sim.settings.wet)lamps(count,model,slot?body.braking:sim.brake>.08,damage,
+        body,slot?(body.distance??body.progress):sim.progress,sim)
       count++
-      if(count===vehicles.value.length)break
     }
     carCount.value=count
     const span=coveredSection(path.track,sim.progress)
@@ -1517,21 +1733,40 @@ function atmosphere(scene,path,rig,opponents){
       entrance.value.set(0,0,0,0);exitPlane.value.set(0,0,0,0)
     }
   }
-  return {update,uniforms:{entrance,exitPlane,deckLimits,sunlight,ambientSpray,vehicles,roadPlane,suspension,wheelState,rotorLight,rotorGain,carSize,roofline,endCompression,openFront,openRear,carCount,brakeGlow,lampShape,lampHeight,headlights,beamShape,beamAxis,headTilt,tailTilt,worldToChassis}}
+  return {update,uniforms:{entrance,exitPlane,deckLimits,sunlight,ambientSpray,rainLight,rainSun,rainPatch,vehicles,roadPlane,suspension,wheelState,rotorLight,rotorGain,carSize,roofline,endCompression,openFront,openRear,carCount,brakeGlow,lampShape,lampHeight,headlights,beamShape,beamAxis,headTilt,tailTilt,worldToChassis}}
 }
 
-function rainfall(layer,path,low,weather,edgeAt,motion){
+// The native sort works in 1024-entry runs. A tier adds 192 streaks and
+// 144 impacts. Stop one tier earlier when it alone would open another run.
+// At the lowest adaptive setting both passes then avoid the merge entirely.
+const nativeRainTiers=[0,1,2,3,4,5,5,7,7,9,10,10,12,13,14,14,16]
+
+function rainfall(layer,path,low,weather,edgeAt,motion,native,settings){
   const geometry=layer.own(new T.InstancedBufferGeometry())
   const count=low?1024:3072,seeds=new Float32Array(count*4)
-  for(let index=0;index<seeds.length;index++)seeds[index]=Math.random()
-  geometry.setAttribute('position',new T.Float32BufferAttribute([-2,-1,0,2,-1,0,0,3,0],3))
+  // Every fourth full-detail layer fills a second, more distant shell.
+  // Its X seed carries a whole extra tile so no new attribute is needed.
+  // The larger tile is exactly twice as wide. Wrapping motion at 80 m
+  // then keeps both shells in world space, including in reflected views.
+  const across=low?4:8,vertical=low?4:3
+  for(let i=0;i<count;i++){
+    const distant=!low&&Math.floor(i/192)%4===3
+    seeds[i*4]=(distant?1:0)+(i%across+Math.random())/across
+    seeds[i*4+1]=(Math.floor(i/across)%vertical+Math.random())/vertical
+    seeds[i*4+2]=(Math.floor(i/(across*vertical))%across+Math.random())/across
+    seeds[i*4+3]=Math.random()
+  }
+  // The streak's two parabolic falloffs have support only within [-1, 1].
+  geometry.setAttribute('position',new T.Float32BufferAttribute([-1,-1,0,1,-1,0,-1,1,0,1,1,0],3))
+  geometry.setIndex([0,1,2,2,1,3])
   geometry.setAttribute('shower',new T.InstancedBufferAttribute(seeds,4))
+  geometry.attributes.shower.trackParticleStream=true
   geometry.instanceCount=count
-  const uniforms={...weather,clock:{value:0},velocity:weather.cameraSpeed,roadLimits:{value:new T.Vector2()},
-    drift:{value:new T.Vector3()},variation:{value:new T.Vector2()},nearFade:{value:1.8},
+  const uniforms={...weather,clock:{value:0},velocity:weather.cameraSpeed,roadLimits:{value:new T.Vector2()},splashScale:{value:1},
+    drift:{value:new T.Vector3()},variation:{value:new T.Vector2()},cameraCell:{value:new T.Vector3()},nearFade:{value:1.8},
     roadBounds:{value:Array.from({length:4},()=>new T.Vector4())},
     edges:{value:Array.from({length:34},()=>new T.Vector3())}}
-  const splashes=low?null:rainSplashes(layer,uniforms)
+  const splashes=low?null:rainSplashes(layer,uniforms,native)
   const defines=low?{}:{WET_SPRAY:1}
   if(weather.windscreen)defines.RAIN_GLASS=1
   const material=layer.own(new T.ShaderMaterial({uniforms,defines,transparent:true,depthWrite:false,vertexShader:`
@@ -1539,6 +1774,7 @@ function rainfall(layer,path,low,weather,edgeAt,motion){
     ${frustumMask}
     attribute vec4 shower;
     uniform vec3 drift;
+    uniform vec3 cameraCell;
     uniform vec2 variation;
     uniform vec2 roadLimits;
     uniform vec3 velocity;
@@ -1548,33 +1784,43 @@ function rainfall(layer,path,low,weather,edgeAt,motion){
       uniform mat4 worldToChassis;
       varying vec4 rainChassis;
     #endif
-    varying float opacity;
+    varying vec2 exposureProfile;
     varying vec3 rainColor;
     varying float clearance;
     varying vec2 portalGap;
     varying vec2 local;
     void main(){
-      vec3 extent=vec3(40.,22.,40.);
+      bool distant=shower.x>=1.;
+      vec3 extent=distant?vec3(80.,22.,80.):vec3(40.,22.,40.);
+      float reach=distant?38.4:19.7;
+      float minimum=distant?14.:nearFade;
       float band=floor(shower.w*128.);
       vec3 wind=vec3(${rainfallWind.east}+.63*(band/127.-.5),-6.5-2.31*band/127.,${rainfallWind.south});
       vec3 travel=drift+vec3(mod(variation*band,extent.xy),0.);
-      vec3 relative=mod(shower.xyz*extent+travel-mod(cameraPosition,extent),extent)-extent*.5;
+      vec3 relative=mod(shower.xyz*extent+travel-cameraCell,extent)-extent*.5;
       vec3 eye=mat3(viewMatrix)*relative;
-      float distanceToEye=length(relative);
-      float visibility=smoothstep(nearFade,nearFade+1.8,distanceToEye)*(1.-smoothstep(12.5,19.7,distanceToEye));
+      float distanceSq=dot(relative,relative);
+      if(eye.z>=-.5||abs(relative.y)>=10.9||distanceSq>=reach*reach||distanceSq<=minimum*minimum||outsideView(eye,.32)){
+        gl_Position=vec4(2.,2.,2.,1.);return;
+      }
+      float distanceToEye=sqrt(distanceSq);
+      float visibility=distant?smoothstep(14.,21.,distanceToEye)*(1.-smoothstep(27.,38.4,distanceToEye)):
+        smoothstep(nearFade,nearFade+1.8,distanceToEye)*(1.-smoothstep(12.5,19.7,distanceToEye));
       visibility*=1.-smoothstep(8.5,10.9,abs(relative.y));
       visibility*=smoothstep(.5,1.12,-eye.z);
-      if(visibility<=0.||outsideView(eye,.31)){gl_Position=vec4(2.,2.,2.,1.);return;}
       vec3 center=cameraPosition+relative;
       float portal=deckDistance(center.xz);
       bool finiteDeck=deckLimits.x>0.;
-      if(portal<-.85-.31&&(!finiteDeck||center.y<deckLimits.y-.31)){gl_Position=vec4(2.,2.,2.,1.);return;}
+      if(portal<-.85-.32&&(!finiteDeck||center.y<deckLimits.y-.32)){gl_Position=vec4(2.,2.,2.,1.);return;}
       vec3 plane;
       bool onTrack=center.y<roadLimits.y+.42&&surfaceAt(center.xz,plane);
-      if(onTrack&&center.y-plane.z<-.31*length(vec3(plane.xy,1.))){
+      if(onTrack&&center.y-plane.z<-.32*length(vec3(plane.xy,1.))){
         gl_Position=vec4(2.,2.,2.,1.);return;
       }
-      rainColor=vec3(.74,.84,.95);
+      float facing=max(0.,dot(relative,rainSun[0].xyz)/distanceToEye);
+      float halo=facing*facing;
+      rainColor=(vec3(.74,.84,.95)+vec3(.52,.47,.39)*halo*halo*facing)*waterLight(center.xz);
+      visibility*=rainSun[0].w/(1.+rainLight[0].w*distanceToEye);
       bool clipPlayer=false;
       #ifdef RAIN_GLASS
         rainChassis=vec4(0.);
@@ -1607,7 +1853,7 @@ function rainfall(layer,path,low,weather,edgeAt,motion){
         if(clipPlayer)rainChassis.xyz+=mat3(worldToChassis)*shift;
       #endif
       portalGap=vec2(portal,-1.);
-      if(portal<=.85+.31){
+      if(portal<=.85+.32){
         portalGap.x=deckDistance(center.xz+shift.xz);
         if(finiteDeck)portalGap.y=center.y+shift.y-deckLimits.y;
       }
@@ -1617,20 +1863,24 @@ function rainfall(layer,path,low,weather,edgeAt,motion){
       }
       eye.xy+=offset;
       local=position.xy;
-      opacity=visibility*(.10+.13*shower.w)*min(1.,.007/radius)*min(1.,.105/trail);
+      float opacity=visibility*(.10+.13*shower.w)*min(1.,(distant?.014:.007)/radius)*min(1.,.105/trail);
+      // Bias a fast streak toward its moving tip without changing the
+      // integrated alpha of the symmetric falloff along its length.
+      exposureProfile=vec2(opacity,opacity*.34*smoothstep(1.,9.,trail/radius));
       gl_Position=projectionMatrix*vec4(eye,1.);
     }`,fragmentShader:`
     #ifdef RAIN_GLASS
       ${glassMask}
       varying vec4 rainChassis;
     #endif
-    varying float opacity;
+    varying vec2 exposureProfile;
     varying vec3 rainColor;
     varying float clearance;
     varying vec2 portalGap;
     varying vec2 local;
     void main(){
       vec2 shape=max(vec2(0.),1.-local*local);
+      float opacity=exposureProfile.x+local.y*exposureProfile.y;
       float alpha=opacity*shape.x*shape.y*smoothstep(.015,.15,clearance);
       alpha*=max(smoothstep(-.85,.85,portalGap.x),smoothstep(0.,.12,portalGap.y));
       #ifdef RAIN_GLASS
@@ -1640,11 +1890,42 @@ function rainfall(layer,path,low,weather,edgeAt,motion){
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
     }`}))
+  preserveWetRoad(material)
+  material.rainEffect='rain'
   const mesh=new T.Mesh(geometry,material)
   motion.bind(mesh)
   mesh.frustumCulled=false;mesh.renderOrder=3;layer.add(mesh)
   const applyMotion=mesh.onBeforeRender,seat=new T.Vector3()
-  let anchor,rainClock,vehicleIndex
+  let anchor,rainClock,vehicleIndex,lastTiers
+  // Skip an entire weather draw only if both portal planes enclose the
+  // camera's whole cloud, including the feather and maximum streak length.
+  // A finite bridge can have rain beside it or on its upper deck. Keep its
+  // per-particle tests. Mirrors and cube faces have independent draw ranges.
+  function coverCull(object){
+    const buffer=object.geometry,restoreMotion=object.onAfterRender
+    let previousCount,previousInstances
+    object.onAfterRender=()=>{
+      if(previousCount!==undefined){
+        buffer.drawRange.count=previousCount
+        if(buffer.isInstancedBufferGeometry)buffer.instanceCount=previousInstances
+        previousCount=undefined
+      }
+      restoreMotion()
+    }
+    return (camera,reach)=>{
+      const start=uniforms.entrance.value,finish=uniforms.exitPlane.value
+      if(uniforms.deckLimits.value.x>0||start.z*start.z+start.w*start.w<.5)return false
+      const position=camera.matrixWorld.elements,x=position[12],z=position[14]
+      if((x-start.x)*start.z+(z-start.y)*start.w<=reach||
+         (finish.x-x)*finish.z+(finish.y-z)*finish.w<=reach)return false
+      previousCount=buffer.drawRange.count
+      previousInstances=buffer.instanceCount
+      buffer.drawRange.count=0
+      if(buffer.isInstancedBufferGeometry)buffer.instanceCount=0
+      return true
+    }
+  }
+  const shelteredRain=coverCull(mesh)
   function centerRain(renderer,scene,camera){
     if(vehicleIndex===undefined)return
     const position=camera.matrixWorld.elements,point=path.get(vehicleIndex)
@@ -1672,37 +1953,81 @@ function rainfall(layer,path,low,weather,edgeAt,motion){
       uniforms.roadLimits.value.set(lowY,highY+.064)
     }
   }
-  if(splashes)splashes.onBeforeRender=centerRain
+  if(splashes){
+    motion.bind(splashes)
+    const shelteredSplashes=coverCull(splashes)
+    const viewport=new T.Vector4()
+    splashes.onBeforeRender=(renderer,scene,camera)=>{
+      if(shelteredSplashes(camera,9.5))return
+      applyMotion(renderer,scene,camera)
+      centerRain(renderer,scene,camera)
+      if(native){
+        const target=renderer.getRenderTarget()
+        if(target)viewport.copy(target.viewport)
+        else renderer.getViewport(viewport).multiplyScalar(renderer.getPixelRatio())
+        uniforms.splashViewport.value.set(Math.max(1,viewport.z),Math.max(1,viewport.w))
+      }else renderer.getCurrentViewport(viewport)
+      const height=viewport.w
+      // Match the original sprite diameter at 1080p with a 64-degree lens.
+      uniforms.splashScale.value=clamp(height*Math.abs(camera.projectionMatrix.elements[5])/1728,1,3)
+    }
+  }
   mesh.onBeforeRender=(renderer,scene,camera)=>{
+    if(shelteredRain(camera,!low&&lastTiers>=4?40:21))return
     applyMotion(renderer,scene,camera)
     centerRain(renderer,scene,camera)
+    // Each cube face and mirror has its own world origin. Wrap once per draw
+    // using the same precision as the cameraPosition uniform in the shader.
+    const position=camera.matrixWorld.elements
+    const x=Math.fround(position[12]),y=Math.fround(position[13]),z=Math.fround(position[14])
+    uniforms.cameraCell.value.set(x-80*Math.floor(x/80),y-22*Math.floor(y/22),z-80*Math.floor(z/80))
     uniforms.nearFade.value=1.8
     if(uniforms.mountedView.value&&uniforms.openFront.value.x<=0&&uniforms.windscreen?.value[4].x>0){
       seat.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(uniforms.worldToChassis.value)
       const middle=uniforms.windscreen.value[2],across=clamp(seat.x/middle.z,-1,1)
       uniforms.nearFade.value=clamp(seat.z-middle.y-middle.w*across*across,.52,1.8)
     }
+    // The cabin already has moving droplets on the glass. Let the first
+    // outdoor streak fade in beyond the windscreen. A 27 cm half-streak
+    // projects to 30% of the view at 0.9 times the focal scale. Measured
+    // driver displays have a narrower view than the normal road camera.
+    if(motion.inCabin&&uniforms.mountedView.value){
+      const focal=Math.abs(camera.projectionMatrix.elements[5])
+      uniforms.nearFade.value=Math.max(uniforms.nearFade.value,Math.min(3.6,.9*focal))
+    }
   }
   function reset(){
-    vehicleIndex=anchor=rainClock=undefined
+    vehicleIndex=anchor=rainClock=lastTiers=undefined
     mesh.visible=false
     if(splashes)splashes.visible=false
   }
   function update(sim){
-    if(vehicleIndex===undefined){
-      mesh.visible=true
-      if(splashes)splashes.visible=true
+    // Keep a stable prefix of the same 3D rain field when the frame budget
+    // changes. Compensate exposure without turning sparse drops into lines.
+    const amount=clamp(sim.rainfall??settings.rainfall??1)
+    const target=Math.ceil(16*Math.sqrt(amount)*clamp(settings.reflectionScale??1,.35,1))
+    const tiers=native&&!low?nativeRainTiers[target]:target
+    uniforms.rainSun.value[0].w=tiers?Math.min(1.7,amount*16/tiers):0
+    if(tiers!==lastTiers){
+      lastTiers=tiers
+      mesh.visible=tiers>0
+      geometry.instanceCount=tiers*(count/16)
+      if(splashes){
+        splashes.visible=tiers>0
+        if(native)splashes.geometry.instanceCount=tiers*144
+        else splashes.geometry.setDrawRange(0,tiers*144)
+      }
     }
     vehicleIndex=sim.index
     const seconds=sim.clock
     if(seconds===rainClock)return
     rainClock=seconds
     uniforms.clock.value=seconds*1.85%256
-    uniforms.drift.value.set((rainfallWind.east-.315)*seconds%40,-6.5*seconds%22,rainfallWind.south*seconds%40)
-    uniforms.variation.value.set(.63*seconds/127%40,-2.31*seconds/127%22)
+    uniforms.drift.value.set((rainfallWind.east-.315)*seconds%80,-6.5*seconds%22,rainfallWind.south*seconds%80)
+    uniforms.variation.value.set(.63*seconds/127%80,-2.31*seconds/127%22)
   }
   reset()
-  return {update,reset}
+  return {update,reset,layers:splashes?[mesh,splashes]:[mesh]}
 }
 
 const motionInterval=.15+1e-8
@@ -1733,7 +2058,7 @@ function cameraMotion(path,uniforms){
     uniforms.mountedView.value=false
     if(camera===primary){
       speed.set(0,0,0);turn.set(0,0,0)
-    }else if(renderer.getRenderTarget()?.isWebGLCubeRenderTarget){
+    }else if(renderer.getRenderTarget()?.isWebGLCubeRenderTarget||renderer.getRenderTarget()?.isCubeRenderTarget){
       speed.copy(vehicleSpeed);turn.set(0,0,0)
     }else{
       offset.setFromMatrixPosition(camera.matrixWorld)
@@ -1779,7 +2104,7 @@ function cameraMotion(path,uniforms){
   function bind(mesh){
     mesh.onBeforeRender=beforeRender;mesh.onAfterRender=restore
   }
-  return {update,bind}
+  return {update,bind,get inCabin(){return mode===1}}
 }
 
 function effectLayer(){
@@ -1796,21 +2121,30 @@ function effectLayer(){
   }
 }
 
-export function effects(scene,path,settings,rig,opponents=[]){
+export function effects(scene,path,settings,rig,opponents=[],renderer){
   const layer=effectLayer()
   try{
-    const system=createEffects(layer,scene,path,settings,rig,opponents)
+    const system=createEffects(layer,scene,path,settings,rig,opponents,renderer?.isWebGPURenderer)
     layer.mount(scene)
-    return effectController(layer,system)
+    const volume=weatherInputs.get(scene)
+    if(volume){
+      volume.vehicles=[rig,...opponents]
+      volume.roadHeight=system.roadHeight
+      layer.own({dispose(){delete volume.vehicles;delete volume.sim;delete volume.roadHeight}})
+    }
+    return effectController(layer,system,volume)
   }catch(error){
     layer.dispose()
     throw error
   }
 }
 
-function effectController(layer,system){
+function effectController(layer,system,volume){
   return {
-    update(sim,view,elapsed){system?.update(sim,view,elapsed)},
+    update(sim,view,elapsed){
+      if(volume)volume.sim=sim
+      system?.update(sim,view,elapsed)
+    },
     deckHeight(index,east,south,fallback){return system.roadHeight(index,east,south,fallback+.009,null,true)-.009},
     surfaceHeight(index,east,south,fallback){return system.roadHeight(index,east,south,fallback+.009,null,false)-.009},
     reset(sim){system?.reset(sim)},
@@ -1823,16 +2157,27 @@ function effectController(layer,system){
   }
 }
 
-function createEffects(layer,scene,path,settings,rig,opponents){
+function createEffects(layer,scene,path,settings,rig,opponents,native){
   if(scene.userData.spectatorZones)path.spectatorZones=scene.userData.spectatorZones
   const low=settings.quality<1,scale=low?0.62:1
-  const weather=atmosphere(scene,path,rig,opponents)
+  const weather=atmosphere(scene,path,rig,opponents,native)
   const glass=settings.wet?rainGlass(rig,weather.uniforms):null
   const motion=cameraMotion(path,weather.uniforms)
   const {roadHeight,edgeAt}=roadContact(path,settings.quality)
-  const ground=rig?.root?groundProjection(rig.root,roadHeight):null
-  const rivalGround=opponents.map(model=>groundProjection(model.root,roadHeight))
-  const rain=settings.wet?rainfall(layer,path,low,weather.uniforms,edgeAt,motion):null
+  const ground=rig?.root?groundProjection(rig.root,roadHeight,true):null
+  const rivalGround=opponents.map(model=>groundProjection(model.root,roadHeight,true))
+  const rain=settings.wet?rainfall(layer,path,low,weather.uniforms,edgeAt,motion,native,settings):null
+  if(rain){
+    // Auxiliary reflection passes can omit airborne rain and road impacts
+    // without walking the scene or suppressing the physical tyre spray.
+    const data=scene.userData,previous=Object.getOwnPropertyDescriptor(data,'rainLayers')
+    Object.defineProperty(data,'rainLayers',{value:rain.layers,writable:true,configurable:true})
+    layer.own({dispose(){
+      if(data.rainLayers!==rain.layers)return
+      if(previous)Object.defineProperty(data,'rainLayers',previous)
+      else delete data.rainLayers
+    }})
+  }
   const capacity=rain&&settings.race?(low?512:960):(low?288:576)
   const tyres={owner:0,debris:0}
   const trails=rubber(layer,low?1024:2048,tyres,settings.wet),spray=particles(layer,capacity,settings,weather.uniforms,glass,motion,path,tyres)
@@ -2235,7 +2580,7 @@ function createEffects(layer,scene,path,settings,rig,opponents){
   const source=new T.Vector3(),drop=new T.Color(0xdce9f1),steam=new T.Color(0xe7eef4)
   const rubberChip=new T.Color(0x333337),carbonChip=new T.Color(0x4b5056),panelChip=new T.Color(),donorPaint=new T.Color()
   const barrierHeight=(concreteWall(path.track.id)||speedwayWall(path.track.id))?.469:.442
-  const plankProbe={treadWidth:.27,contactLength:.15}
+  const plankProbe={treadWidth:plankWidth,contactLength:plankLength}
   function hardSurface(here,station,side,speed){
     if(path.track.city)return true
     const road=wheelRoad(path,here,station,plankProbe)
@@ -2244,7 +2589,7 @@ function createEffects(layer,scene,path,settings,rig,opponents){
     roadProfile(plankProbe,path,road,edge,station,speed,side)
     return plankProbe.looseShare<.5
   }
-  const driverCount=6,burstSlots=(driverCount+3)*9
+  const burstSlots=(driverCount+3)*9
   const collisions=Array.from({length:driverCount},()=>({bursts:new Float64Array(burstSlots*3),strength:new Float32Array(burstSlots*3),grazes:new Float64Array(burstSlots)}))
   const sparkPairs=new Set()
   function clearForBurst(state,slot,birth,impact){
@@ -2417,11 +2762,12 @@ function createEffects(layer,scene,path,settings,rig,opponents){
     const discharge=waterEjection(clamp((speed-2)/20),clamp((speed-1.9)/6),jet.squeeze,jet.spin)
     jet.throwStrength=Math.min(outlet.throwStrength+(previous.throwStrength-outlet.throwStrength)*lag,discharge/.32)
     jet.wake=outlet.wake+(previous.wake-outlet.wake)*lag
+    jet.rollup=outlet.rollup+(previous.rollup-outlet.rollup)*lag
     jet.mistGain=outlet.mistGain+(previous.mistGain-outlet.mistGain)*lag
     jet.washGain=outlet.washGain+(previous.washGain-outlet.washGain)*lag
     return jet
   }
-  const wheels=Array.from({length:24},()=>({previous:{},next:{},disc:{active:false},contact:new T.Vector3(),patch:new T.Vector3(),margin:0,drainage:0,dustyShare:0,rolling:false,surfaceKind:null,active:false,vapor:0,mud:0,drops:0,grit:0,dirt:0,braking:0,depth:0,mistRate:0,dropRate:0,airTime:0}))
+  const wheels=Array.from({length:driverCount*4},()=>({previous:{},next:{},disc:{active:false},contact:new T.Vector3(),patch:new T.Vector3(),margin:0,drainage:0,dustyShare:0,rolling:false,surfaceKind:null,active:false,vapor:0,mud:0,drops:0,grit:0,dirt:0,braking:0,depth:0,mistRate:0,dropRate:0,airTime:0}))
   function waterLag(fraction,start,end){
     fraction=clamp(fraction)
     if(!fraction||start===end)return fraction
@@ -3104,6 +3450,7 @@ function createEffects(layer,scene,path,settings,rig,opponents){
   }
   function update(sim,view,elapsed){
     const restart=sim!==session||sim?.resetSerial!==resetSerial||sim?.clock<lastClock||(!sim?.started&&wasStarted)
+    if(restart||!sim?.started||elapsed<=0)rig?.body?.userData?.updateSkid?.(sim?.started?sim:null)
     if(restart)reset(sim)
     wasStarted=!!sim?.started
     const advance=restart?elapsed:sim?.clock-lastClock
@@ -3153,6 +3500,7 @@ function createEffects(layer,scene,path,settings,rig,opponents){
     }
     sparkPairs.clear()
     const pressure=spray.pressure,trailPressure=trails.pressure(time)
+    const rainPressure=wet?1-clamp(settings.reflectionScale??1,.35,1):0
     for(let driver=0;driver<=rivals.length;driver++){
       const rival=rivals[driver-1],body=rival||sim
       const here=body.road,side=body.side
@@ -3200,8 +3548,10 @@ function createEffects(layer,scene,path,settings,rig,opponents){
       const motionStep=.16+.44*spacing+.08*trailPressure
       const motionLimit=Math.max(2,8-Math.round(3*spacing+2*trailPressure))
       const detail=rival&&wet?1-T.MathUtils.smoothstep(range,13,44):1
-      const dropDetail=detail*(1-pressure*(.25+.5*(1-detail)))
-      const mistDetail=rival&&wet?1-.67*T.MathUtils.smoothstep(range,23,80-pressure*36):1
+      const dropDetail=detail*(1-pressure*(.25+.5*(1-detail)))*(1-rainPressure*(1-detail))
+      // Preserve the nearby spray that reaches the windscreen and mirrors.
+      // Distant cars shed fewer, denser puffs as the frame budget tightens.
+      const mistDetail=rival&&wet?1-(.67+.23*rainPressure)*T.MathUtils.smoothstep(range,23,80-pressure*36):1
       const mistGain=1/Math.sqrt(mistDetail)
       const washGain=rival&&wet?2.42*clamp((speed-15)/25)*mistGain/scale:0
       const pace=wet?clamp((speed-8)/57):0
@@ -3450,25 +3800,39 @@ function createEffects(layer,scene,path,settings,rig,opponents){
       }else{state.grind=0;state.wallSide=0}
       const flow=wet?damagedFlow(sim,rival):0
       const rearLeft=body.wheels[2],rearRight=body.wheels[3]
-      const contact=rearLeft.airborne||rearRight.airborne?0:plankContact(sim,rival)
-      if(contact){
-        const tail=-car.base*.41,location=station+tail*forwardCos,offset=side+tail*forwardSin
+      const plankPatch=plankEffects(sim,rival,rival?undefined:rig?.body?.userData?.updateSkid)
+      if(plankPatch){
+        const tail=-plankContactDepth(car.base),location=station+tail*forwardCos,offset=side+tail*forwardSin
+        const curvature=here.curve??0
         const tailX=centerX+tail*east,tailZ=centerZ-tail*west
         const grounded=wheels[driver*4+2].landingSerial===(rearLeft.landingSerial??0)&&wheels[driver*4+3].landingSerial===(rearRight.landingSerial??0)
         const continuous=!interrupted&&grounded&&state.plankActive&&(tailX-state.plankX)**2+(tailZ-state.plankZ)**2<(Math.hypot(centerSpeed,centerSlide)*dt*1.7+.65)**2
-        const quench=wet?plankCooling(sim,rival):0
-        const rate=scale*contact*(rival?66:124)*(1-.67*quench)
+        const quench=plankPatch.quench
+        const rate=scale*plankPatch.pressure*(rival?66:124)*(1-.67*quench)
         const amount=continuous?(state.plankRate+rate)*.5*dt:rate*Math.min(dt,1/120)
         state.plank=(continuous?state.plank:Math.random())+amount
         while(state.plank>=1){
           state.plank--
-          const lag=continuous?waterLag(state.plank/amount,state.plankRate,rate):0,across=plankSparkOffset(sim,rival,Math.random())
+          const lag=continuous?waterLag(state.plank/amount,state.plankRate,rate):0,across=sampleSparkOffset(plankPatch,Math.random())
           const cooling=lag?quench+(state.plankCooling-quench)*lag:quench
-          const distance=location-across*forwardSin+(lag?(state.plankStation-location)*lag:0)
-          const lateral=offset+across*forwardCos+(lag?(state.plankSide-offset)*lag:0)
+          // Follow both ends of the moving cross-section. Check paving in
+          // the same curved road coordinates that generated the pressure.
+          const along=tail*forwardCos-across*forwardSin
+          let distance=location-across*forwardSin
+          let lateral=plankRoadSide(offset+across*forwardCos,curvature,along)
+          let localEast=east,localWest=west
+          if(lag){
+            const pastAlong=tail*state.plankCos-across*state.plankSin
+            const pastSide=plankRoadSide(state.plankSide+across*state.plankCos,state.plankCurve,pastAlong)
+            const gap=state.plankStation-across*state.plankSin-distance
+            distance+=(gap-Math.round(gap/path.track.length)*path.track.length)*lag
+            lateral+=(pastSide-lateral)*lag
+            localEast+=(state.plankEast-east)*lag
+            localWest+=(state.plankWest-west)*lag
+          }
           if(!hardSurface(here,distance,lateral,body.speed))continue
           const hitIndex=Math.floor(distance/path.step),road=path.get(hitIndex)
-          spark.set(tailX+across*west,centerY+tail*forwardSlope+across*sideSlope,tailZ+across*east)
+          spark.set(tailX+across*localWest,centerY+tail*forwardSlope+across*sideSlope,tailZ+across*localEast)
           if(lag){spark.x+=(state.plankX-tailX)*lag;spark.z+=(state.plankZ-tailZ)*lag}
           landingSlope.set(road.grade*road.rz-road.bank*road.rx,-road.grade*road.rx-road.bank*road.rz)
           spark.y=roadHeight(hitIndex,spark.x,spark.z,spark.y,landingSlope)-.045
@@ -3477,12 +3841,14 @@ function createEffects(layer,scene,path,settings,rig,opponents){
           const localTurn=lag?yawRate+(state.plankTurn-yawRate)*lag:yawRate
           const scatter=.16+Math.random()*.39,travel=(localSpeed-across*localTurn)*scatter
           const spread=(localSlide+tail*localTurn)*scatter+(Math.random()-.5)*6.4,rise=.57+Math.random()*2.7
-          const driftX=travel*east+spread*west,driftZ=-travel*west+spread*east
+          const driftX=travel*localEast+spread*localWest,driftZ=-travel*localWest+spread*localEast
           debris(hitIndex,spark,time-lag*dt,driftX,rise,driftZ,driftX*landingSlope.x+driftZ*landingSlope.y,
             .012+Math.random()*.018,Math.random()<.53?sparkHot:sparkCool,.96,.009,true,.013,.17+Math.random()*.23,cooling)
         }
         state.plankCooling=quench;state.plankRate=rate;state.plankSpeed=centerSpeed
         state.plankSlide=centerSlide;state.plankTurn=yawRate
+        state.plankCurve=curvature;state.plankCos=forwardCos;state.plankSin=forwardSin
+        state.plankEast=east;state.plankWest=west
         state.plankX=tailX;state.plankZ=tailZ;state.plankStation=location;state.plankSide=offset;state.plankActive=true
       }else{state.plank=0;state.plankActive=false}
       tyres.debris=0;tyres.owner=vehicleMask
@@ -3993,6 +4359,7 @@ function createEffects(layer,scene,path,settings,rig,opponents){
         const dustRate=debrisRate*(wet?0:paver*(5+churn*12))+shedDust
         const muddyMist=debrisTime*(linkedDebris?(state.dustRate+dustRate)*.5:dustRate)
         outlet.wake=0
+        outlet.rollup=waterFilm?trailing*T.MathUtils.smoothstep(travelSpeed,12,64)*clamp(roadDepth/.58):0
         if(waterFilm&&flow&&(wheel.front?forwardSpeed<0:forwardSpeed>0)){
           const damage=body.damage
           const spread=wheel.front?flow*(.58*damage.front+.32*(sideSign>0?damage.right:damage.left)+.1*damage.rear):wakeSpread(sim,rival,flow,sideSign)
@@ -4035,18 +4402,24 @@ function createEffects(layer,scene,path,settings,rig,opponents){
           const road=path.get(jetSegment(state,contactStation,contactIndex,lag,true))
           const {axisX,axisZ,grade,bank,slide,discharge}=sample
           const plume=liquid?sample.wake:0
+          // Opposite wheel wakes entrain air behind the trailing axle. Use
+          // distance along the run to phase the roll-up, not the frame rate.
+          const rollup=liquid?sample.rollup*(.78+.22*localPool):0
+          const phase=rollup?(contactStation-lag*dt*sample.rollingSpeed)*.53+.85*sideSign+driver*1.71:0
+          const outward=rollup?rollup*(.69+.82*Math.cos(phase)):0
+          const upward=rollup?rollup*(.61+.48*Math.sin(phase)):0
           const energy=liquid?.45+.55*sample.throwStrength:1
-          const spread=face*(0.32+Math.random()*(1.37+localPool*2.1))*(1+0.66*plume)*energy-slide*.047
-          const drag=(0.012+Math.random()*0.073)*(liquid?groundDischarge(sample):discharge)*(1+0.31*plume)
+          const spread=(face*(.32+Math.random()*(1.37+localPool*2.1))*(1+.66*plume)+outward*sideSign)*energy-slide*.047
+          const drag=(.012+Math.random()*.073)*(liquid?groundDischarge(sample):discharge)*(1+.31*plume+.22*rollup)
           const dustAlpha=.145+sample.churn*.076
           const alpha=(liquid?(.093+sample.pace*.056+localPool*.073)*sample.mistGain*sample.throwStrength:wet?.08:dustAlpha)*(rival?0.75:1)
           const dustLift=-.14+sample.churn*.72
-          const lift=(0.48+Math.random()*0.87+(liquid?sample.pace*0.98+plume*0.47:dustLift))*energy
+          const lift=(.48+Math.random()*.87+(liquid?sample.pace*.98+plume*.47+upward:dustLift))*energy
           const duration=wet?.47:.57
           const color=liquid?sample.silt>0?muddyWater.copy(water).lerp(mud,sample.silt*.82):water:wet?mud:soil
           const volume=liquid?alpha*sample.washGain:0
           spray.emit(source,time-lag*dt,spread*axisX-drag*axisZ,lift-drag*grade+spread*bank,spread*axisZ+drag*axisX,
-            (duration+Math.random()*0.39)*energy,(0.46+Math.random()*0.44)*energy,color,alpha,0,0,volume,false,road,.067,liquid&&!!rival)
+            (duration+Math.random()*.39)*energy,(.46+Math.random()*.44)*energy*(1+.18*rollup),color,alpha/(1+.18*rollup),0,0,volume,false,road,.067,liquid&&!!rival)
         }
         if(!wet)state.vapor=0
         state.dustRate=dustRate;state.shedDust=shedDust

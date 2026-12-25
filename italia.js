@@ -80,9 +80,8 @@ export function italia({parent,car,paint,black,glass,silver,red,white,low}){
     return add(material,new T.TubeGeometry(path,straight?1:low?Math.max(3,Math.round(count/3)):count,radius,low?4:radius<0.005?5:8,false))
   }
   const strip=(material,sample,radius,count=21)=>wire(material,series(count,sample),radius,count)
-  const ellipsoid=(material,position,size)=>{
-    const fine=!low&&Math.max(...size)>0.016
-    const mesh=add(material,new T.SphereGeometry(1,fine?28:12,fine?17:7))
+  const ellipsoid=(material,position,size,rows=7)=>{
+    const mesh=add(material,new T.SphereGeometry(1,12,rows))
     mesh.position.set(...position);mesh.scale.set(...size);return mesh
   }
   const block=(material,position,size)=>{
@@ -236,6 +235,24 @@ export function italia({parent,car,paint,black,glass,silver,red,white,low}){
     return point
   }
   loft(cavity,43,40,bay)
+  if(!low){
+    const shield=(along,ratio,rise=0)=>{
+      const across=along*2-1
+      const leading=.037*across**2+.085*hump(across*3.7)
+      const depth=mix(1.515,1.847,ratio)-leading*(1-ease(ratio*4))
+      const width=.332+.058*ratio-.034*(1-ratio)**4
+      return [across*width,profile(cabinStations,depth,1)-.058-.017*across**2+rise,depth]
+    }
+    loft(carbon,26,14,shield)
+    for(let slot=0;slot<5;slot++){
+      loft(cavity,24,2,(along,ratio)=>shield(.12+.76*along,.256+.113*slot+.059*ratio,.003))
+      loft(tools.grate,24,2,(along,ratio)=>shield(.12+.76*along,.256+.113*slot+.021*ratio,.003+.004*wave(along)*ratio))
+    }
+    for(const side of [-1,1]){
+      strip(silver,along=>shield(.5+side*.442,.079+.852*along,.003),.003,10)
+      for(const ratio of [.164,.878])block(silver,shield(.5+side*.391,ratio,.002),[.013,.008,.011])
+    }
+  }
   for(const side of [-1,1]){
     strip(carbon,amount=>roof(side,1.87,amount),0.014,22)
     strip(black,amount=>roof(side,0.636,amount),0.012,22)
@@ -272,10 +289,15 @@ export function italia({parent,car,paint,black,glass,silver,red,white,low}){
         const depth=0.967+cylinder*0.141,level=0.937-0.031*cylinder
         wire(silver,[[side*0.211,level,depth],[side*0.303,level-0.011,depth],[side*0.319,level-0.085,depth]],0.022,12)
         wire(carbon,[[side*0.119,level,depth],[0,level-0.024,depth]],0.029)
+        loft(silver,16,3,(angle,along)=>{
+          const radius=.029+.002*wave(along)
+          return [side*(.048+.009*along),level-.024+.024*(.048+.009*along)/.119+radius*Math.cos(around(angle)),depth+radius*Math.sin(around(angle))]
+        })
         wire(black,[[side*0.327,level-0.041,depth],[side*0.373,level-0.023,depth+0.021],[side*0.385,level-0.019,depth+0.054]],0.005,11)
         block(carbon,[side*0.321,level-0.047,depth],[0.055,0.019,0.041]).rotation.z=side*0.391
       }
       wire(carbon,[[side*0.385,0.945,0.969],[side*0.385,0.819,1.491]],0.008)
+      wire(black,[[side*.032,.923,.933],[side*.032,.878,1.143],[side*.032,.803,1.448]],.006,10)
       strip(carbon,amount=>roof(side,mix(0.632,1.878,amount),0.927,0.004),0.008,33)
       for(let slat=0;slat<7;slat++)strip(black,amount=>roof(side,0.775+0.122*slat+0.038*amount,mix(0.919,0.996,amount),0.009),0.009,6)
     }
@@ -299,9 +321,25 @@ export function italia({parent,car,paint,black,glass,silver,red,white,low}){
       return pod(along,across,.394*dome(along,across)+.011*up+rise)
     }
     coveredProjector(parent,tools,silver,white,projector,.061)
+    if(!low){
+      loft(carbon,48,3,(angle,ratio)=>projector(angle,1.085-.083*ratio,-.014+.013*ratio))
+      loft(silver,48,2,(angle,ratio)=>projector(angle,1.098-.013*ratio,-.014+.002*wave(ratio)))
+      for(let rib=0;rib<6;rib++){
+        const along=.063+.014*rib
+        loft(carbon,10,2,(across,ratio)=>pod(along+.005*ratio,.24+.52*across,.004+.002*ratio))
+      }
+    }
     strip(silver,amount=>pod(mix(0.168,0.976,amount),0.861,0.009),0.003,25)
     const duct=(along,ratio)=>top(side,mix(-2.317,-2.081,along),0.466+0.204*along+0.089*along*ratio,0.004)
     loft(meshwork,24,6,duct)
+    if(!low){
+      loft(carbon,24,2,(along,ratio)=>{
+        const point=duct(along,1)
+        point[1]+=.007*wave(along)*ratio
+        point[0]+=side*.003*ratio
+        return point
+      })
+    }
     for(let diode=0;diode<7;diode++){
       const center=0.377+diode*0.081
       const vane=(along,ratio,rise=0)=>{
@@ -310,9 +348,10 @@ export function italia({parent,car,paint,black,glass,silver,red,white,low}){
         return pod(run,across,lift+rise)
       }
       loft(silver,11,7,vane)
+      if(!low)loft(carbon,11,2,(along,ratio)=>vane(along,.06*ratio,-.004*(1-ratio)))
       for(const cell of [0.281,0.53,0.84]){
         const point=vane(cell,0.469)
-        ellipsoid(lamp,point,[0.009,0.002,0.011])
+        ellipsoid(lamp,point,[0.009,0.002,0.011],low?7:4)
         ellipsoid(white,vane(cell,0.469,0.003),[0.006,0.002,0.007]).name='covered-daylight'
       }
     }
@@ -360,7 +399,11 @@ export function italia({parent,car,paint,black,glass,silver,red,white,low}){
     const amount=Math.abs(along),edge=0.725-0.139*(1-ratio)**2-0.029*ratio**5
     return face(along*edge,mix(0.073+0.062*amount**4,0.764-0.037*amount**3,ratio),0.008+out)
   }
-  loft(meshwork,86,21,(across,ratio)=>grille(2*across-1,ratio))
+  loft(meshwork,low?86:72,low?21:15,(across,ratio)=>grille(2*across-1,ratio))
+  if(!low){
+    loft(carbon,72,3,(across,ratio)=>grille(2*across-1,1-.037*ratio,.003+.016*ratio))
+    loft(black,72,2,(across,ratio)=>grille(2*across-1,.041*ratio,.016*(1-ratio)))
+  }
   strip(carbon,along=>grille(2*along-1,0,0.013),0.016,58)
   strip(black,along=>grille(2*along-1,1,0.004),0.007,58)
   for(const side of [-1,1]){
@@ -372,6 +415,16 @@ export function italia({parent,car,paint,black,glass,silver,red,white,low}){
     strip(carbon,amount=>vane(amount,1),0.009,31)
     strip(paint,amount=>grille(side,amount,0.008),0.015,30)
     if(!low){
+      loft(carbon,27,3,(along,ratio)=>grille(side*(.998-.035*ratio),along,.003+.017*ratio))
+      loft(black,38,3,(along,ratio)=>{
+        const point=vane(along,1)
+        point[1]-=.017*wave(along)**.4*ratio
+        point[2]+=.022*ratio
+        return point
+      })
+      for(const position of [.33,.62,.88]){
+        loft(carbon,2,12,(across,ratio)=>grille(side*(position+.009*across),.046+.885*ratio,.003+.002*wave(across)))
+      }
       loft(black,23,11,(along,ratio)=>grille(side*along*(0.239+0.061*wave(ratio)),ratio,0.007+0.01*wave(ratio)))
     }
   }
@@ -397,6 +450,7 @@ export function italia({parent,car,paint,black,glass,silver,red,white,low}){
   }).userData.rearPanel=true
   function expandedMesh(){
     const material=dark(0x323336,0.61,0.32)
+    material.grille={expanded:true}
     material.customProgramCacheKey=()=> 'italia-expanded-mesh'
     material.onBeforeCompile=shader=>{
     shader.vertexShader='varying vec2 weave;\n'+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
@@ -438,6 +492,11 @@ export function italia({parent,car,paint,black,glass,silver,red,white,low}){
     }
     loft(meshwork,48,16,exit)
     tools.border(carbon,0.004,exit,42,11)
+    if(!low){
+      loft(black,42,2,(along,ratio)=>exit(along,1-.094*ratio,.004+.011*ratio*wave(along)))
+      loft(carbon,42,2,(along,ratio)=>exit(along,.074*ratio,.003+.009*ratio*wave(along)))
+      loft(carbon,3,12,(along,ratio)=>exit(.031*along,ratio,.004+.011*along*wave(ratio)))
+    }
     for(const edge of [0,1]){
       loft(paint,44,6,(along,ratio)=>exit(along,edge+(2*edge-1)*0.057*ratio,0.009*wave(ratio)))
     }
@@ -478,7 +537,16 @@ export function italia({parent,car,paint,black,glass,silver,red,white,low}){
   const tempered=dark(0xa18c76,0.791,0.245)
   for(const index of [-1,0,1]){
     const size=index===0?0.044:0.048
-    tools.outlet([index*.11,.249,2.137-.007*Math.abs(index)],size,size,silver,[tempered,silver],.192)
+    const depth=2.137-.007*Math.abs(index)
+    tools.outlet([index*.11,.249,depth],size,size,silver,[tempered,silver],.192)
+    if(!low){
+      const throat=(angle,radius,offset)=>[index*.11+size*radius*Math.cos(around(angle)),.249+size*radius*Math.sin(around(angle)),depth+offset]
+      loft(tempered,48,3,(angle,ratio)=>throat(angle,.812-.05*ratio,-.011-.007*ratio))
+      loft(carbon,48,2,(angle,ratio)=>throat(angle,.762-.024*ratio,-.018-.007*ratio))
+      for(let notch=0;notch<24;notch++){
+        loft(cavity,3,2,(along,ratio)=>throat((notch+.18+.64*along)/24,.799-.023*ratio,-.012-.003*ratio))
+      }
+    }
   }
   block(black,[0,0.477,2.115],[0.462,0.118,0.009])
   block(carbon,[0,0.477,2.121],[0.451,0.107,0.003])
@@ -500,7 +568,7 @@ function italiaLight({loft,strip,side,paint,black,enamel,ruby,red,pane,silver,fr
     const east=radius*Math.cos(around(angle)),rise=radius*Math.sin(around(angle))
     return [side*(0.736+east),0.769+rise,2.105+reach-0.265*east-0.039*rise]
   }
-  const ring=(material,outer,inner,start,end,bulge=0)=>loft(material,76,bulge?7:2,(along,ratio)=>lens(along,mix(outer,inner,ratio),mix(start,end,ratio)+bulge*wave(ratio)))
+  const ring=(material,outer,inner,start,end,bulge=0)=>loft(material,76,bulge?7:1,(along,ratio)=>lens(along,mix(outer,inner,ratio),mix(start,end,ratio)+bulge*wave(ratio)))
   loft(paint,78,14,(along,ratio)=>{
     const point=lens(along,0.099+0.022*ratio,0.002-0.184*ratio)
     point[1]-=0.063*ratio**2
@@ -515,13 +583,21 @@ function italiaLight({loft,strip,side,paint,black,enamel,ruby,red,pane,silver,fr
   ring(silver,0.054,0.024,0.016,0.01)
   ring(frost,0.024,0,0.01,0.019,0.002)
   if(low)return
-  loft(silver,120,7,(along,ratio)=>lens(along,mix(0.021,0.052,ratio),0.011+0.006*ratio+0.003*wave(30*along)**2))
+  loft(silver,120,4,(along,ratio)=>lens(along,mix(0.021,0.052,ratio),0.011+0.006*ratio+0.003*wave(30*along)**2))
+  ring(black,0.091,0.089,0.009,0.012)
+  ring(ruby,0.089,0.085,0.012,0.016)
+  ring(enamel,0.059,0.056,0.017,0.02)
+  ring(silver,0.056,0.053,0.02,0.018)
+  ring(silver,0.022,0.018,0.015,0.02)
+  ring(frost,0.018,0.009,0.02,0.021)
+  ring(silver,0.009,0,0.021,0.024)
   for(const radius of [0.025,0.043,0.051])strip(frost,along=>lens(along,radius,0.019),0.0013,65)
   for(let section=0;section<24;section++){
     const cell=(along,ratio,push=0)=>lens((section+0.074+0.852*along)/24,0.059+0.026*ratio,0.0157+0.003*wave(along)*wave(ratio)+push)
     loft(ruby,5,5,cell)
     loft(red,6,6,(along,ratio)=>cell(0.064+0.872*along,0.088+0.824*ratio,0.0007))
     loft(frost,4,2,(along,ratio)=>cell(0.252+0.5*along,0.742+0.046*ratio,0.0012))
+    loft(enamel,2,3,(along,ratio)=>cell(.011+.068*along,.063+.874*ratio,.0011))
     loft(frost,4,4,(along,ratio)=>lens((section+0.15+0.7*along)/24,0.032+0.009*ratio,0.018+0.002*wave(along)))
   }
   ring(pane,0.091,0.053,0.008,0.021,0.009)

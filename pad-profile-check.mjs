@@ -1,8 +1,18 @@
 import assert from 'node:assert/strict'
-import {parsePadBackup,controllerReport,identifyBinding,pairPedals,pedalWarnings,poll,releaseWarnings,searchByControl,stablePedalPoint,storeProfile} from './controls.js'
+import {parsePadBackup,controllerReport,identifyBinding,pairPedals,pairedRestRanges,pedalWarnings,poll,releaseWarnings,searchByControl,stablePedalPoint,storeProfile,windowStats} from './controls.js'
 import {replayReport} from './pad-report-replay.mjs'
 
 const name='Custom analog'
+{
+  const times=Array.from({length:120},(_,i)=>(i+1)*16)
+  const still=value=>windowStats(Array(120).fill(value),times,1920)
+  const readings={throttle:still(.04),brake:still(.91)}
+  const profile={throttle:'b7',brake:'b6',throttleRange:{rest:0,full:1},brakeRange:{rest:.9,full:.1,points:[.72,.5,.3]}}
+  assert.deepEqual(pairedRestRanges(profile,readings),{throttleRange:{rest:.04,full:1},brakeRange:{...profile.brakeRange,rest:.91}})
+  assert.equal(pairedRestRanges({...profile,brake:'b7'},readings),null)
+  assert.equal(pairedRestRanges(profile,{...readings,throttle:still(.09)}),null)
+  assert.equal(profile.throttleRange.rest,0)
+}
 const legacy={steer:'i00',center:0.2,steerLow:-0.6,steerHigh:0.8,dead:0,expo:1,
   throttle:'f01',throttleRange:{rest:0.8,full:0.2},brake:'b000',brakeRange:{rest:0.9,full:0.1}}
 const parsed=parsePadBackup(legacy,name)

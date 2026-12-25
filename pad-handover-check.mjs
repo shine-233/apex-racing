@@ -632,6 +632,35 @@ try{
     assert.deepEqual(actions,['pause'],label)
   }
   console.log('12 hotplug, focus, same-port replacement and layout changes enforce 35 ms settlement across 250/251 ms sample gaps')
+  {
+    freshPage()
+    const storage=localStorage.getItem
+    const original=controller(0,'original layout')
+    const updated=controller(0,'updated layout')
+    updated.axes.push(0)
+    pads.splice(0,pads.length,original)
+    const originalLayout={axes:1,buttons:17,mapping:'standard'}
+    localStorage.getItem=key=>key==='apex5.pad.Custom racer'?JSON.stringify({steer:'i0',layout:originalLayout}):null
+    try{
+      const session=await import('./controls.js?reconnectedLayoutNotice')
+      const frame=(elapsed=16)=>{now+=elapsed;return session.poll(()=>{})}
+      const instructions=()=>session.padInstructions(true)
+      frame();frame(35)
+      assert.doesNotMatch(instructions(),/输入布局已从/)
+      original.axes[0]=1;assert.equal(frame().steer,-1)
+      original.connected=false;pads[0]=null;frame()
+      pads[0]=updated;frame();frame(35)
+      assert.match(instructions(),/输入布局已从 1 轴、17 键、标准映射 改为 2 轴、17 键、标准映射/)
+      updated.axes[0]=1;assert.equal(frame().steer,1)
+      updated.connected=false;pads[0]=null;frame()
+      updated.connected=true;updated.axes[0]=0;pads[0]=updated;frame()
+      assert.doesNotMatch(instructions(),/输入布局已从/)
+      updated.connected=false;pads[0]=null;frame()
+      original.connected=true;original.axes[0]=0;pads[0]=original;frame();frame(35)
+      assert.match(instructions(),/输入布局已从 2 轴、17 键、标准映射 改为 1 轴、17 键、标准映射/)
+      original.axes[0]=1;assert.equal(frame().steer,-1)
+    }finally{localStorage.getItem=storage}
+  }
   for(const split of [false,true])for(const mode of ['disconnect','replacement','flag','layout','stale','moved','missing'])for(const response of ['early','complete','not-supported']){
     const label=`${split?'split':'primary'} ${mode} ${response}`
     const primary=controller(0,'primary'),pedals=controller(1,'pedals')
@@ -1585,6 +1614,55 @@ try{
     }
   }
   console.log('24 mixed keyboard and paddle requests coalesce matching inputs and cancel opposing shifts until release')
+  for(const axis of [false,true])for(const direction of [1,-1])for(const action of ['cancel','direct','release','invalid','both','untouched']){
+    const profile=axis?{steer:'-',shiftUp:'p0',shiftDown:'n0'}:{shiftUp:'b12',shiftDown:'b13'}
+    localStorage.getItem=key=>key==='apex5.pad.Custom racer'?JSON.stringify(profile):null
+    const device=controller(0,'mixed shift')
+    pads.splice(0,pads.length,device)
+    freshPage()
+    const session=await import(`./controls.js?touchPaddles=${axis}-${direction}-${action}`)
+    const code=direction>0?'TouchKeyE':'TouchKeyQ'
+    const sample=()=>{now+=2;return session.poll(()=>{})}
+    const press=value=>{
+      if(axis)device.axes[0]=direction*value
+      else device.buttons[direction>0?12:13].value=value
+    }
+    sample();session.keys.add(code,5);sample()
+    if(action!=='untouched')press(1)
+    if(action!=='direct')sample()
+    if(action==='invalid'||action==='both')press(NaN)
+    if(action==='invalid')sample()
+    session.keys.delete(code,action!=='release'&&action!=='invalid',5)
+    if(action==='release')press(NaN)
+    const input=sample(),blocked=action==='both'||action==='untouched'
+    assert.equal(input.paddle?.direction,blocked?undefined:direction,`${axis} ${direction} ${action}`)
+    session.keys.consumeHandbrake(input,input.paddle)
+    assert.equal(sample().paddle,undefined)
+    press(0);sample();press(1)
+    assert.equal(sample().paddle?.direction,direction)
+  }
+  console.log('24 shared touch and paddle shifts retain the surviving source after cancellation or signal loss')
+  for(const direction of [1,-1])for(const lost of [false,true])for(const cancelled of [false,true])for(const pointers of [1,2]){
+    const label=`${direction} lost ${lost} cancelled ${cancelled} pointers ${pointers}`
+    const device=controller(0,'paddle first')
+    pads.splice(0,pads.length,device)
+    freshPage()
+    localStorage.getItem=key=>key==='apex5.pad.Custom racer'?JSON.stringify({shiftUp:'b12',shiftDown:'b13'}):null
+    const session=await import(`./controls.js?paddleFirst=${encodeURIComponent(label)}`)
+    const code=direction>0?'TouchKeyE':'TouchKeyQ',button=device.buttons[direction>0?12:13]
+    const read=()=>{now+=3;return session.poll(()=>{})}
+    read();button.value=1
+    const pending=read().paddle
+    for(let pointer=1;pointer<=pointers;pointer++)session.keys.add(code,pointer)
+    if(lost)button.value=NaN
+    assert.equal(read().paddle,pending,label)
+    for(let pointer=1;pointer<=pointers;pointer++)session.keys.delete(code,cancelled,pointer)
+    const input=read()
+    assert.equal(input.paddle,lost&&cancelled?undefined:pending,label)
+    session.keys.consumeHandbrake(input,input.paddle)
+    assert.equal(read().paddle,undefined,label)
+  }
+  console.log('16 paddle-first shifts distinguish surviving single and multi-touch presses from full cancellation')
 }finally{
   for(const [name,descriptor] of originals){
     if(descriptor)Object.defineProperty(globalThis,name,descriptor)

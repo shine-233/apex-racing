@@ -25,6 +25,8 @@ const defaultTyreRadius=.33
 const defaultDrainage=1/(2*Math.PI*1.13*defaultTyreRadius)
 const filmStride=10
 const mistAxisBound=(1+Math.SQRT2)*.5
+const mistStretchBound=.71*mistAxisBound
+const widestMistLife=((Math.sqrt((.26*mistStretchBound)**2+3*1.37**2*mistStretchBound*(1+mistStretchBound))-.26*mistStretchBound)/(3*1.37*mistStretchBound))**2
 const maxScreenInterval=18/120+1e-8
 const kerbPeaks=new WeakMap()
 
@@ -505,6 +507,66 @@ function driftRate(entrance,exit,east,south,eastRate,southRate,age,life){
   const speed=entry>leave?-eastRate*entrance.z-southRate*entrance.w:eastRate*exit.z+southRate*exit.w
   const phase=(distance+4)/8
   return .67*life*(2*windExposure(distance)+age*.63*phase*(1-phase)*speed)
+}
+
+function mistTurn(gapAt,start,end,first,last,bend,depth){
+  const span=end-start
+  if(!depth||Math.max(first,last)+bend*span*span<0)return 0
+  const middle=(start+end)*.5,gap=gapAt(middle)
+  if(gap>=0)return middle
+  return mistTurn(gapAt,start,middle,first,gap,bend,depth-1)||mistTurn(gapAt,middle,end,gap,last,bend,depth-1)
+}
+
+function arcShift(part,curve){
+  return part*(1-part)*curve*(2*part-1)
+}
+
+function arcSlope(part,curve){
+  return (6*part*(1-part)-1)*curve
+}
+
+function mistOrientation(state,prior,pose){
+  const axis=state.mistAxis??={}
+  const {right,up,forward}=pose
+  const side=prior.right,top=prior.up,along=prior.forward
+  const east=right.y*side.z-right.z*side.y+up.y*top.z-up.z*top.y+forward.y*along.z-forward.z*along.y
+  const height=right.z*side.x-right.x*side.z+up.z*top.x-up.x*top.z+forward.z*along.x-forward.x*along.z
+  const depth=right.x*side.y-right.y*side.x+up.x*top.y-up.y*top.x+forward.x*along.y-forward.y*along.x
+  const twice=Math.hypot(east,height,depth)
+  if(twice<1e-10)return null
+  axis.x=east/twice;axis.y=height/twice;axis.z=depth/twice
+  const trace=projectScreen(right,side.x,side.y,side.z)+projectScreen(up,top.x,top.y,top.z)+projectScreen(forward,along.x,along.y,along.z)
+  axis.angle=Math.atan2(twice,trace-1)
+  return axis
+}
+
+function rotateMistAxis(out,source,axis,cosine,sine){
+  const parallel=(1-cosine)*projectScreen(axis,source.x,source.y,source.z)
+  out.x=source.x*cosine+axis.x*parallel+(axis.y*source.z-axis.z*source.y)*sine
+  out.y=source.y*cosine+axis.y*parallel+(axis.z*source.x-axis.x*source.z)*sine
+  out.z=source.z*cosine+axis.z*parallel+(axis.x*source.y-axis.y*source.x)*sine
+}
+
+function mistAxesAt(out,pose,axis,part){
+  const cosine=Math.cos(axis.angle*part),sine=Math.sin(axis.angle*part)
+  rotateMistAxis(out.right,pose.right,axis,cosine,sine)
+  rotateMistAxis(out.up,pose.up,axis,cosine,sine)
+  rotateMistAxis(out.forward,pose.forward,axis,cosine,sine)
+  return out
+}
+
+function turningGap(east,height,south,{forward,right,up},normal,axis){
+  if(axis===4)return normal.x*projectScreen(right,east,height,south)+normal.y*projectScreen(up,east,height,south)-normal.z*projectScreen(forward,east,height,south)
+  return projectScreen(axis===3?up:axis===2?right:forward,east,height,south)
+}
+
+function mistSweepAxis(out,pose,normal,swept){
+  const {forward,right,up}=pose
+  if(swept!==4)return swept===3?up:swept===2?right:forward
+  out.x=normal.x*right.x+normal.y*up.x-normal.z*forward.x
+  out.y=normal.x*right.y+normal.y*up.y-normal.z*forward.y
+  out.z=normal.x*right.z+normal.y*up.z-normal.z*forward.z
+  return out
 }
 
 function pairedPanels(first,second){
@@ -1069,6 +1131,10 @@ function rememberMist(cloud,sim,screen,timing,time,points){
   if(points){
     last.points??=new Float64Array(18)
     last.points.set(points)
+    last.originX=cloud.screenPose.originX;last.originY=cloud.screenPose.originY;last.originZ=cloud.screenPose.originZ
+    Object.assign(last.right??={},cloud.screenPose.right)
+    Object.assign(last.up??={},cloud.screenPose.up)
+    Object.assign(last.forward??={},cloud.screenPose.forward)
   }else{
     last.pitch=sim.pitch;last.roll=sim.roll;last.heave=sim.heave
     const road=last.road??={}
@@ -1154,7 +1220,21 @@ export function sampleSpray(sim,geometry,volume,time,entrance,exit,screen){
   const prior=cloud.lastMist?.clock===sim.clock?cloud.previousMist:cloud.lastMist
   const elapsed=screenInterval(prior,sim,time,points)
   const movement=elapsed?null:screenKinematics(sim,pose)
-  let advance=0,slideReach=0,riseReach=0
+  const rotation=elapsed?sim.yaw-prior.yaw:0
+  const angle=rotation?Math.atan2(Math.sin(rotation),Math.cos(rotation)):0
+  const orientation=elapsed?mistOrientation(cloud,prior,pose):null
+  const sweep=orientation?.angle||0
+  const axes=sweep?(cloud.mistAxes??={right:{},up:{},forward:{}}):null
+  const plane=sweep?(cloud.mistPlane??={}):null
+  const rotated=sweep?(cloud.rotatedPlane??={}):null
+  const yawSpan=sweep?2*Math.sin(sweep*.5):0
+  const verticalSpan=sweep?yawSpan*Math.sqrt(Math.max(0,1-projectScreen(orientation,up.x,up.y,up.z)**2)):0
+  const curveScale=angle*angle/12
+  const turn=angle*.5*(1+curveScale*.25)
+  const bows=turn||sweep?(cloud.screenBows??=new Float64Array(48)):null
+  const centerX=bows?prior.originX-originX:0,centerZ=bows?prior.originZ-originZ:0,centerY=bows?prior.originY-originY:0
+  const sweepScale=sweep*sweep/12,sweepTurn=.5*sweep*(1+sweepScale*.25)
+  let advance=0,reverseReach=0,slideReach=0,riseReach=0,planeSlope=0
   const motions=cloud.screenMotion??=new Float64Array(6)
   const slides=cloud.screenSlide??=new Float64Array(6)
   const rises=cloud.screenRise??=new Float64Array(6)
@@ -1169,14 +1249,44 @@ export function sampleSpray(sim,geometry,volume,time,entrance,exit,screen){
       continue
     }
     const base=slot*3
+    if(normal.x||normal.y)planeSlope=Math.max(planeSlope,(Math.abs(normal.x)+Math.abs(normal.y))/Math.max(1e-8,Math.abs(normal.z)))
     const shiftX=prior.points[base]-points[base],shiftZ=prior.points[base+1]-points[base+1],shiftY=prior.points[base+2]-points[base+2]
     motions[slot]=projectScreen(forward,shiftX,shiftY,shiftZ)
     slides[slot]=projectScreen(right,shiftX,shiftY,shiftZ)
     const rise=rises[slot]=projectScreen(up,shiftX,shiftY,shiftZ)
     normalRates[slot]=(motions[slot]*normal.z-slides[slot]*normal.x-rise*normal.y)/elapsed
-    advance=Math.max(advance,-motions[slot])
-    slideReach=Math.max(slideReach,Math.abs(slides[slot]))
-    riseReach=Math.max(riseReach,Math.abs(rise))
+    let reach=-motions[slot],reverse=motions[slot],slide=Math.abs(slides[slot]),lift=Math.abs(rise)
+    if(bows){
+      const deltaX=shiftX-centerX,deltaY=shiftY-centerY,deltaZ=shiftZ-centerZ
+      if(sweep){
+        const east=points[base]-originX,high=points[base+2]-originY,south=points[base+1]-originZ
+        const rateX=high*orientation.z-south*orientation.y
+        const rateY=south*orientation.x-east*orientation.z
+        const rateZ=east*orientation.y-high*orientation.x
+        normalRates[slot]=turningGap(rateX,rateY,rateZ,pose,normal,4)*sweep/elapsed
+      }else normalRates[slot]=0
+      const bendX=-centerZ*turn+(sweep?(deltaY*orientation.z-deltaZ*orientation.y)*sweepTurn:0)
+      const bendZ=centerX*turn+(sweep?(deltaX*orientation.y-deltaY*orientation.x)*sweepTurn:0)
+      const bendY=sweep?(deltaZ*orientation.x-deltaX*orientation.z)*sweepTurn:0
+      const along=bows[slot]=projectScreen(forward,bendX,bendY,bendZ)
+      const lateral=bows[slot+6]=projectScreen(right,bendX,bendY,bendZ)
+      const upward=bows[slot+12]=projectScreen(up,bendX,bendY,bendZ)
+      bows[slot+18]=lateral*normal.x+upward*normal.y-along*normal.z
+      const curveX=curveScale*centerX+sweepScale*deltaX
+      const curveZ=curveScale*centerZ+sweepScale*deltaZ
+      const curveY=sweepScale*deltaY
+      const ahead=bows[slot+24]=projectScreen(forward,curveX,curveY,curveZ)
+      const sideways=bows[slot+30]=projectScreen(right,curveX,curveY,curveZ)
+      const slope=bows[slot+36]=projectScreen(up,curveX,curveY,curveZ)
+      bows[slot+42]=sideways*normal.x+slope*normal.y-ahead*normal.z
+      reach+=Math.max(0,-along)+Math.abs(ahead)
+      reverse+=Math.max(0,along)+Math.abs(ahead)
+      slide+=Math.abs(lateral)+Math.abs(sideways);lift+=Math.abs(upward)+Math.abs(slope)
+    }
+    advance=Math.max(advance,reach)
+    reverseReach=Math.max(reverseReach,reverse)
+    slideReach=Math.max(slideReach,slide)
+    riseReach=Math.max(riseReach,lift)
   }
   const windForward=projectScreen(forward,rainfallWind.east,0,rainfallWind.south)
   const windAcross=projectScreen(right,rainfallWind.east,0,rainfallWind.south)
@@ -1203,42 +1313,57 @@ export function sampleSpray(sim,geometry,volume,time,entrance,exit,screen){
     const deltaZ=southward-originZ+rainfallWind.south*wind
     const lift=originParticleY+speedY*travel-originY
     const ahead=projectScreen(forward,deltaX,lift,deltaZ)
-    if(ahead>screen.far+4.8)continue
-    const current=ahead>=screen.near-1.8
+    const behind=ahead<screen.near-1.8,beyond=ahead>screen.far+4.8
+    const current=!behind&&!beyond
     const history=elapsed?Math.min(1,age/elapsed):0
-    let maxBack=ahead<screen.far-.81?history:0
-    if(!current&&!maxBack)continue
+    if(!current&&!history)continue
     const longitudinal=history?projectScreen(forward,speedX,speedY,speedZ):0
-    let curvature=0,retreat=0
+    const driftSpan=hasPortal?age*life*.67:1.34*life*elapsed*history
+    let margin=0
+    if(!current){
+      const travelSpan=history*elapsed
+      const possible=beyond?reverseReach*history+Math.max(0,longitudinal)*travelSpan:advance*history+Math.max(0,-longitudinal)*travelSpan
+      margin=(beyond?ahead-screen.far-4.8:screen.near-1.8-ahead)-possible-Math.abs(windForward)*driftSpan
+      if(!sweep&&margin>0)continue
+    }
+    const size=Math.abs(timing.getZ(index))
+    const currentRadius=size*(.26+1.37*Math.sqrt(life))
+    const limit=.64+currentRadius*(1+mistStretchBound*(1-life))
+    let sweptLimit=limit
+    if(history&&life>widestMistLife){
+      const peak=Math.max(widestMistLife,life-elapsed*history/duration)
+      sweptLimit=.64+size*(.26+1.37*Math.sqrt(peak))*(1+mistStretchBound*(1-peak))
+    }
+    const rotationReach=sweep?yawSpan*Math.sqrt(4.8*4.8+2*sweptLimit*sweptLimit)*history:0
+    if(margin>rotationReach)continue
+    let maxBack=ahead<screen.far-.81?history:0
+    let curvature=0,retreat=0,planeBack=0
     if(maxBack){
       const interval=elapsed*maxBack
       const drift=windForward<0?-windForward*wind:hasPortal?windForward*age*life*.67:0
-      if(ahead+advance*maxBack+Math.max(0,-longitudinal)*interval+drift<screen.near){
-        if(!current)continue
-        maxBack=0
-      }
+      const closest=ahead+advance*maxBack+Math.max(0,-longitudinal)*interval+drift+rotationReach
+      if(closest<screen.near-1.8)continue
+      if(planeSlope&&closest+planeSlope*sweptLimit>=screen.near)planeBack=history
+      if(closest<screen.near)maxBack=0
       curvature=(.67*windForward*exposure-.41*longitudinal)*elapsed*elapsed/duration
       retreat=-(longitudinal*(1-.82*life)+windForward*exposure*1.34*life)*elapsed
     }
     const across=projectScreen(right,deltaX,lift,deltaZ)
     const rise=projectScreen(up,deltaX,lift,deltaZ)
-    const size=Math.abs(timing.getZ(index))
-    const currentRadius=size*(.26+1.37*Math.sqrt(life))
     const velocity=history?projectScreen(right,speedX,speedY,speedZ):0
     const climb=history?projectScreen(up,speedX,speedY,speedZ):0
     let currentBlocked=!current,sideReach=0,sideRetreat=0,sideCurve=0,sideLimit=0
     let verticalReach=0,verticalRetreat=0,verticalCurve=0,verticalLimit=0
-    if(current||slideReach||riseReach){
-      const limit=currentRadius+.64+currentRadius*.71*(1-life)*mistAxisBound
+    if(current||history){
       sideLimit=currentRadius+.64
       if(history){
-        const driftSpan=hasPortal?age*life*.67:1.34*life*elapsed*history
-        const reach=(slideReach+Math.abs(velocity)*elapsed)*history+Math.abs(windAcross)*driftSpan
-        const height=(riseReach+Math.abs(climb)*elapsed)*history+Math.abs(windUp)*driftSpan
+        const lever=sweep?Math.hypot(4.8,sweptLimit)*history:0
+        const reach=(slideReach+Math.abs(velocity)*elapsed)*history+Math.abs(windAcross)*driftSpan+yawSpan*lever
+        const height=(riseReach+Math.abs(climb)*elapsed)*history+Math.abs(windUp)*driftSpan+verticalSpan*lever
         const lateralPass=reach>sideLimit*.45&&across<=screen.right+reach&&across>=screen.left-reach&&
-          rise<screen.high+limit+height&&rise>screen.low-limit-height
+          rise<screen.high+sweptLimit+height&&rise>screen.low-sweptLimit-height
         const verticalPass=height>sideLimit*.45&&rise<=screen.high+height&&rise>=screen.low-height&&
-          across<screen.right+limit+reach&&across>screen.left-limit-reach
+          across<screen.right+sweptLimit+reach&&across>screen.left-sweptLimit-reach
         if(lateralPass||verticalPass){
           const drag=1-.82*life
           const windRate=hasPortal?driftRate(entrance,exit,eastward,southward,speedX*drag,speedZ*drag,age,life):1.34*life
@@ -1257,14 +1382,35 @@ export function sampleSpray(sim,geometry,volume,time,entrance,exit,screen){
       }
       currentBlocked=!current||across>screen.right+limit||across<screen.left-limit||rise>=limit+screen.high||rise<=screen.low-limit||
         !!deck&&sprayBlocked(deck,hasPortal?entrance:null,exit,origin,speed,index,travel,duration)
-      if(currentBlocked&&!maxBack&&!sideReach&&!verticalReach)continue
+      if(currentBlocked&&!maxBack&&!planeBack&&!sideReach&&!verticalReach)continue
     }
-    let previousReach=Infinity,previousMotion=Infinity,previousSwept,blocked=false,contactBack=0
+    let previousReach=Infinity,previousSwept,blocked=false,contactBack=0
+    let contactPose=pose
     let contactX,contactY,contactZ,contactDensity,contactSpread,contactStretch,contactGrowth,acrossLimit,riseLimit
     let contactHorizontal,contactVertical,contactForward,contactAxisX,contactAxisY
     const lateralStart=maxBack?12:6,verticalStart=lateralStart+(sideReach?6:0)
-    const normalStart=verticalStart+(verticalReach?6:0),passes=normalStart+(maxBack?6:0)
-    const variableWind=passes>6&&hasPortal&&Math.abs(portalGap)<4+elapsed*history*(Math.abs(speedX)+Math.abs(speedZ))
+    const normalStart=verticalStart+(verticalReach?6:0),passes=normalStart+(planeBack?6:0)
+    const remaining=duration-age
+    const lifeWeight=passes===6||remaining>=elapsed?1:smoothWeight(remaining/elapsed)
+    const nearPortal=passes>6&&hasPortal&&Math.abs(portalGap)<4+elapsed*history*(Math.abs(speedX)+Math.abs(speedZ))
+    const entryRate=nearPortal?-speedX*entrance.z-speedZ*entrance.w:0
+    const exitRate=nearPortal?speedX*exit.z+speedZ*exit.w:0
+    const portalRate=Math.max(Math.abs(entryRate),Math.abs(exitRate))
+    const variableWind=portalRate>0&&Math.abs(portalGap)<4+elapsed*history*portalRate
+    const entryGap=variableWind?(entrance.x-eastward)*entrance.z+(entrance.y-southward)*entrance.w:0
+    const exitGap=variableWind?(eastward-exit.x)*exit.z+(southward-exit.y)*exit.w:0
+    let initialX,initialY,initialZ,linearX,linearY,linearZ,quadX,quadY,quadZ
+    const steady=bows&&passes>6&&!variableWind
+    if(steady){
+      const drag=-(1-.82*life)*elapsed,windRate=-1.34*life*elapsed*exposure
+      const scale=elapsed*elapsed/duration
+      linearX=speedX*drag+rainfallWind.east*windRate-centerX+centerZ*turn
+      linearY=speedY*drag-centerY
+      linearZ=speedZ*drag+rainfallWind.south*windRate-centerZ-centerX*turn
+      quadX=(.67*rainfallWind.east*exposure-.41*speedX)*scale-centerZ*turn
+      quadY=-.41*speedY*scale
+      quadZ=(.67*rainfallWind.south*exposure-.41*speedZ)*scale+centerX*turn
+    }
     for(let pass=0;pass<passes;pass++){
       const slot=pass<6?pass:pass%6
       const {center,normal}=screen.points[slot]
@@ -1285,17 +1431,21 @@ export function sampleSpray(sim,geometry,volume,time,entrance,exit,screen){
         if(Math.abs(crossOffset)<=crossLimit*.45||Math.abs(crossOffset)>(verticalSweep?verticalReach:sideReach))continue
       }else if(distance>=-.81)continue
       const motion=normalSweep?-normalRates[slot]*elapsed:verticalSweep?rises[slot]:crossSweep?slides[slot]:motions[slot]
+      const component=slot+(swept-1)*6
+      const bow=swept&&bows?bows[component]:0
+      const shiftAlong=swept&&bows?bows[component+24]:0
       const reachAt=normalSweep?slot:verticalSweep?center.y:crossSweep?center.x:center.z
-      if(previousSwept!==swept||swept&&(previousReach!==reachAt||Math.abs(previousMotion-motion)>.0001)){
+      if(previousSwept!==swept||swept&&previousReach!==reachAt){
         previousSwept=swept
         contactBack=0
         if(swept){
-          previousReach=reachAt;previousMotion=motion
+          previousReach=reachAt
           const direction=crossSweep?-Math.sign(crossOffset):1
           const separation=normalSweep?normalDistance:crossSweep?-Math.abs(crossOffset):distance
-          const extent=crossSweep?history:maxBack
+          const extent=normalSweep?planeBack:crossSweep?history:maxBack
           const windAxis=normalSweep?normal.x*windAcross+normal.y*windUp-normal.z*windForward:verticalSweep?windUp:crossSweep?windAcross:windForward
-          if(!variableWind||!windAxis){
+          const portalWind=variableWind&&(sweep||windAxis)
+          if(!portalWind&&!bows){
             let linear,curve
             if(normalSweep){
               const normalSpeed=normal.x*velocity+normal.y*climb-normal.z*longitudinal
@@ -1305,31 +1455,78 @@ export function sampleSpray(sim,geometry,volume,time,entrance,exit,screen){
               linear=((verticalSweep?verticalRetreat:crossSweep?sideRetreat:retreat)-motion)*direction
               curve=(verticalSweep?verticalCurve:crossSweep?sideCurve:curvature)*direction
             }
-            blocked=separation+(linear+curve*extent)*extent<0
+            const peak=curve<0&&linear>0?Math.min(extent,-.5*linear/curve):extent
+            blocked=separation+(linear+curve*peak)*peak<0
             if(blocked)continue
             const root=Math.sqrt(Math.max(0,linear*linear-4*curve*separation))
             contactBack=linear>=0?-2*separation/(linear+root):(root-linear)/(2*curve)
           }else{
-            let low=0,high=extent,lowGap=separation,highGap=0
-            blocked=true
-            for(let pass=0;pass<10;pass++){
-              const fraction=pass?(low+high)*.5:extent
-              const moment=age-elapsed*fraction,run=moment*(1-.41*moment/duration)
-              const horizontal=originParticleX+speedX*run,depth=originParticleZ+speedZ*run
-              const trailWind=moment*moment/duration*.67*windExposure(portalDistance(entrance,exit,horizontal,depth))
-              const gapX=horizontal+rainfallWind.east*trailWind-originX-deltaX
-              const gapZ=depth+rainfallWind.south*trailWind-originZ-deltaZ
-              const gapY=speedY*(run-travel)
-              const travelGap=normalSweep?normal.x*projectScreen(right,gapX,gapY,gapZ)+normal.y*projectScreen(up,gapX,gapY,gapZ)-
-                normal.z*projectScreen(forward,gapX,gapY,gapZ):projectScreen(verticalSweep?up:crossSweep?right:forward,gapX,gapY,gapZ)
-              const gap=separation+direction*(travelGap-motion*fraction)
-              if(!pass&&gap<0)break
-              blocked=false
+            const axisSpeed=normalSweep?normal.x*velocity+normal.y*climb-normal.z*longitudinal:verticalSweep?climb:crossSweep?velocity:longitudinal
+            const sweepAxis=sweep?mistSweepAxis(plane,pose,normal,swept):null
+            const planeOffset=normalSweep?normal.x*center.x+normal.y*center.y+normal.z*center.z:crossSweep?reachAt:-reachAt
+            const gapAt=fraction=>{
+              let horizontal,depth,height
+              if(steady){
+                const correction=arcShift(fraction,curveScale)
+                horizontal=deltaX+fraction*(linearX+quadX*fraction)-centerX*correction
+                depth=deltaZ+fraction*(linearZ+quadZ*fraction)-centerZ*correction
+                height=lift+fraction*(linearY+quadY*fraction)
+              }else{
+                const moment=age-elapsed*fraction,run=moment*(1-.41*moment/duration)
+                const delta=run-travel
+                const local=portalWind?windExposure(Math.max(entryGap+entryRate*delta,exitGap+exitRate*delta)):exposure
+                const drift=moment*moment/duration*.67*local-wind
+                if(!bows)return separation+direction*(axisSpeed*delta+windAxis*drift-motion*fraction)
+                const along=fraction+arcShift(fraction,curveScale),across=fraction*(1-fraction)*turn
+                horizontal=deltaX+speedX*delta+rainfallWind.east*drift-centerX*along+centerZ*across
+                depth=deltaZ+speedZ*delta+rainfallWind.south*drift-centerZ*along-centerX*across
+                height=lift+speedY*delta-centerY*fraction
+              }
+              if(!sweep)return direction*(turningGap(horizontal,height,depth,pose,normal,swept)-planeOffset)
+              rotateMistAxis(rotated,sweepAxis,orientation,Math.cos(sweep*fraction),Math.sin(sweep*fraction))
+              return direction*(projectScreen(rotated,horizontal,height,depth)-planeOffset)
+            }
+            let low=0,high=extent,lowGap=separation,highGap
+            if(bows&&extent===1){
+              if(initialX===undefined){
+                const moment=age-elapsed,run=moment*(1-.41*moment/duration)
+                const horizontal=originParticleX+speedX*run,depth=originParticleZ+speedZ*run
+                const delta=run-travel
+                const local=variableWind?windExposure(Math.max(entryGap+entryRate*delta,exitGap+exitRate*delta)):exposure
+                const trailWind=moment*moment/duration*.67*local
+                initialX=horizontal+rainfallWind.east*trailWind
+                initialZ=depth+rainfallWind.south*trailWind
+                initialY=originParticleY+speedY*run
+              }
+              const base=slot*3
+              highGap=direction*turningGap(initialX-prior.points[base],initialY-prior.points[base+2],initialZ-prior.points[base+1],prior,normal,swept)
+            }else highGap=gapAt(extent)
+            const returning=highGap<0
+            if(returning){
+              const shift=portalWind?age*portalRate:0
+              const variation=shift*(.1575*(4+.82*life)+.07875*shift)
+              const bend=elapsed*elapsed/(8*duration)*(.82*direction*axisSpeed-1.34*Math.min(direction*windAxis,.16*direction*windAxis)+.67*Math.abs(windAxis)*variation)
+              let bound=bend-.25*direction*bow+.75*Math.abs(shiftAlong)
+              if(sweep){
+                const span=Math.abs(speedX)+Math.abs(speedZ)+Math.abs(speedY)+2*(Math.abs(rainfallWind.east)+Math.abs(rainfallWind.south))
+                const reach=Math.abs(sideOffset)+Math.abs(rise-center.y)+Math.abs(distance)
+                bound+=sweep*(elapsed*span+Math.abs(motions[slot])+Math.abs(slides[slot])+Math.abs(rises[slot]))*.5+sweep*sweep*reach*.25
+              }
+              high=mistTurn(gapAt,0,extent,separation,highGap,bound,9)
+              blocked=!high
+              if(blocked)continue
+              highGap=gapAt(high)
+            }
+            const iterations=returning?13:9
+            const refine=sweep&&!returning&&!portalWind&&sweep<.05
+            for(let pass=0;pass<iterations&&highGap>0;pass++){
+              const projected=refine&&pass<3
+              const fraction=projected?low-lowGap*(high-low)/(highGap-lowGap):(low+high)*.5
+              const gap=gapAt(fraction)
+              if(projected&&Math.abs(gap)<1e-10){high=fraction;highGap=0;break}
               if(gap>=0){high=fraction;highGap=gap}
               else{low=fraction;lowGap=gap}
-              if(gap===0)break
             }
-            if(blocked)continue
             contactBack=low-lowGap*(high-low)/(highGap-lowGap)
           }
         }
@@ -1343,9 +1540,10 @@ export function sampleSpray(sim,geometry,volume,time,entrance,exit,screen){
         const eastRate=speedX*drag,southRate=speedZ*drag
         const drift=hasPortal?driftRate(entrance,exit,horizontal,depth,eastRate,southRate,at,contactLife):1.34*contactLife
         const rateX=eastRate+rainfallWind.east*drift,rateZ=southRate+rainfallWind.south*drift,rateY=speedY*drag
-        contactHorizontal=projectScreen(right,rateX,rateY,rateZ)
-        contactVertical=projectScreen(up,rateX,rateY,rateZ)
-        contactForward=projectScreen(forward,rateX,rateY,rateZ)
+        contactPose=sweep&&swept?mistAxesAt(axes,pose,orientation,contactBack):pose
+        contactHorizontal=projectScreen(contactPose.right,rateX,rateY,rateZ)
+        contactVertical=projectScreen(contactPose.up,rateX,rateY,rateZ)
+        contactForward=projectScreen(contactPose.forward,rateX,rateY,rateZ)
         const radius=swept?size*(.26+1.37*Math.sqrt(contactLife)):currentRadius
         mistFootprint(footprint,contactHorizontal,contactVertical,radius,contactLife)
         contactAxisX=footprint.axisX;contactAxisY=footprint.axisY
@@ -1364,20 +1562,36 @@ export function sampleSpray(sim,geometry,volume,time,entrance,exit,screen){
       let offset=sideOffset,elevation=rise-center.y
       if(deck||swept){
         const base=slot*3
-        const targetX=points[base]+(swept?(prior.points[base]-points[base])*back:0)
-        const targetZ=points[base+1]+(swept?(prior.points[base+1]-points[base+1])*back:0)
-        const target=points[base+2]+(swept?(prior.points[base+2]-points[base+2])*back:0)
+        let targetX=points[base],targetZ=points[base+1],target=points[base+2]
+        if(swept&&bows){
+          const along=back+arcShift(back,curveScale),across=turn*back*(1-back)
+          const {right,up,forward}=contactPose
+          targetX=originX+centerX*along-centerZ*across+center.x*right.x+center.y*up.x-center.z*forward.x
+          targetZ=originZ+centerZ*along+centerX*across+center.x*right.z+center.y*up.z-center.z*forward.z
+          target=originY+centerY*back+center.x*right.y+center.y*up.y-center.z*forward.y
+        }else if(swept){
+          targetX+=(prior.points[base]-targetX)*back
+          targetZ+=(prior.points[base+1]-targetZ)*back
+          target+=(prior.points[base+2]-target)*back
+        }
         if(swept){
-          distance=crossSweep||normalSweep?projectScreen(forward,contactX-targetX,contactY-target,contactZ-targetZ):0
-          offset=projectScreen(right,contactX-targetX,contactY-target,contactZ-targetZ)
-          elevation=projectScreen(up,contactX-targetX,contactY-target,contactZ-targetZ)
+          const east=contactX-targetX,south=contactZ-targetZ
+          distance=crossSweep||normalSweep?projectScreen(contactPose.forward,east,contactY-target,south):0
+          offset=projectScreen(contactPose.right,east,contactY-target,south)
+          elevation=projectScreen(contactPose.up,east,contactY-target,south)
         }
         if(Math.abs(offset)>=acrossLimit||Math.abs(elevation)>=riseLimit)continue
         if(deck&&panelScreened(deck,contactX,contactY,contactZ,targetX,target,targetZ))continue
       }else if(Math.abs(offset)>=acrossLimit||Math.abs(elevation)>=riseLimit)continue
       const arrival=clamp(1-(distance/(distance<0?1.8:4.8))**2)
       if(!arrival)continue
-      const incoming=normalRates[slot]+contactForward*normal.z-contactVertical*normal.y-contactHorizontal*normal.x
+      let normalRate=normalRates[slot]
+      if(bows){
+        const slope=1+arcSlope(back,curveScale),bend=(1-2*back)*turn
+        const east=-centerX*slope+centerZ*bend,south=-centerZ*slope-centerX*bend
+        normalRate=turningGap(east,-centerY,south,contactPose,normal,4)/elapsed+normalRates[slot]
+      }
+      const incoming=normalRate+contactForward*normal.z-contactVertical*normal.y-contactHorizontal*normal.x
       const facing=offset*normal.x+elevation*normal.y-distance*normal.z
       const projected=contactAxisX*normal.x+contactAxisY*normal.y
       const reach=contactSpread*Math.sqrt(1+projected*projected*(1/(1-contactStretch)**2-1))
@@ -1392,8 +1606,6 @@ export function sampleSpray(sim,geometry,volume,time,entrance,exit,screen){
         const depthRatio=-(ahead+center.z)/1.8
         const portion=normalSweep?Math.min(depthRatio,-normalDistance/(currentRadius+.64)):crossSweep?Math.abs(crossOffset)/crossLimit:depthRatio
         const weight=smoothWeight((portion-.45)/.55)
-        const remaining=duration-age
-        const lifeWeight=remaining>=elapsed?1:smoothWeight(remaining/elapsed)
         const extra=weight*lifeWeight*Math.max(0,pressure*clamp(1-back)-present[slot])
         if(passes===12)densityAt[slot]+=extra
         else if(extra>supplement[slot]){
@@ -2393,6 +2605,17 @@ export function deckPlanes(path,span,entrance,exit){
   else sprayDecks.delete(entrance)
 }
 
+// Return the cached weather geometry without changing the active spray
+// planes on cache hits. Driving rays only read the frame's slab hierarchy.
+export function drivingDeckPanels(path,span,entrance,exit){
+  let frame=pathFrames.get(path)?.get(span)
+  if(!frame){
+    deckPlanes(path,span,entrance,exit)
+    frame=pathFrames.get(path)?.get(span)
+  }
+  return frame?.layers
+}
+
 function placeDeck(path,span,entrance,exit){
   const [station,depth,turn]=span,half=depth*.5
   if(path.track.id==='JP'){
@@ -3057,8 +3280,8 @@ function rainField(size){
 
 function sweptCover(track,frame,deck,east,level,south,dx,dy,dz,part,angle){
   if(!angle)return projectedCover(track,frame,deck,east+dx*part,level+dy*part,south+dz*part)
-  const bow=part*(1-part),correction=bow*angle*angle/12
-  const along=part+correction*(2*part-1),across=.5*angle*bow*(1+correction)
+  const bow=part*(1-part),curve=angle*angle/12
+  const along=part+arcShift(part,curve),across=.5*angle*bow*(1+curve*bow)
   return projectedCover(track,frame,deck,east+dx*along-dz*across,level+dy*part,south+dz*along+dx*across)
 }
 
@@ -3191,3 +3414,5 @@ export function windscreenRain(sim,sample){
 export function windscreenExposure(sim){
   return windscreenRain(sim).mean
 }
+
+export {filmOffset,filmHeading,shoulderOffset,shoulderWeight,waterRadius}

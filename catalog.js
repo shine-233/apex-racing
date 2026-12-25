@@ -1,5 +1,5 @@
 export {tracks} from './layouts.js'
-import {Vector3,CatmullRomCurve3} from 'three'
+import {Vector3} from 'three'
 import {dimensions} from './dimensions.js'
 import {fitWheels} from './wheelFitment.js'
 import {corkscrewPaint,lagunaAprons,markLagunaLips} from './laguna.js'
@@ -142,6 +142,109 @@ function segmentDistance(firstStart,firstEnd,secondStart,secondEnd){
   const south=offsetSouth+alongFirst*firstSouth-alongSecond*secondSouth
   return {distance:Math.hypot(east,south),alongFirst,alongSecond}
 }
+function separateCrossings(points,get){
+  // Group adjacent segments, including the closing segment. Only heights
+  // change during separation, so these horizontal bounds stay valid.
+  const count=points.length,span=32,blocks=[]
+  for(let start=0;start<count;start+=span){
+    const end=Math.min(start+span,count)
+    let left=Infinity,right=-Infinity,near=Infinity,far=-Infinity
+    for(let index=start;index<=end;index++){
+      const {x,z}=get(index)
+      left=Math.min(left,x);right=Math.max(right,x)
+      near=Math.min(near,z);far=Math.max(far,z)
+    }
+    blocks.push({start,end,left,right,near,far})
+  }
+  // Keep the original pair order because overlapping ramps affect one another.
+  const candidates=[]
+  for(let first=0;first<count-35;first++){
+    // Cull disjoint runs once for all 32 segments in the current block.
+    if(first%span===0){
+      const block=first/span,here=blocks[block]
+      candidates.length=0
+      for(let next=block+1;next<blocks.length;next++){
+        const other=blocks[next]
+        if(other.left<=here.right+2&&other.right+2>=here.left&&other.near<=here.far+2&&other.far+2>=here.near)candidates.push(other)
+      }
+    }
+    if(!candidates.length)continue
+    const one=points[first],nextOne=points[first+1]
+    const left=Math.min(one.x,nextOne.x),right=Math.max(one.x,nextOne.x)+2
+    const near=Math.min(one.z,nextOne.z),far=Math.max(one.z,nextOne.z)+2
+    const limit=Math.min(count,count+first-35)
+    for(const bounds of candidates){
+      if(bounds.left>right||bounds.right+2<left||bounds.near>far||bounds.far+2<near)continue
+      const end=Math.min(bounds.end,limit)
+      for(let second=Math.max(first+35,bounds.start);second<end;second++){
+        const two=points[second],nextTwo=get(second+1)
+        if(Math.min(two.x,nextTwo.x)>right||Math.max(two.x,nextTwo.x)+2<left||
+          Math.min(two.z,nextTwo.z)>far||Math.max(two.z,nextTwo.z)+2<near)continue
+        const closest=segmentDistance(one,nextOne,two,nextTwo)
+        if(!closest||closest.distance>2)continue
+        const firstHeight=one.y+(nextOne.y-one.y)*closest.alongFirst
+        const secondHeight=two.y+(nextTwo.y-two.y)*closest.alongSecond
+        if(Math.abs(firstHeight-secondHeight)>8)continue
+        const offset=8.5-Math.abs(firstHeight-secondHeight)
+        const higher=Math.round(firstHeight>secondHeight?first+closest.alongFirst:second+closest.alongSecond)
+        for(let shift=-48;shift<=48;shift++)get(higher+shift).y+=offset*(1+Math.cos(Math.PI*shift/48))/2
+      }
+    }
+  }
+}
+// The arc-length table and the final samples revisit each cubic many times.
+// Store one set of coefficients per segment, in the same arithmetic order as
+// Three's closed centripetal CatmullRomCurve3 (including coincident knots).
+function closedSpline(nodes){
+  const count=nodes.length,knots=new Float64Array(count),coefficients=new Float64Array(count*12)
+  for(let i=0;i<count;i++)knots[i]=Math.pow(nodes[i].distanceToSquared(nodes[(i+1)%count]),.25)
+  function axis(offset,a,b,c,d,left,span,right){
+    const slope=(c-b)/span
+    const start=((b-a)/left-(c-a)/(left+span)+slope)*span
+    const end=(slope-(d-b)/(span+right)+(d-c)/right)*span
+    coefficients[offset]=b
+    coefficients[offset+1]=start
+    coefficients[offset+2]=-3*b+3*c-2*start-end
+    coefficients[offset+3]=2*b-2*c+start+end
+  }
+  for(let i=0;i<count;i++){
+    const previous=i===0?count-1:i-1,next=(i+1)%count
+    const a=nodes[previous],b=nodes[i],c=nodes[next],d=nodes[(i+2)%count]
+    const span=knots[i]<1e-4?1:knots[i]
+    const left=knots[previous]<1e-4?span:knots[previous],right=knots[next]<1e-4?span:knots[next]
+    axis(i*12,a.x,b.x,c.x,d.x,left,span,right)
+    axis(i*12+4,a.y,b.y,c.y,d.y,left,span,right)
+    axis(i*12+8,a.z,b.z,c.z,d.z,left,span,right)
+  }
+  function value(offset,t,square,cube){
+    return coefficients[offset]+coefficients[offset+1]*t+coefficients[offset+2]*square+coefficients[offset+3]*cube
+  }
+  return (fraction,point)=>{
+    const station=count*fraction,index=Math.floor(station),offset=index===count?0:index*12
+    const t=station-index,square=t*t,cube=square*t
+    return point.set(value(offset,t,square,cube),value(offset+4,t,square,cube),value(offset+8,t,square,cube))
+  }
+}
+
+// Walk the arc-length table once. No mutable route state is shared by races.
+function sampleRoute(nodes,count,length){
+  const sample=closedSpline(nodes),divisions=count*6
+  const lengths=new Float64Array(divisions+1),previous=sample(0,new Vector3()),current=new Vector3()
+  for(let i=1;i<=divisions;i++){
+    sample(i/divisions,current)
+    lengths[i]=lengths[i-1]+current.distanceTo(previous)
+    previous.copy(current)
+  }
+  const total=lengths[divisions],scale=length/total,points=new Array(count)
+  let segment=0
+  for(let i=0;i<count;i++){
+    const distance=i/count*total
+    while(lengths[segment+1]<=distance)segment++
+    const fraction=(distance-lengths[segment])/(lengths[segment+1]-lengths[segment])
+    points[i]=sample((segment+fraction)/divisions,new Vector3()).multiplyScalar(scale)
+  }
+  return points
+}
 export function route(track){
   const nodes=[]
   for(const point of track.points)if(!nodes.length||point.distanceTo(nodes.at(-1))>1.5)nodes.push(point)
@@ -152,32 +255,19 @@ export function route(track){
     for(let step=0;step<steps;step++)dense.push(point.clone().lerp(next,step/steps))
   })
   const count=Math.round(track.length/3),step=track.length/count
-  const curve=new CatmullRomCurve3(dense,true)
-  curve.arcLengthDivisions=count*6
-  const scale=track.length/curve.getLength()
-  const points=curve.getSpacedPoints(count).slice(0,-1).map(point=>point.multiplyScalar(scale))
-  const get=index=>points[wrap(index,count)]
+  const points=sampleRoute(dense,count,track.length)
+  // Most suspension and steering samples stay within the current lap.
+  const get=index=>points[index>=0&&index<count?index:wrap(index,count)]
   const hills=({BE:28,AT:22,JP:16,DE:14,DE2:109,US:14,BR:13,PT:16,IT:1.5,A02:37})[track.id]??(track.city?1.2:5)
   points.forEach((point,index)=>{
     const phase=2*Math.PI*index/count
     point.y=track.heightAt?.(index/count)??hills*(0.72*Math.sin(phase*2)+0.24*Math.cos(phase*4)+0.14*Math.sin(phase*7))
     point.width=track.widthAt?.(index/count)??track.width
   })
-  for(let first=0;first<count;first++)for(let second=first+35;second<count+first-35&&second<count;second++){
-    const one=get(first),nextOne=get(first+1),two=get(second),nextTwo=get(second+1)
-    if(Math.max(one.x,nextOne.x)+2<Math.min(two.x,nextTwo.x)||Math.max(two.x,nextTwo.x)+2<Math.min(one.x,nextOne.x)||
-      Math.max(one.z,nextOne.z)+2<Math.min(two.z,nextTwo.z)||Math.max(two.z,nextTwo.z)+2<Math.min(one.z,nextOne.z))continue
-    const closest=segmentDistance(one,nextOne,two,nextTwo)
-    if(!closest||closest.distance>2)continue
-    const firstHeight=one.y+(nextOne.y-one.y)*closest.alongFirst
-    const secondHeight=two.y+(nextTwo.y-two.y)*closest.alongSecond
-    if(Math.abs(firstHeight-secondHeight)>8)continue
-    const offset=8.5-Math.abs(firstHeight-secondHeight)
-    const higher=Math.round(firstHeight>secondHeight?first+closest.alongFirst:second+closest.alongSecond)
-    for(let shift=-48;shift<=48;shift++)get(higher+shift).y+=offset*(1+Math.cos(Math.PI*shift/48))/2
-  }
+  separateCrossings(points,get)
+  const delta=new Vector3()
   points.forEach((point,index)=>{
-    const delta=get(index+2).clone().sub(get(index-2)).normalize()
+    delta.subVectors(get(index+2),get(index-2)).normalize()
     point.yaw=Math.atan2(delta.x,-delta.z)
     point.rx=Math.cos(point.yaw);point.rz=Math.sin(point.yaw);point.grade=delta.y
   })
@@ -417,24 +507,32 @@ export function route(track){
       for(let row=Math.round((center+start)/step);row<Math.round((center+end)/step);row++)get(row)[field]=side
     }
   }
+  track.fitMonzaEdges?.(points,step,track)
   return {track,points,step,count,get}
 }
 export function speeds(path,car,wet=false){
-  const grip=car.grip*(wet?0.73:1)
-  const limits=path.points.map(point=>{
+  const {points,count,step}=path,grip=car.grip*(wet?0.73:1)
+  const usable=grip*8.1/9.81,downforce=grip*car.down*0.5/car.mass,top=car.limit/3.6
+  const limits=new Array(count),speeds=new Array(count)
+  for(let index=0;index<count;index++){
+    const point=points[index]
     const curve=Math.abs(point.curve)
     const bank=path.track.oval?point.bank*Math.sign(point.curve):0
     const cosine=1/Math.sqrt(1+bank*bank)
-    const usable=grip*8.1/9.81
     const support=Math.max(1,9.81*cosine*(usable+bank))
-    const demand=curve*cosine*(1-usable*bank)-grip*car.down*0.5/car.mass
-    return Math.min(car.limit/3.6,Math.sqrt(support/Math.max(0.0002,demand)))
-  })
-  for(let index=2*path.count-1;index>=0;index--){
-    const here=index%path.count,ahead=(index+1)%path.count
-    const grade=((path.points[here].grade??0)+(path.points[ahead].grade??0))/2
+    const demand=curve*cosine*(1-usable*bank)-downforce
+    limits[index]=Math.min(top,Math.sqrt(support/Math.max(0.0002,demand)))
+    const grade=((point.grade??0)+(points[(index+1)%count].grade??0))/2
     const deceleration=Math.max(1,6.4*grip*Math.sqrt(Math.max(0,1-grade*grade))+9.81*grade)
-    limits[here]=Math.min(limits[here],Math.sqrt(limits[ahead]**2+2*path.step*deceleration))
+    // Both backward passes use the same braking term. Reuse the output buffer.
+    speeds[index]=2*step*deceleration
   }
-  return limits.map((speed,index)=>Math.min(speed,limits[wrap(index-2,path.count)],limits[wrap(index-4,path.count)],limits[(index+2)%path.count]))
+  let ahead=limits[0]
+  for(let lap=0;lap<2;lap++)for(let index=count-1;index>=0;index--){
+    ahead=limits[index]=Math.min(limits[index],Math.sqrt(ahead**2+speeds[index]))
+  }
+  for(let index=0;index<count;index++){
+    speeds[index]=Math.min(limits[index],limits[index>=2?index-2:wrap(index-2,count)],limits[index>=4?index-4:wrap(index-4,count)],limits[(index+2)%count])
+  }
+  return speeds
 }

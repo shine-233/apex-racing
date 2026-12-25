@@ -1070,7 +1070,8 @@ try{
     for(let step=1;step<=count;step++){
       sim.clock=step/120
       contactPatch(sim,1/120,bend,0,0)
-      peak=Math.max(peak,wheel.rimStrike)
+      assert(wheel.rimStrikePeak+1e-12>=wheel.rimStrike)
+      peak=Math.max(peak,wheel.rimStrikePeak)
       if(step<count)sampleRoadFeedback(sim,(count-step)/120)
     }
     feedback(sim)
@@ -2003,6 +2004,19 @@ try{
   }
   for(const car of cars){
     const system=brakeSystem(car)
+    if(system.warmup){
+      const minimum=system.warmup.minimum
+      for(const [brakeTemp,rotorFilm,expected] of [[35,0,'制动盘低温'],[35,.02,'制动盘低温'],[35,1,'制动盘水膜'],[minimum,0,undefined]]){
+        const wheel={load:3000,staticLoad:3000,brakeTemp,rotorFilm}
+        wheel.brakeEfficiency=brakeCapacity(system,wheel)
+        const sim={speed:24,brake:.6,wheels:[wheel],setup:{brakes:system}}
+        const state={}
+        const pulse=drivingPulse(sim,state,0,1)
+        assert.equal(pulse?.source,expected,car.name+' brake temperature '+brakeTemp+' film '+rotorFilm)
+        if(expected==='制动盘低温')assert.equal(pulse.duration,63)
+        if(expected==='制动盘水膜')assert.equal(drivingPulse(sim,state,120,1)?.source,'制动盘低温')
+      }
+    }
     for(const [heat,film,expected] of [[0.01,0.5,'制动盘水膜'],[1,0.05,'制动热衰减'],[0.01,0.01,undefined]]){
       const wheel={load:3000,staticLoad:3000,brakeTemp:system.fade+heat*system.range,rotorFilm:film}
       wheel.brakeEfficiency=brakeCapacity(system,wheel)

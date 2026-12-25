@@ -105,7 +105,7 @@ async function check(){
     await press(1,0)
     assert.equal(await page.locator('#hud').isVisible(),false)
     await click('#mode')
-    assert.equal(await text('#mode b'),'三圈竞速')
+    assert.equal(await text('#mode b'),'3 圈竞速')
     await click('#conditions')
     assert.equal(await page.locator('#practiceCorner,#practiceStart').count(),0)
     await click('#ok')

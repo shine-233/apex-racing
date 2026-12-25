@@ -1,5 +1,5 @@
 import {Group,Vector3} from 'three'
-import {coachkit,steel,mix,hump,wave,ease,blend,at,mirrorMount,engineBank,marking,honeycomb,roadWindow,coveredProjector,lampGlass,lampHousing,tailVane} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,blend,at,mirrorMount,engineBank,marking,honeycomb,roadWindow,coveredProjector,lampGlass,lampHousing,roundGrid,tailVane} from './coachkit.js'
 
 const body=[
   [-2.304,0.881,0.426,0.461,0.046],[-2.216,0.922,0.497,0.558,0.061],[-1.967,0.959,0.56,0.713,0.069],
@@ -16,11 +16,27 @@ const canopy=[
 const cowl=-0.883,divider=0.53
 const reach=depth=>0.889-0.184*ease((depth-0.452)/0.91)
 const sideUV=(along,ratio)=>[mix(-0.298-0.806*ratio+0.048*ratio**7,0.331+0.477*ratio-0.087*ratio**6,along),mix(0.068,0.963-0.126*along**6,ratio)]
+function bindPanels(panels){
+  return (speed,steer,brake,clock)=>{
+    const load=ease((speed-11)/19),turn=Math.tanh(steer*speed*0.32)
+    for(const panel of panels){
+      const {hinge,side,front,axis}=panel
+      const target=load*((front?0.056:0.081)+(brake?(front?0.246:0.282):0)+0.165*Math.max(0,turn*side))
+      const elapsed=clock-panel.lastTime
+      panel.lastTime=clock
+      panel.angle=elapsed>0&&elapsed<0.23&&speed>1?mix(panel.angle,target,1-Math.exp(-elapsed*12)):target
+      if(panel.angle!==panel.applied){
+        hinge.quaternion.setFromAxisAngle(axis,-panel.angle)
+        panel.applied=panel.angle
+      }
+    }
+  }
+}
 function aeroPanels(parent,kit){
   const {grid,trim,border,carbon,grate}=kit
   const panels=[]
   parent.userData.cornerAero={
-    panels,
+    panels,bind:bindPanels,update:bindPanels(panels),
     mount({fixed,forward,rear}){
       const adjust=point=>{
         const position=new Vector3(...point)
@@ -39,17 +55,6 @@ function aeroPanels(parent,kit){
         parent.add(hinge)
         delete panel.parts
         delete panel.shape
-      }
-    },
-    update(speed,steer,brake,clock){
-      const load=ease((speed-11)/19),turn=Math.tanh(steer*speed*0.32)
-      for(const panel of panels){
-        const {hinge,side,front,axis}=panel
-        const target=load*((front?0.056:0.081)+(brake?(front?0.246:0.282):0)+0.165*Math.max(0,turn*side))
-        const elapsed=clock-panel.lastTime
-        panel.lastTime=clock
-        panel.angle=elapsed>0&&elapsed<0.23&&speed>1?mix(panel.angle,target,1-Math.exp(-elapsed*12)):target
-        hinge.quaternion.setFromAxisAngle(axis,-panel.angle)
       }
     }
   }
@@ -140,17 +145,17 @@ export function huayra(config){
       const reach=0.082*across*scale
       return [side*(1.076+reach),0.959+0.057*rise*scale*(1-0.27*across)-0.39*reach,-0.824+depth+0.173*reach]
     }
-    grid(paint,44,24,(angle,ratio)=>mirror(angle,Math.sin(ratio*1.81),-0.204+0.194*ratio**1.586)).name='pod-shell'
-    grid(carbon,44,9,(angle,ratio)=>mirror(angle,mix(Math.sin(1.81),0.843,ratio),-0.01+0.007*ratio+0.005*wave(ratio))).name='pod-seal'
-    grid(reflective,44,9,(angle,ratio)=>mirror(angle,0.843*ratio,-0.003*ratio**2)).name='pod-pane'
+    roundGrid(grid,paint,44,24,(angle,ratio)=>mirror(angle,Math.sin(ratio*1.81),-0.204+0.194*ratio**1.586),true).name='pod-shell'
+    roundGrid(grid,carbon,44,9,(angle,ratio)=>mirror(angle,mix(Math.sin(1.81),0.843,ratio),-0.01+0.007*ratio+0.005*wave(ratio))).name='pod-seal'
+    roundGrid(grid,reflective,44,9,(angle,ratio)=>mirror(angle,0.843*ratio,-0.003*ratio**2),true).name='pod-pane'
     trim(black,0.002,angle=>mirror(angle,0.845,-0.002),41).name='pod-trim'
     trim(blue,0.002,angle=>mirror(angle,0.982,-0.016),37)
     const threshold=depth=>0.198+0.166*ease(((depth+0.976)/1.931-0.226)/0.733)
     doorJoints(side,depth=>threshold(depth)+0.015,[[-0.7,-0.748,-1.056,-0.005],[0.212,0.399,0.461,0.039]])
     const latch=(around,radius,lift=0)=>wall(side,0.288+0.024*radius*Math.cos(2*Math.PI*around),0.529+0.034*radius*Math.sin(2*Math.PI*around),0.005+lift)
-    grid(black,32,5,latch).name='door-handle'
+    roundGrid(grid,black,32,5,latch,true).name='door-handle'
     trim(silver,0.002,around=>latch(around,0.847,0.002),32)
-    grid(silver,32,6,(around,radius)=>latch(around,0.672*radius,0.005-0.004*radius**2))
+    roundGrid(grid,silver,32,6,(around,radius)=>latch(around,0.672*radius,0.005-0.004*radius**2),true)
     if(!low)trim(grate,0.0015,along=>wall(side,0.288,0.522+0.014*along,0.01),8)
     const sill=(along,ratio,push=0)=>{
       const depth=-0.976+1.931*along
@@ -185,7 +190,7 @@ export function huayra(config){
       }
       coveredProjector(config.parent,kit,carbon,white,ring,.041)
       const marker=(around,ratio,rise=0)=>head(0.219+0.072*Math.sin(around*2*Math.PI)*ratio,0.5+0.29*Math.cos(around*2*Math.PI)*ratio,0.005+rise)
-      grid(outer?amber:silver,28,8,marker).name='covered-marker'
+      roundGrid(grid,outer?amber:silver,28,8,marker,true).name='covered-marker'
       trim(grate,0.002,angle=>marker(angle,1),27)
       grid(glassCap,36,18,(along,ratio)=>head(along,ratio,dome(along,ratio))).name='covered-head-cover'
     }

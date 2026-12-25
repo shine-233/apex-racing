@@ -1,4 +1,5 @@
 import {clamp,wrap} from './catalog.js'
+import {plankWidth,plankLength,plankBevel,plankContactDepth,plankRoadSide} from './formula-skid-dimensions.js'
 import {panelSpeed,sampleRoad,wallClearance} from './drive.js'
 import {carbonWeight} from './panel-layers.js'
 import {contactPlane} from './road-frame.js'
@@ -175,7 +176,6 @@ export function panelRattle(sim,wheel,side,fresh,impact=0){
   return shake
 }
 
-const plankWidth=.27,plankLength=.15
 let plankProbe={}
 const plankSamples=new WeakMap()
 let rippleLength,slowWave=.69,fastWave=1.81
@@ -215,7 +215,7 @@ function plankKerb(path,point,station,offset,speed,fraction,length){
 
 function deckHeight(path,distance,side,curve,cosine,sine,arm,offset){
   const along=arm*cosine-offset*sine
-  const across=side+arm*sine+offset*cosine-.5*curve*along*along
+  const across=plankRoadSide(side+arm*sine+offset*cosine,curve,along)
   const sample=(distance+along)/path.step,index=Math.floor(sample),fraction=sample-index
   const start=path.get(index),end=path.get(index+1)
   return (start.y-across*start.bank)*(1-fraction)+(end.y-across*end.bank)*fraction
@@ -260,7 +260,7 @@ function plankRise(sim,body,distance,station,cosine,sine,tail,speed,lever,contac
   const roll=(rightFront-leftFront+rightRear-leftRear)/(frontTrack+rearTrack)
   const deck=(leftFront+rightFront+leftRear+rightRear)*.25+pitch*lever
   if(!Number.isFinite(deck))return 0
-  const along=tail*cosine,offset=side+tail*sine-.5*curve*along*along
+  const along=tail*cosine,offset=plankRoadSide(side+tail*sine,curve,along)
   const sample=station/path.step,index=Math.floor(sample),fraction=sample-index
   const start=path.get(index),end=path.get(index+1)
   const height=start.y+(end.y-start.y)*fraction,bank=start.bank+(end.bank-start.bank)*fraction
@@ -280,7 +280,7 @@ function plankRise(sim,body,distance,station,cosine,sine,tail,speed,lever,contac
       const position=right&&sine?wrap(station-right*sine,path.track.length):station
       const phase=position/path.step,segment=Math.floor(phase)
       const local=along-right*sine
-      const across=lateral+right*cosine-.5*curve*local**2
+      const across=plankRoadSide(lateral+right*cosine,curve,local)
       let rate=widthRate
       if(segment!==index){
         const first=path.get(segment).width??path.track.width,last=path.get(segment+1).width??path.track.width
@@ -401,7 +401,7 @@ function plankFilm(sim,rival,sample,tail,right,width){
   if(!path?.get||!Number.isFinite(sample.distance))return 0
   const cosine=Math.cos(sample.heading),sine=Math.sin(sample.heading)
   const along=tail*cosine-right*sine
-  const across=(sample.side??0)+tail*sine+right*cosine-.5*(sample.curve??0)*along**2
+  const across=plankRoadSide((sample.side??0)+tail*sine+right*cosine,sample.curve??0,along)
   const station=wrap(sample.distance+along,path.track.length)
   const length=plankLength*Math.abs(cosine)+width*Math.abs(sine)
   if(plankProbe.trackId!==path.track.id)plankProbe={trackId:path.track.id}
@@ -439,7 +439,7 @@ function plankResponse(sim,rival){
   const body=rival||sim
   const [frontLeft,frontRight,rearLeft,rearRight]=body.wheels
   if(rearLeft.airborne||rearRight.airborne||!(rearLeft.load>0)||!(rearRight.load>0))return 0
-  const tail=-.41*sim.car.base,half=plankWidth/2,travel=sim.setup.travel
+  const tail=-plankContactDepth(sim.car.base),half=plankWidth/2,travel=sim.setup.travel
   if(Math.abs(body.speed)+Math.abs(rival?rival.sideSpeed:sim.lat)+Math.abs(body.yawRate??0)*(half-tail)<=48)return 0
   const lever=tail-((frontLeft.arm??0)+(rearLeft.arm??0))*.5
   const sample=plankSample(sim,rival,tail,lever)
@@ -478,22 +478,65 @@ function plankResponse(sim,rival){
   return sample
 }
 
-export function plankContact(sim,rival){
+function contactCooling(sim,rival,sample){
+  if(!sample||!sim.settings.wet)return 0
+  return sample.cooling??=plankWetness(sim,rival,sample,-plankContactDepth(sim.car.base))
+}
+
+// This sample belongs to the car and is reused on the next step. Consume
+// it synchronously so every spark uses the same load and contact patch.
+export function plankEffects(sim,rival,updateSkid){
   const sample=plankResponse(sim,rival)
+  const cooling=contactCooling(sim,rival,sample)
+  if(sample)sample.quench=cooling
+  updateSkid?.(sim,sample?sample.pressure:0,cooling,plankBandPressure,sample)
+  return sample
+}
+
+export function plankContact(sim,rival,updateSkid){
+  const sample=updateSkid?plankEffects(sim,rival,updateSkid):plankResponse(sim,rival)
   return sample?sample.pressure:0
+}
+
+// Integrate the same piecewise linear pressure distribution that generates
+// sparks. Bands run left to right, omitting the 4 mm bevel on either side.
+// A split contact at a kerb may leave the middle completely clear.
+export function plankBandPressure(sample,bands){
+  bands.fill(0)
+  if(!sample||!bands.length)return bands
+  const peak=Math.max(sample.left,sample.middle,sample.right)
+  if(!(peak>0&&sample.pressure>0))return bands
+  const half=plankWidth*.5,extent=half-plankBevel,width=2*extent/bands.length
+  const scale=sample.pressure/(peak*width)
+  for(let side=-1;side<=1;side+=2){
+    const start=(side<0?sample.leftStart:sample.rightStart)*half
+    const span=(side<0?sample.leftSpan:sample.rightSpan)*half
+    if(!(span>0))continue
+    const slope=((side<0?sample.left:sample.right)-sample.middle)/span
+    for(let i=0;i<bands.length;i++){
+      const x=(side<0?bands.length-1-i:i)*width-extent
+      const lo=Math.max(x,start),hi=Math.min(x+width,start+span)
+      if(hi<=lo)continue
+      const pressure=sample.middle+slope*((lo+hi)*.5-start)
+      bands[i]+=scale*(hi-lo)*Math.max(0,pressure)
+    }
+  }
+  return bands
 }
 
 export function plankCooling(sim,rival){
   if(!sim.settings.wet)return 0
-  const sample=plankResponse(sim,rival)
-  if(!sample)return 0
-  return sample.cooling??=plankWetness(sim,rival,sample,-.41*sim.car.base)
+  return contactCooling(sim,rival,plankResponse(sim,rival))
 }
 
 export function plankSparkOffset(sim,rival,unit){
-  const sample=plankResponse(sim,rival)
+  return sampleSparkOffset(plankResponse(sim,rival),unit)
+}
+
+export function sampleSparkOffset(sample,unit){
   if(!sample)return 0
   const {left,middle,right,leftWeight,rightWeight}=sample
+  if(!(leftWeight+rightWeight>0))return 0
   const target=clamp(unit)*(leftWeight+rightWeight)
   const first=target<leftWeight||!rightWeight
   const span=first?sample.leftSpan:sample.rightSpan

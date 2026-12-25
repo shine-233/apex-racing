@@ -1576,6 +1576,46 @@ function liftingMist(){
   console.log('Vertical and diagonal mist contacts',{cases})
 }
 
+function fastCrossingMist(){
+  const car=cars[33],elapsed=.15,age=.4,duration=.8,open={z:0,w:0}
+  const attribute=(east,level,south)=>({version:0,getX:()=>east,getY:()=>level,getZ:()=>south})
+  const point={center:{x:0,y:1,z:0},normal:{x:0,y:0,z:-1}}
+  const glass={points:Array(6).fill(point),left:0,right:0,low:1,high:1,near:0,far:0}
+  Object.assign(rainfallWind,{east:0,south:0})
+  let count=0
+  for(const direction of [-1,1])for(const distance of [.1,.3,.5])for(const pace of [65,85])for(const lateral of [-36,36])for(const vertical of [false,true]){
+    const depth=direction*distance,along=-direction*pace
+    const driver={car,path:flat,started:true,settings:{wet:true},side:0,speed:0,rivals:[{wheels:[]}]}
+    const at=age-elapsed*.8,run=at*(1-.41*at/duration)
+    const east=vertical?0:lateral,height=vertical?lateral:0
+    const origin=attribute(-east*run,1.008-height*run,-100-depth-along*run)
+    const geometry={attributes:{origin,speed:attribute(east,height,along),timing:attribute(0,duration,.07)},instanceCount:1}
+    for(const back of [elapsed,0]){
+      place(driver,100,1-back)
+      sampleSpray(driver,geometry,[1],age-back,open,open,glass)
+    }
+    const actual=sampledWash(driver).right
+    const life=at/duration,rate=along*(1-.82*life),growth=.685*.07/Math.sqrt(at*duration)
+    const impact=rate>0?.31+.94*Math.min(1,rate/59):.31*growth/(growth-rate)
+    const reach=.64+.07*(.26+1.37*Math.sqrt(life))
+    const forward=(1-(depth/(depth>0?4.8:1.8))**2)*Math.min(1,1+depth/reach)
+    const across=.2*(1-life)**2*forward*impact/Math.sqrt(1+.71*(1-life))
+    let longitudinal=0
+    if(along>0){
+      const target=run+depth/along
+      const crossing=2*target/(1+Math.sqrt(1-1.64*target/duration))
+      const fraction=crossing/duration,rate=along*(1-.82*fraction)
+      const width=.64+.07*(.26+1.37*Math.sqrt(fraction))*(1+.71*(1-fraction))
+      const overlap=1-(lateral*depth/along/width)**2
+      longitudinal=(1-(age-crossing)/elapsed)*(1-fraction)**2*overlap*(.31+.94*Math.min(1,rate/59))/Math.sqrt(1+.71*(1-fraction))
+    }
+    const expected=-Math.expm1(-Math.max(longitudinal,across))
+    assert.ok(actual>0&&Math.abs(expected-actual)<1e-9,JSON.stringify({depth,along,lateral,vertical,actual,expected}))
+    count++
+  }
+  console.log('Fast receding and approaching mist past depth limits',{count})
+}
+
 function angledMist(){
   const car=cars[33],open={z:0,w:0},elapsed=.125,age=.4,duration=.8
   const attribute=(east,level,south)=>({version:0,getX:()=>east,getY:()=>level,getZ:()=>south})
@@ -1623,6 +1663,399 @@ function angledMist(){
   }
   assert.ok(jump<.0001,`Angled glass compensation discontinuity ${jump}`)
   console.log('Tangent plane onset',{jump})
+}
+
+function shallowPlaneMist(){
+  const car=cars[33],open={z:0,w:0},elapsed=.125,age=.4,duration=.8
+  const attribute=(east,level,south)=>({version:0,getX:()=>east,getY:()=>level,getZ:()=>south})
+  Object.assign(rainfallWind,{east:0,south:0})
+  let count=0,maximum=0
+  for(const slope of [.6,.8,1])for(const direction of [-1,1])for(const lateral of [false,true])for(const back of [.8,.9]){
+    const incline=1/Math.hypot(1,slope),offset=.52*direction,initialGap=.1
+    const pace=(Math.abs(offset)*slope-initialGap)/(elapsed*(1-back))
+    const driver={car,path:flat,started:true,settings:{wet:true},side:0,speed:pace,rivals:[{wheels:[]}]}
+    const normal={x:lateral?direction*slope*incline:0,y:lateral?0:direction*slope*incline,z:-incline}
+    const point={center:{x:0,y:1,z:-1},normal}
+    const glass={points:Array(6).fill(point),left:0,right:0,low:1,high:1,near:1,far:1}
+    const across=lateral?offset:0,height=lateral?0:offset
+    const distance=initialGap+pace*elapsed
+    const origin=attribute(across,1.008+height,-101+distance)
+    const geometry={attributes:{origin,speed:attribute(0,0,0),timing:attribute(0,duration,.11)},instanceCount:1}
+    for(const part of [elapsed,0]){
+      place(driver,100-pace*part,1-part)
+      sampleSpray(driver,geometry,[1],age-part,open,open,glass)
+    }
+    const life=(age-elapsed*back)/duration,reach=.11*(.26+1.37*Math.sqrt(life))+.64
+    const impact=.31+.94*pace*incline/59
+    const pressure=(1-life)**2*(1-(slope*offset/1.8)**2)*(1-(offset/reach)**2)*impact*(1-back)
+    const full=.11*(.26+1.37*Math.sqrt(age/duration))+.64
+    const portion=Math.min(distance/1.8,(distance-Math.abs(offset)*slope)*incline/full)
+    const fade=Math.min(1,Math.max(0,(portion-.45)/.55))
+    const expected=-Math.expm1(-pressure*fade*fade*(3-2*fade)),actual=sampledWash(driver).right
+    if(distance<1.8)continue
+    assert.ok(actual>0,JSON.stringify({slope,back,distance,actual,expected}))
+    maximum=Math.max(maximum,Math.abs(expected-actual));count++
+  }
+  assert.ok(count>=12&&maximum<1e-10,JSON.stringify({count,maximum}))
+  console.log('Plane contacts without axial crossing',{count,maximum})
+}
+
+function turningPlaneMist(){
+  const car=cars[33],open={z:0,w:0},elapsed=.125,age=.4,duration=.8,pace=25
+  const attribute=(east,level,south)=>({version:0,getX:()=>east,getY:()=>level,getZ:()=>south})
+  Object.assign(rainfallWind,{east:0,south:0})
+  let count=0,maximum=0
+  for(const angle of [-.18,-.06,.06,.18])for(const direction of [-1,1])for(const lateral of [false,true])for(const back of [.87,.93]){
+    const driver={car,path:flat,started:true,settings:{wet:true},side:0,speed:pace,yawRate:angle/elapsed,rivals:[{wheels:[]}]}
+    const incline=Math.SQRT1_2,offset=.52*direction,radius=pace*elapsed/angle
+    const normal={x:lateral?direction*incline:0,y:lateral?0:direction*incline,z:-incline}
+    const point={center:{x:0,y:0,z:0},normal}
+    const glass={points:Array(6).fill(point),left:0,right:0,low:0,high:0,near:0,far:0}
+    const cosine=Math.cos(angle*back),sine=Math.sin(angle*back)
+    const across=lateral?offset:0,height=lateral?0:offset
+    const origin=attribute(radius*(1-cosine)+across*cosine+.52*sine,.008+height,-100+radius*sine-across*sine+.52*cosine)
+    const geometry={attributes:{origin,speed:attribute(0,0,0),timing:attribute(0,duration,.11)},instanceCount:1}
+    for(const fraction of [1,0]){
+      place(driver,100-radius*Math.sin(angle*fraction),1-elapsed*fraction)
+      driver.x=radius*(1-Math.cos(angle*fraction));driver.yaw=-angle*fraction
+      sampleSpray(driver,geometry,[1],age-elapsed*fraction,open,open,glass)
+    }
+    const life=(age-elapsed*back)/duration,reach=.11*(.26+1.37*Math.sqrt(life))+.64
+    const impact=.31+.94*pace*incline/59
+    const pressure=(1-life)**2*(1-(offset/1.8)**2)*(1-(offset/reach)**2)*impact*(1-back)
+    const expected=-Math.expm1(-pressure),actual=sampledWash(driver).right
+    maximum=Math.max(maximum,Math.abs(expected-actual));count++
+  }
+  assert.ok(maximum<1e-6,JSON.stringify({maximum,count}))
+  console.log('Turning plane contacts',{count,maximum})
+}
+
+function returningMist(){
+  const car=cars[33],open={z:0,w:0},elapsed=.15,age=.16,duration=.2,turn=age-elapsed*.5
+  const entrance={x:0,y:-100-car.base*.28,z:0,w:-1},exit={...entrance,y:entrance.y-240}
+  const attribute=(east,level,south)=>({version:0,getX:()=>east,getY:()=>level,getZ:()=>south})
+  const sample=(hand,depth,continuous,drift)=>{
+    const driver={car,path:flat,started:true,settings:{wet:true},side:0,speed:0,rivals:[{wheels:[]}]}
+    const acceleration=100,speed=-2*turn*acceleration,run=turn*(1-.41*turn/duration)
+    const portal=drift!==undefined,entry=portal?entrance:open,leave=portal?exit:open
+    const wind=(acceleration*duration+.41*speed)/.67
+    Object.assign(rainfallWind,{east:hand*wind/(portal?.58:1),south:0})
+    const origin=attribute(hand*(car.width*.31+acceleration*turn**2-depth),car.height*.61+.008,entrance.y-(drift??0)*run)
+    const geometry={attributes:{origin,speed:attribute(hand*speed,0,drift??0),timing:attribute(0,duration,.07)},instanceCount:1}
+    if(continuous){
+      place(driver,100,1-elapsed)
+      sampleSpray(driver,geometry,[1],age-elapsed,entry,leave)
+    }
+    place(driver,100,1)
+    sampleSpray(driver,geometry,[1],age,entry,leave)
+    return sampledWash(driver)[hand>0?'right':'left']
+  }
+  for(const drift of [undefined,-2,0,2])for(const depth of [.015,.04,.07,.1]){
+    const direct=sample(1,depth,false,drift),swept=sample(1,depth,true,drift)
+    assert.ok(swept>direct,JSON.stringify({depth,swept,direct,drift}))
+    assert.equal(sample(-1,depth,true,drift),swept)
+    assert.equal(sample(1,-depth,true,drift),sample(1,-depth,false,drift))
+    if(drift===0)assert.ok(Math.abs(swept-sample(1,depth,true))<1e-6)
+  }
+}
+
+function briefPortalMist(){
+  const car=cars[33],elapsed=.15,age=.16,duration=.2,size=.07
+  const point={center:{x:0,y:1,z:-1},normal:{x:0,y:0,z:-1}}
+  const glass={points:Array(6).fill(point),left:0,right:0,low:1,high:1,near:1,far:1}
+  const entrance={x:0,y:-101,z:0,w:-1},exit={...entrance,y:-341}
+  const attribute=(east,level,south)=>({version:0,getX:()=>east,getY:()=>level,getZ:()=>south})
+  const run=moment=>moment*(1-.41*moment/duration)
+  const fade=fraction=>fraction*fraction*(3-2*fraction)
+  let count=0,maximum=0
+  for(const drift of [-2,-.25,.25,2])for(const delay of [.61,.69,.78,.89])for(const depth of [.0001,.0005,.002,.01]){
+    const turn=age-elapsed*delay,acceleration=160,speed=-2*turn*acceleration
+    const driver={car,path:flat,started:true,settings:{wet:true},side:0,speed:0,rivals:[{wheels:[]}]}
+    const wind=(acceleration*duration+.41*speed)/(.67*.58)
+    Object.assign(rainfallWind,{east:wind,south:0})
+    const start=acceleration*turn*turn-depth
+    const origin=attribute(start,1.008,entrance.y-drift*run(turn))
+    const geometry={attributes:{origin,speed:attribute(speed,0,drift),timing:attribute(0,duration,size)},instanceCount:1}
+    const south=moment=>drift*(run(moment)-run(turn))
+    const lateral=moment=>start+speed*run(moment)+wind*.67*moment*moment/duration*(.16+.84*fade(.5+south(moment)/8))
+    assert.ok(lateral(age)>.9&&lateral(age-elapsed*.5)>0&&lateral(age-elapsed)>0&&lateral(turn)<0)
+    for(const back of [elapsed,0]){
+      place(driver,100,1-back)
+      sampleSpray(driver,geometry,[1],age-back,entrance,exit,glass)
+    }
+    let before=turn,after=age
+    for(let pass=0;pass<48;pass++){
+      const middle=(before+after)*.5
+      if(lateral(middle)>0)after=middle
+      else before=middle
+    }
+    const life=after/duration,offset=south(after),reach=size*(.26+1.37*Math.sqrt(life))+.64
+    const lateralRate=(lateral(after+1e-7)-lateral(after-1e-7))/2e-7
+    const approach=(south(after+1e-7)-south(after-1e-7))/2e-7
+    const growth=.685*size/Math.sqrt(after*duration)
+    const impact=approach>0?.31+.94*approach/59:.31*growth/(growth-approach)
+    const pressure=(1-life)**2/Math.sqrt(1+Math.min(.71,Math.abs(lateralRate)*.13)*(1-life))*impact*
+      (1-(offset/(offset>0?1.8:4.8))**2)*Math.min(1,1-offset/reach)
+    const expected=-Math.expm1(-pressure*(1-(age-after)/elapsed)*fade((duration-age)/elapsed))
+    const actual=sampledWash(driver).right
+    maximum=Math.max(maximum,Math.abs(expected-actual));count++
+    assert.ok(actual>0&&Math.abs(expected-actual)<1e-7,JSON.stringify({delay,depth,drift,actual,expected}))
+  }
+  console.log('Short portal contacts vs 48-step reference',{count,maximum})
+}
+
+function turningMist(){
+  const car=cars[33],elapsed=.125,age=.4,duration=.8,size=.24,speed=48,open={z:0,w:0}
+  const point={center:{x:0,y:1,z:0},normal:{x:0,y:0,z:-1}}
+  const glass={points:Array(6).fill(point),left:0,right:0,low:1,high:1,near:0,far:0}
+  const attribute=(east,level,south)=>({version:0,getX:()=>east,getY:()=>level,getZ:()=>south})
+  Object.assign(rainfallWind,{east:0,south:0})
+  let maximum=0,linear=0,count=0
+  for(const angle of [-.24,-.16,-.08,.08,.16,.24])for(const back of [.39,.55,.7,.85])for(const offset of [-.24,.24]){
+    const driver={car,path:flat,started:true,settings:{wet:true},side:0,speed,yawRate:angle/elapsed,rivals:[{wheels:[]}]}
+    const radius=speed*elapsed/angle
+    const east=fraction=>radius*(1-Math.cos(angle*fraction)),south=fraction=>radius*Math.sin(angle*fraction)
+    const horizontal=east(back)+offset*Math.cos(angle*back),depth=south(back)-offset*Math.sin(angle*back)
+    const origin=attribute(horizontal,1.008,-100+depth)
+    const geometry={attributes:{origin,speed:attribute(0,0,0),timing:attribute(0,duration,size)},instanceCount:1}
+    for(const fraction of [1,0]){
+      place(driver,100-south(fraction),1-elapsed*fraction)
+      driver.x=east(fraction);driver.yaw=fraction?Math.sign(angle)*Math.PI*2-angle:0
+      sampleSpray(driver,geometry,[1],age-elapsed*fraction,open,open,glass)
+    }
+    const deposit=(delay,shift,pace)=>{
+      const life=(age-elapsed*delay)/duration,reach=size*(.26+1.37*Math.sqrt(life))+.64
+      return -Math.expm1(-((1-life)**2)*(1-(shift/reach)**2)*(.31+.94*pace/59)*(1-delay))
+    }
+    const expected=deposit(back,offset,speed),actual=sampledWash(driver).right
+    const chord=depth/south(1),straight=deposit(chord,horizontal-chord*east(1),south(1)/elapsed)
+    maximum=Math.max(maximum,Math.abs(expected-actual));linear=Math.max(linear,Math.abs(expected-straight));count++
+  }
+  assert.ok(maximum<.00005&&maximum<linear*.003,JSON.stringify({count,maximum,linear}))
+  console.log('Mist on constant-radius turns',{count,maximum,linear})
+}
+
+function gentleTurningMist(){
+  const car=cars[33],age=.4,duration=.8,size=.24,open={z:0,w:0}
+  const point={center:{x:0,y:1,z:0},normal:{x:0,y:0,z:-1}}
+  const glass={points:Array(6).fill(point),left:0,right:0,low:1,high:1,near:0,far:0}
+  const attribute=(east,level,south)=>({version:0,getX:()=>east,getY:()=>level,getZ:()=>south})
+  Object.assign(rainfallWind,{east:0,south:0})
+  let maximum=0,count=0
+  for(const rate of [30,60,120])for(const turn of [-1,-.4,.4,1])for(const back of [.68,.8,.9])for(const offset of [-.24,.24]){
+    const speed=rate*2.8,angle=turn/rate,radius=speed/turn
+    const driver={car,path:flat,started:true,settings:{wet:true},side:0,speed,yawRate:turn,rivals:[{wheels:[]}]}
+    const east=fraction=>radius*(1-Math.cos(angle*fraction)),south=fraction=>radius*Math.sin(angle*fraction)
+    const horizontal=east(back)+offset*Math.cos(angle*back),depth=south(back)-offset*Math.sin(angle*back)
+    const origin=attribute(horizontal,1.008,-100+depth)
+    const geometry={attributes:{origin,speed:attribute(0,0,0),timing:attribute(0,duration,size)},instanceCount:1}
+    for(const fraction of [1,0]){
+      place(driver,100-south(fraction),1-fraction/rate)
+      driver.x=east(fraction);driver.yaw=-angle*fraction
+      sampleSpray(driver,geometry,[1],age-fraction/rate,open,open,glass)
+    }
+    const life=(age-back/rate)/duration,reach=size*(.26+1.37*Math.sqrt(life))+.64
+    const pressure=(1-life)**2*(1-(offset/reach)**2)*(.31+.94*Math.min(1,speed/59))*(1-back)
+    const actual=sampledWash(driver).right,expected=-Math.expm1(-pressure)
+    maximum=Math.max(maximum,Math.abs(expected-actual));count++
+  }
+  assert.ok(maximum<1e-7,JSON.stringify({count,maximum}))
+  console.log('Small yaw mist contacts',{count,maximum})
+}
+
+function bendPortalMist(){
+  const car=cars[33],elapsed=.125,age=.4,duration=.8,size=.24,pace=48
+  const point={center:{x:0,y:1,z:0},normal:{x:0,y:0,z:-1}}
+  const glass={points:Array(6).fill(point),left:0,right:0,low:1,high:1,near:0,far:0}
+  const attribute=(east,level,south)=>({version:0,getX:()=>east,getY:()=>level,getZ:()=>south})
+  let maximum=0,count=0
+  for(const angle of [-.24,-.08,.08,.24])for(const back of [.45,.7,.85])for(const side of [-1,1]){
+    for(const eastWind of [-5,0,5])for(const southWind of [-4,0,4])for(const portal of [0,-1,1]){
+      const driver={car,path:flat,started:true,settings:{wet:true},side:0,speed:pace,yawRate:angle/elapsed,rivals:[{wheels:[]}]}
+      const radius=pace*elapsed/angle,offset=.24*side,at=age-elapsed*back,life=at/duration
+      const east=fraction=>radius*(1-Math.cos(angle*fraction)),south=fraction=>radius*Math.sin(angle*fraction)
+      const run=moment=>moment*(1-.41*moment/duration)
+      const cosine=Math.cos(angle*back),sine=Math.sin(angle*back)
+      const horizontal=east(back)+offset*cosine,depth=-100+south(back)-offset*sine
+      const shift=.67*at*life*.58
+      const plane={x:horizontal-shift*eastWind,y:depth-shift*southWind,z:portal*.6,w:portal?-.8:-1}
+      const entrance=portal>0?{x:0,y:plane.y+240,z:0,w:-1}:plane
+      const exit=portal>0?plane:{x:0,y:plane.y-240,z:0,w:-1}
+      const startX=plane.x-side*run(at),startZ=plane.y-3*run(at)
+      const origin=attribute(startX,1.008,startZ)
+      const geometry={attributes:{origin,speed:attribute(side,0,3),timing:attribute(0,duration,size)},instanceCount:1}
+      Object.assign(rainfallWind,{east:eastWind,south:southWind})
+      for(const fraction of [1,0]){
+        place(driver,100-south(fraction),1-elapsed*fraction)
+        driver.x=east(fraction);driver.yaw=-angle*fraction
+        sampleSpray(driver,geometry,[1],age-elapsed*fraction,entrance,exit,glass)
+      }
+      const wind=moment=>{
+        const gap=(startX+side*run(moment)-plane.x)*plane.z+(startZ+3*run(moment)-plane.y)*plane.w
+        const phase=.5+(portal>0?gap:-gap)/8
+        return .67*moment*moment/duration*(.16+.84*phase*phase*(3-2*phase))
+      }
+      const rate=fn=>(fn(at+1e-6)-fn(at-1e-6))/2e-6
+      const rateX=rate(run)*side+rate(wind)*eastWind,rateZ=3*rate(run)+rate(wind)*southWind
+      const incoming=pace+rateX*sine+rateZ*cosine
+      const stretch=Math.min(.71,.13*Math.abs(rateX*cosine-rateZ*sine))*(1-life)
+      const width=size*(.26+1.37*Math.sqrt(life))*(1+stretch)+.64
+      const density=(1-life)**2*(1-(offset/width)**2)*(.31+.94*incoming/59)*(1-back)/Math.sqrt(1+stretch)
+      const expected=-Math.expm1(-density),actual=sampledWash(driver).right
+      maximum=Math.max(maximum,Math.abs(expected-actual));count++
+      assert.ok(Math.abs(expected-actual)<.00005,JSON.stringify({angle,back,side,eastWind,southWind,expected,actual}))
+    }
+  }
+  console.log('Turning mist crossing portal wind',{count,maximum})
+}
+
+function rotatingPortalMist(){
+  const car=cars[33],elapsed=.125,age=.4,duration=.8,size=.06,open={z:0,w:0}
+  const point={center:{x:0,y:1,z:0},normal:{x:0,y:0,z:-1}}
+  const glass={points:Array(6).fill(point),left:0,right:0,low:1,high:1,near:0,far:0}
+  const attribute=(east,level,south)=>({version:0,getX:()=>east,getY:()=>level,getZ:()=>south})
+  Object.assign(rainfallWind,{east:0,south:0})
+  let maximum=0,count=0
+  for(const angle of [-.24,.24])for(const back of [.8,.84,.88,.92])for(const depth of [4.1,4.3,4.5]){
+    const driver={car,path:flat,started:true,settings:{wet:true},side:0,speed:0,yawRate:angle/elapsed,rivals:[{wheels:[]}]}
+    const origin=attribute(-depth*Math.sin(angle*back),1.008,-100-depth*Math.cos(angle*back))
+    const geometry={attributes:{origin,speed:attribute(0,0,0),timing:attribute(0,duration,size)},instanceCount:1}
+    for(const fraction of [1,0]){
+      place(driver,100,1-elapsed*fraction)
+      driver.yaw=-angle*fraction
+      sampleSpray(driver,geometry,[1],age-elapsed*fraction,open,open,glass)
+    }
+    const life=(age-elapsed*back)/duration
+    const expected=-Math.expm1(-.31*(1-life)**2*(1-(depth/4.8)**2)*(1-back)),actual=sampledWash(driver).right
+    maximum=Math.max(maximum,Math.abs(expected-actual));count++
+    assert.ok(actual>0&&Math.abs(expected-actual)<1e-8,JSON.stringify({angle,back,depth,actual,expected}))
+  }
+  console.log('Mist swept by yaw alone',{count,maximum})
+}
+
+function tiltedMist(){
+  const car=cars[33],elapsed=.125,age=.4,duration=.8,size=.24,open={z:0,w:0},pace=48
+  const point={center:{x:0,y:0,z:0},normal:{x:0,y:0,z:-1}}
+  const glass={points:Array(6).fill(point),left:0,right:0,low:0,high:0,near:0,far:0}
+  const attribute=(east,level,south)=>({version:0,getX:()=>east,getY:()=>level,getZ:()=>south})
+  Object.assign(rainfallWind,{east:0,south:0})
+  let maximum=0,count=0
+  for(const pitch of [false,true])for(const tilt of [-.16,-.04,.04,.16])for(const back of [.39,.55,.7,.85])for(const offset of [-.24,.24]){
+    const driver={car,path:flat,started:true,settings:{wet:true},side:0,speed:pace,rivals:[{wheels:[]}]}
+    const cosine=Math.cos(tilt*back),sine=Math.sin(tilt*back)
+    const horizontal=pitch?.28:.28*cosine-offset*sine,height=pitch?offset*cosine:.28*sine+offset*cosine
+    const origin=attribute(horizontal,.008+height,-100+pace*elapsed*back+(pitch?offset*sine:0))
+    const geometry={attributes:{origin,speed:attribute(0,0,0),timing:attribute(0,duration,size)},instanceCount:1}
+    for(const fraction of [1,0]){
+      place(driver,100-pace*elapsed*fraction,1-elapsed*fraction)
+      driver[pitch?'pitch':'roll']=tilt*fraction
+      sampleSpray(driver,geometry,[1],age-elapsed*fraction,open,open,glass)
+    }
+    const life=(age-elapsed*back)/duration,reach=size*(.26+1.37*Math.sqrt(life))+.64
+    const pressure=(1-life)**2*(1-(offset/reach)**2)*(1-(.28/reach)**2)*(.31+.94*pace*(pitch?cosine:1)/59)*(1-back)
+    const expected=-Math.expm1(-pressure),actual=sampledWash(driver).right
+    maximum=Math.max(maximum,Math.abs(expected-actual));count++
+  }
+  assert.ok(maximum<1e-7,JSON.stringify({count,maximum}))
+  console.log('Pitch and roll mist contacts',{count,maximum})
+}
+
+function offsetPaneMist(){
+  const car=cars[33],elapsed=.125,age=.4,duration=.8,size=.24,open={z:0,w:0},pace=48
+  const attribute=(east,level,south)=>({version:0,getX:()=>east,getY:()=>level,getZ:()=>south})
+  Object.assign(rainfallWind,{east:0,south:0})
+  let maximum=0,count=0
+  for(const pitch of [false,true])for(const tilt of [-.16,.16])for(const back of [.39,.55,.7,.85])for(const side of [-.47,.47])for(const level of [.65,1.1]){
+    const point={center:{x:side,y:level,z:-.72},normal:{x:0,y:0,z:-1}}
+    const glass={points:Array(6).fill(point),left:side,right:side,low:level,high:level,near:.72,far:.72}
+    const driver={car,path:flat,started:true,settings:{wet:true},side:0,speed:pace,rivals:[{wheels:[]}]}
+    const cosine=Math.cos(tilt*back),sine=Math.sin(tilt*back),across=side+.28,high=level+.24
+    const horizontal=pitch?across:across*cosine-high*sine,height=pitch?high*cosine+.72*sine:across*sine+high*cosine
+    const origin=attribute(horizontal,.008+height,-100+pace*elapsed*back+(pitch?high*sine-.72*cosine:-.72))
+    const geometry={attributes:{origin,speed:attribute(0,0,0),timing:attribute(0,duration,size)},instanceCount:1}
+    for(const fraction of [1,0]){
+      place(driver,100-pace*elapsed*fraction,1-elapsed*fraction)
+      driver[pitch?'pitch':'roll']=tilt*fraction
+      sampleSpray(driver,geometry,[1],age-elapsed*fraction,open,open,glass)
+    }
+    const life=(age-elapsed*back)/duration,reach=size*(.26+1.37*Math.sqrt(life))+.64
+    const incoming=pitch?pace*cosine+level*tilt/elapsed:pace
+    const pressure=(1-life)**2*(1-(.24/reach)**2)*(1-(.28/reach)**2)*(.31+.94*incoming/59)*(1-back)
+    const expected=-Math.expm1(-pressure),actual=sampledWash(driver).right
+    maximum=Math.max(maximum,Math.abs(expected-actual));count++
+  }
+  assert.ok(maximum<1e-6,JSON.stringify({count,maximum}))
+  console.log('Offset glass on suspension arcs',{count,maximum})
+}
+
+function sharedSweepMist(){
+  const car=cars[33],elapsed=.125,age=.4,duration=.8,pace=48
+  const open={z:0,w:0},entrance={x:0,y:-98,z:0,w:-1},exit={...entrance,y:-338}
+  const points=[.85,.62,1.12].flatMap(level=>[-.47,.47].map(side=>({center:{x:side,y:level,z:-.72},normal:{x:0,y:0,z:-1}})))
+  const keys=['left','right','leftLow','rightLow','leftHigh','rightHigh']
+  const attribute=(east,level,south)=>({version:0,getX:()=>east,getY:()=>level,getZ:()=>south})
+  let maximum=0,count=0
+  for(const angle of [-.19,-.03,.03,.19])for(const portal of [false,true])for(const hand of [-1,1]){
+    const radius=pace*elapsed/angle
+    const geometry={attributes:{origin:attribute(.15*hand,.91,-98.3),speed:attribute(hand,.1,2),timing:attribute(0,duration,1.2)},instanceCount:1}
+    Object.assign(rainfallWind,{east:-hand*2,south:1})
+    const sample=slots=>{
+      const glass={points:slots,left:-.47,right:.47,low:.62,high:1.12,near:.72,far:.72}
+      const driver={car,path:flat,started:true,settings:{wet:true},side:0,speed:pace,yawRate:angle/elapsed,rivals:[{wheels:[]}]}
+      for(const fraction of [1,0]){
+        place(driver,100-radius*Math.sin(angle*fraction),1-elapsed*fraction)
+        driver.x=radius*(1-Math.cos(angle*fraction));driver.yaw=-angle*fraction
+        driver.pitch=.07*fraction;driver.roll=.09*hand*fraction
+        sampleSpray(driver,geometry,[1],age-elapsed*fraction,portal?entrance:open,portal?exit:open,glass)
+      }
+      return sampledWash(driver)
+    }
+    const combined=sample(points)
+    for(const [slot,key] of keys.entries()){
+      const single=sample(Array(6).fill(points[slot])).left
+      assert.ok(single>0)
+      maximum=Math.max(maximum,Math.abs(single-combined[key]));count++
+    }
+  }
+  assert.ok(maximum<1e-10,JSON.stringify({maximum,count}))
+  console.log('Shared sweep vs separate glass samples',{count,maximum})
+}
+
+function compoundMist(){
+  const car=cars[33],elapsed=.125,age=.4,duration=.8,size=.24,open={z:0,w:0},pace=48
+  const point={center:{x:0,y:0,z:0},normal:{x:0,y:0,z:-1}}
+  const glass={points:Array(6).fill(point),left:0,right:0,low:0,high:0,near:0,far:0}
+  const attribute=(east,level,south)=>({version:0,getX:()=>east,getY:()=>level,getZ:()=>south})
+  Object.assign(rainfallWind,{east:0,south:0})
+  let maximum=0,count=0
+  for(const angle of [-.18,-.06,.06,.18])for(const pitch of [-.14,.14])for(const roll of [-.1,.1])for(const offset of [-.24,.24]){
+    const driver={car,path:flat,started:true,settings:{wet:true},side:0,speed:pace,yawRate:angle/elapsed,rivals:[{wheels:[]}]}
+    const pitchSin=Math.sin(pitch/2),pitchCos=Math.cos(pitch/2),rollSin=Math.sin(roll/2),rollCos=Math.cos(roll/2)
+    const yawSin=Math.sin(angle/2),yawCos=Math.cos(angle/2)
+    const real=Math.sqrt((1+yawCos*pitchCos*rollCos+yawSin*pitchSin*rollSin)/2)
+    const east=(yawCos*pitchSin*rollCos+yawSin*pitchCos*rollSin)/(2*real)
+    const height=(yawSin*pitchCos*rollCos-yawCos*pitchSin*rollSin)/(2*real)
+    const south=(yawCos*pitchCos*rollSin-yawSin*pitchSin*rollCos)/(2*real)
+    const horizontal=.28*(1-2*(height**2+south**2))+offset*2*(east*height-real*south)
+    const level=.28*2*(east*height+real*south)+offset*(1-2*(east**2+south**2))
+    const depth=.28*2*(east*south-real*height)+offset*2*(height*south+real*east)
+    const radius=pace*elapsed/angle
+    const origin=attribute(horizontal+radius*(1-yawCos),level+.008,-100+depth+radius*yawSin)
+    const geometry={attributes:{origin,speed:attribute(0,0,0),timing:attribute(0,duration,size)},instanceCount:1}
+    for(const fraction of [1,0]){
+      place(driver,100-radius*Math.sin(angle*fraction),1-elapsed*fraction)
+      driver.x=radius*(1-Math.cos(angle*fraction));driver.yaw=-angle*fraction
+      driver.pitch=pitch*fraction;driver.roll=roll*fraction
+      sampleSpray(driver,geometry,[1],age-elapsed*fraction,open,open,glass)
+    }
+    const life=(age-elapsed/2)/duration,reach=size*(.26+1.37*Math.sqrt(life))+.64
+    const incoming=pace*(yawSin*2*(east*south+real*height)+yawCos*(1-2*(east**2+height**2)))
+    const pressure=.5*(1-life)**2*(1-(offset/reach)**2)*(1-(.28/reach)**2)*(.31+.94*incoming/59)
+    const expected=-Math.expm1(-pressure),actual=sampledWash(driver).right
+    maximum=Math.max(maximum,Math.abs(expected-actual));count++
+  }
+  assert.ok(maximum<1e-6,JSON.stringify({count,maximum}))
+  console.log('Three-axis mist vs mid-frame quaternion',{count,maximum})
 }
 
 function rotatedMist(){
@@ -1714,6 +2147,37 @@ function mistExpiry(){
       assert.ok(last[key]<late[key]*.02&&late[key]<initial[key]*.001,`Mist expiry step at ${key}: ${last[key]}`)
     }
   }
+}
+
+function curvedMistExpiry(){
+  const car=cars[33],duration=.8,elapsed=.125,speed=48,open={z:0,w:0}
+  const point={center:{x:0,y:0,z:0},normal:{x:0,y:0,z:-1}}
+  const glass={points:Array(6).fill(point),left:0,right:0,low:0,high:0,near:0,far:0}
+  const entrance={x:0,y:-97,z:.6,w:-.8},exit={x:0,y:-337,z:0,w:-1}
+  const attribute=(east,level,south)=>({version:0,getX:()=>east,getY:()=>level,getZ:()=>south})
+  let count=0,maximum=0
+  for(const angle of [-.18,-.04,.04,.18])for(const tunnel of [false,true])for(const east of [-3,3]){
+    const radius=speed*elapsed/angle
+    const sample=remaining=>{
+      const driver={car,path:flat,started:true,settings:{wet:true},side:0,speed,yawRate:angle/elapsed,rivals:[{wheels:[]}]}
+      const origin=attribute(-east*.23,.008,-98.1),age=duration-remaining
+      const geometry={attributes:{origin,speed:attribute(.2,.1,2),timing:attribute(0,duration,1)},instanceCount:1}
+      Object.assign(rainfallWind,{east,south:1})
+      for(const fraction of [1,0]){
+        place(driver,100-radius*Math.sin(angle*fraction),1-elapsed*fraction)
+        driver.x=radius*(1-Math.cos(angle*fraction));driver.yaw=-angle*fraction
+        driver.roll=.12*fraction;driver.pitch=-.08*fraction
+        sampleSpray(driver,geometry,[1],age-elapsed*fraction,tunnel?entrance:open,tunnel?exit:open,glass)
+      }
+      return sampledWash(driver).right
+    }
+    const early=sample(.001),late=sample(.0001),end=sample(0),after=sample(-.001)
+    assert.ok(early>0&&late>0&&late<early*.02&&end===0&&after===0,JSON.stringify({angle,tunnel,east,early,late,end,after}))
+    const at=sample(elapsed),before=sample(elapsed+1e-6),next=sample(elapsed-1e-6)
+    maximum=Math.max(maximum,Math.abs(2*at-before-next));count++
+  }
+  assert.ok(maximum<1e-8,JSON.stringify({count,maximum}))
+  console.log('Mist fade at turn and portal',{count,maximum})
 }
 
 function portalContact(){
@@ -2063,10 +2527,24 @@ try{
   overlapSpray()
   mistEdges()
   liftingMist()
+  fastCrossingMist()
   angledMist()
+  shallowPlaneMist()
+  turningPlaneMist()
+  returningMist()
+  briefPortalMist()
+  turningMist()
+  gentleTurningMist()
+  bendPortalMist()
+  rotatingPortalMist()
+  tiltedMist()
+  offsetPaneMist()
+  sharedSweepMist()
+  compoundMist()
   rotatedMist()
   mistClock()
   mistExpiry()
+  curvedMistExpiry()
   portalContact()
   sprayAgreement()
   sprayBarrier()

@@ -1,5 +1,5 @@
 import * as T from 'three'
-import {coachkit,steel,mix,hump,wave,ease,blend,at,liftingWing,engineBank,marking,honeycomb,roadWindow,lampGlass,lampHousing,tailVane,flankDuct,lightPipe} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,blend,at,liftingWing,engineBank,marking,honeycomb,roadWindow,lampGlass,lampHousing,roundGrid,tailVane,flankDuct,lightPipe} from './coachkit.js'
 
 const body=[
   [-2.346,0.912,0.588,0.688,0.061],[-2.264,0.943,0.621,0.706,0.072],[-2.041,0.984,0.659,0.758,0.071],
@@ -119,13 +119,19 @@ export function chiron(config){
     trim(archFinish,0.011,along=>roof(side,mix(-0.286,0.373,along),1,0.006),25)
     doorJoints(side,0.201,[[-0.876,-0.891,-0.974,0.003],[0.145,0.462,windowUV(1,1)[0],0.018]])
     const recess=(around,reach)=>wall(side,0.207+Math.cos(around*2*Math.PI)*0.083*reach,0.583+Math.sin(around*2*Math.PI)*0.047*reach,0.005+0.008*reach**2)
-    grid(carbon,36,7,recess)
+    roundGrid(grid,carbon,36,7,recess,true)
     trim(paint,0.009,ratio=>recess(ratio,1),36)
     const handle=(around,along)=>{
-      const theta=around*2*Math.PI
-      return wall(side,0.104+along*0.215,0.583+0.015*Math.sin(theta)*wave(along)**0.5,0.008+0.031*wave(along)**0.75+0.014*Math.cos(theta)*wave(along))
+      const theta=around*2*Math.PI,arch=wave(along)
+      const width=.005+.009*arch,height=.008+.007*Math.sqrt(arch)
+      return wall(side,.104+along*.215,.583+height*Math.sin(theta),.008+.031*arch**.75+width*Math.cos(theta))
     }
-    grid(paint,18,32,handle).name='door-handle'
+    roundGrid(grid,paint,18,32,handle).name='door-handle'
+    for(const end of [0,1])roundGrid(grid,paint,18,5,(around,reach)=>{
+      const angle=2*Math.PI*around
+      const depth=.104+end*.215+(2*end-1)*.008*Math.cos(angle)
+      return blend(handle(around,end),wall(side,depth,.583+.01*Math.sin(angle),-.003),reach)
+    }).name='door-handle-collar'
     trim(clear,0.0024,along=>handle(0.017,along),23)
     const light=(along,ratio,push=0)=>{
       const across=0.281+0.691*along-0.059*along**6*(1-ratio)**2-0.018*along**9*ratio**7

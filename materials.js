@@ -1,148 +1,629 @@
 import * as T from 'three'
 import {texture} from './models.js'
+import {scheduleWorkers} from './worker-budget.js'
+import {projectSky,skyHemispheres} from './sky-sources.js'
 
 export function generator(seed){
   return ()=>{seed=seed*16807%2147483647;return seed/2147483647}
 }
 
-function field(seed){
-  const random=generator(seed),values=Float32Array.from({length:65536},random)
-  const smooth=value=>value*value*(3-2*value)
-  return (horizontal,vertical,period)=>{
-    const east=horizontal*period,south=vertical*period,base=Math.floor(east),row=Math.floor(south)
-    const width=smooth(east-base),height=smooth(south-row)
-    const left=period===256?base&255:base,right=left+1===period?0:left+1
-    const top=period===256?row&255:row,bottom=(top+1===period?0:top+1)*256
-    return (values[top*256+left]*(1-width)+values[top*256+right]*width)*(1-height)+(values[bottom+left]*(1-width)+values[bottom+right]*width)*height
-  }
+function smooth(value){
+  return value*value*(3-2*value)
 }
 
-function rainClouds(image,width,height,elevation){
-  const noise=field(5207),size=512,mask=size-1
-  const bank=new Float32Array(size*size)
-  for(let row=0;row<size;row++)for(let col=0;col<size;col++){
-    const across=col/size,along=row/size
-    const east=across+.064*noise(across,along,5)
-    const south=along+.051*noise(across,along,7)
-    bank[row*size+col]=.46*noise(east,south,6)+.25*noise(east,south,13)+.145*noise(east,south,27)+
-      .085*noise(east,south,57)+.04*noise(east,south,113)+.02*noise(east,south,231)
+export const trackSun=new T.Vector3(75,51,-31)
+const sunElevation=Math.atan2(trackSun.y,Math.hypot(trackSun.x,trackSun.z))
+
+
+// The worker is embedded in the standalone build. Keep the entire painter
+// independent of module bindings so the minified and file:// builds use it too.
+function paintPanorama(ctx,options,cache,lowland,source,generator,smooth,math,integrate,work){
+  const {width,height,wet,sunElevation,horizonColor}=options,horizon=height/2
+  const groundStops=wet?[0xacbbc4,0x7a868d,0x545d64,0x30363b]:[0xa7c0d1,0x697872,0x69695e,0x323338]
+  const bottomRows=source?0:Math.ceil(height*.058)
+  const fieldValues=seed=>Float32Array.from({length:65536},generator(seed))
+  function field(values){
+    return (horizontal,vertical,period)=>{
+      const east=horizontal*period,south=vertical*period,base=Math.floor(east),row=Math.floor(south)
+      const width=smooth(east-base),height=smooth(south-row)
+      // Domain warping can push the last few samples past the tile edge.
+      const left=base>=period?base-period:base,right=left+1===period?0:left+1
+      const top=row>=period?row-period:row,bottom=(top+1===period?0:top+1)*256
+      return (values[top*256+left]*(1-width)+values[top*256+right]*width)*(1-height)+(values[bottom+left]*(1-width)+values[bottom+right]*width)*height
+    }
   }
-  function sample(east,south){
+
+  function cloudField(values,first,rows){
+    const noise=field(values),size=512
+    // Three upstream rows provide every sample along the light ray. The
+    // halo wraps around the same periodic field on both serial and worker paths.
+    const bank=new Float32Array(size*(rows+3))
+    for(let row=0;row<rows+3;row++)for(let col=0;col<size;col++){
+      const across=col/size,along=((first+row-3)&511)/size
+      const east=across+(wet?.064:.034)*noise(across,along,wet?5:19)
+      const south=along+(wet?.051:.027)*noise(across,along,wet?7:23)
+      bank[row*size+col]=wet?
+        .46*noise(east,south,6)+.25*noise(east,south,13)+.145*noise(east,south,27)+
+        .085*noise(east,south,57)+.04*noise(east,south,113)+.02*noise(east,south,231):
+        .42*noise(east,south,15)+.25*noise(east,south,31)+.16*noise(east,south,59)+
+        .095*noise(east,south,113)+.05*noise(east,south,173)+.025*noise(east,south,239)
+    }
+    // Integrate optical depth toward the sun once per cloud cell. The three
+    // taps trace the same light ray at progressively higher cloud layers.
+    const shade=new Float32Array(size*rows),threshold=wet?.36:.48
+    for(let row=0;row<rows;row++){
+      const near=(row+2)*size,mid=(row+1)*size,far=row*size
+      for(let col=0;col<size;col++){
+        const depth=.51*Math.max(0,bank[near+((col+4)&511)]-threshold)+
+          .32*Math.max(0,bank[mid+((col+9)&511)]-threshold)+.17*Math.max(0,bank[far+((col+16)&511)]-threshold)
+        shade[row*size+col]=1-Math.exp(-depth*(wet?1.85:8.6))
+      }
+    }
+    return {bank:bank.subarray(3*size),shade}
+  }
+
+  function prepareClouds(){
+    const values=fieldValues(wet?5207:829),channels=work?.channels??[]
+    if(!channels.length)return paintSky(cloudField(values,0,512))
+    // Reuse the same channels for both optical depth and panorama strips.
+    const bank=new Float32Array(512*512),shade=new Float32Array(bank.length)
+    let pending=channels.length+1
+    function gather(data,first,rows){
+      if(data?.bank?.length!==rows*512||data.shade?.length!==rows*512)return work.fail()
+      bank.set(data.bank,first*512)
+      shade.set(data.shade,first*512)
+      if(!--pending)paintSky({bank,shade})
+    }
+    let end=512
+    for(let i=channels.length;i>0;i--){
+      const first=Math.floor(512*i/(channels.length+1)),port=channels[i-1]
+      const rows=end-first
+      port.onmessage=({data})=>gather(data,first,rows)
+      port.onmessageerror=work.fail
+      port.postMessage({first,rows,cloudValues:values})
+      end=first
+    }
+    gather(cloudField(values,0,end),0,end)
+  }
+
+  function sample(values,col,row,horizontal,vertical){
+    const left=col&511,right=(col+1)&511,top=(row&511)*512,bottom=((row+1)&511)*512
+    const upper=values[top+left],lower=values[bottom+left]
+    const start=upper+(values[top+right]-upper)*horizontal
+    return start+(lower+(values[bottom+right]-lower)*horizontal-start)*vertical
+  }
+
+  function lookup(values,east,south){
     const col=Math.floor(east),row=Math.floor(south)
-    const left=col&mask,right=(col+1)&mask,top=(row&mask)*size,bottom=((row+1)&mask)*size
-    const horizontal=east-col,vertical=south-row
-    return (bank[top+left]*(1-horizontal)+bank[top+right]*horizontal)*(1-vertical)+
-      (bank[bottom+left]*(1-horizontal)+bank[bottom+right]*horizontal)*vertical
+    return sample(values,col,row,east-col,south-row)
   }
-  const sunHeight=Math.sin(elevation),sunEast=Math.cos(elevation)
-  const east=new Float32Array(width),south=new Float32Array(width)
-  for(let col=0;col<width;col++){
-    const yaw=((col+.5)/width-.5)*Math.PI*2
-    east[col]=Math.cos(yaw);south[col]=Math.sin(yaw)
-  }
-  const pixels=image.data
-  for(let row=0;row<height/2;row++){
-    const zenith=Math.PI*(row+.5)/height,up=Math.cos(zenith),flat=Math.sin(zenith)
-    const reach=flat/Math.sqrt(up*up+.0016),haze=Math.exp(-up*12)
-    const extinction=.87/(up+.26)
-    for(let col=0;col<width;col++){
-      const across=reach*east[col],along=reach*south[col]
-      const alignment=Math.max(0,sunHeight*up+sunEast*flat*east[col])
-      const glow=alignment**6
-      let transmission=1,light=0
-      for(let layer=0;layer<7;layer++){
-        const distance=18+layer*1.65
-        const cloudEast=188+across*distance+layer*.93,cloudSouth=281+along*distance*.78-layer*.75
-        const density=sample(cloudEast,cloudSouth)-.341-.013*(layer-3)**2
-        if(density<=0)continue
-        const shade=Math.max(0,sample(cloudEast+9,cloudSouth-1)-.36)
-        const illumination=112+layer*12+glow*33-135*shade
-        const absorbed=transmission*(1-Math.exp(-density*extinction))
-        light+=absorbed*illumination
-        transmission-=absorbed
+
+  function rainClouds(image,first,rows,{bank,shade},east,south,grain){
+    const sunHeight=Math.sin(sunElevation),sunEast=Math.cos(sunElevation)
+    const pixels=image.data
+    for(let row=first;row<first+rows;row++){
+      const zenith=Math.PI*(row+.5)/height,up=Math.cos(zenith),flat=Math.sin(zenith)
+      const reach=flat/Math.sqrt(up*up+.0028),haze=Math.exp(-up*9.8)
+      const detailReach=flat/Math.sqrt(up*up+.119)
+      const extinction=.87/(up+.26)
+      const sunBase=sunHeight*up,sunScale=sunEast*flat
+      const offset=(row*1493)&8191
+      for(let col=0;col<width;col++){
+        const across=reach*east[col],along=reach*south[col]
+        const driftEast=detailReach*east[col],driftSouth=detailReach*south[col]
+        const billows=lookup(bank,256+driftEast*94,256+driftSouth*81)-.5
+        const scud=lookup(bank,48+driftEast*263,153+driftSouth*371+billows*24)-.5
+        const alignment=Math.max(0,sunBase+sunScale*east[col])
+        const squared=alignment*alignment,fourth=squared*squared,glow=fourth*squared
+        const eighth=fourth*fourth,sixteenth=eighth*eighth
+        const power23=sixteenth*glow*alignment,power46=power23*power23
+        const sunCore=power46*power46
+        const eastStep=across*1.65+.93,southStep=along*1.287-.75
+        let cloudEast=188+across*18+billows*7,cloudSouth=281+along*14.04+scud*3
+        let transmission=1,light=0
+        for(let layer=0;layer<7;layer++,cloudEast+=eastStep,cloudSouth+=southStep){
+          const left=Math.floor(cloudEast),top=Math.floor(cloudSouth)
+          const horizontal=cloudEast-left,vertical=cloudSouth-top
+          const density=sample(bank,left,top,horizontal,vertical)-.341-.013*(layer-3)**2+
+            (.15*billows+.068*scud)*(1-layer/6)
+          if(density<=0)continue
+          const occlusion=sample(shade,left,top,horizontal,vertical)
+          const illumination=113+layer*11+glow*37-(105-layer*4)*occlusion
+          const absorbed=transmission*(1-Math.exp(-density*extinction))
+          light+=absorbed*illumination
+          transmission-=absorbed
+        }
+        const veil=lookup(bank,112+across*7,25+along*6)
+        const mist=12*glow-49*Math.max(0,veil-.51)
+        const luminance=light+transmission*(197+27*glow+40*sunCore)
+        const cloudCover=(1-transmission)*(1-haze)
+        const underside=cloudCover*(1-glow*.77)
+        const value=luminance-(billows*24+scud*14)*cloudCover
+        const red=value-10+glow*9-underside*7
+        const green=value+1-underside*3
+        const blue=value+12-glow*8+underside*4
+        const index=((row-first)*width+col)*4,dither=grain[(offset+col)&8191]-.5
+        pixels[index]=red+(horizonColor.r+mist-red)*haze+dither
+        pixels[index+1]=green+(horizonColor.g+mist-green)*haze+dither
+        pixels[index+2]=blue+(horizonColor.b+mist-blue)*haze+dither
+        pixels[index+3]=255
       }
-      const veil=sample(112+across*7,25+along*6)
-      const horizon=198+13*glow-38*Math.max(0,veil-.51)
-      const luminance=light+transmission*(197+27*glow+40*alignment**92)
-      const value=luminance+(horizon-luminance)*haze
-      const index=(row*width+col)*4
-      pixels[index]=value-12+glow*9
-      pixels[index+1]=value+1
-      pixels[index+2]=value+13-glow*8
     }
+  }
+
+  function paintSky(field){
+    const sky=ctx.createLinearGradient(0,0,0,height)
+    for(const [index,position] of [.5,.53,.74,1].entries())sky.addColorStop(position,'#'+groundStops[index].toString(16))
+    ctx.fillStyle=sky;ctx.fillRect(0,horizon+bottomRows,width,height-horizon-bottomRows)
+    // Keep the narrow horizon transition in the same CPU allocation. Reading
+    // it back after putImageData would force the entire canvas to synchronize.
+    const image=ctx.createImageData(width,horizon+bottomRows)
+    const channels=work?.channels??[]
+    let pending=channels.length
+    // All strips share the same full-size gradient and noise lattice. Keep
+    // the global pixel coordinates so the boundaries introduce no seams.
+    // Lower rows also resolve the two cloud banks. Share their extra work
+    // over the last strips rather than putting it all on the final helper.
+    const bankRows=Math.ceil(height*.302/Math.PI),plainRows=horizon-bankRows
+    const bankCost=wet?1.52:1.41
+    let end=horizon
+    for(let i=pending;i>0;i--){
+      const cost=(plainRows+bankRows*bankCost)*i/(channels.length+1)
+      const first=Math.floor(cost<plainRows?cost:plainRows+(cost-plainRows)/bankCost),port=channels[i-1]
+      const rows=end-first
+      port.onmessage=({data})=>{
+        if(data?.length!==rows*width*4)return work.fail()
+        image.data.set(data,first*width*4)
+        port.close()
+        work.release(i-1)
+        if(!--pending)finishSky(image)
+      }
+      port.onmessageerror=work.fail
+      port.postMessage({first,rows,field})
+      end=first
+    }
+    paintStrip(image,0,end,field)
+    if(!pending)finishSky(image)
+  }
+
+  function paintStrip(image,first,rows,field){
+    const east=new Float32Array(width),south=new Float32Array(width)
+    for(let col=0;col<width;col++){
+      const yaw=((col+.5)/width-.5)*Math.PI*2
+      east[col]=Math.cos(yaw);south[col]=Math.sin(yaw)
+    }
+    const grain=Float32Array.from({length:8192},generator(1727))
+    if(wet)rainClouds(image,first,rows,field,east,south,grain)
+    else fairClouds(image,first,rows,field,east,south,grain)
+    cloudBanks(image.data,first,rows,field,east,south)
+  }
+
+  function finishSky(image){
+    finishHorizon(image)
+    options.driveSky=integrate(image.data,options)
+    ctx.putImageData(image,0,0)
+    work?.finish()
+  }
+
+  function fairClouds(image,first,rows,{bank,shade},east,south,grain){
+    const pixels=image.data,sunHeight=Math.sin(sunElevation),sunEast=Math.cos(sunElevation)
+    const threshold=[.543,.508,.519,.542,.576,.62,.676]
+    const radius=.266*Math.PI/180,footprint=.5*Math.PI/height
+    const discOuter=Math.cos(radius+footprint),discInner=Math.cos(radius-footprint)
+    for(let row=first;row<first+rows;row++){
+      const elevation=(horizon-row-.5)*Math.PI/height,up=Math.sin(elevation),flat=Math.cos(elevation)
+      const airMass=1/(up+.50572*(6.07995+elevation*180/Math.PI)**-1.6364)
+      const path=Math.max(0,airMass-1),lateral=flat*flat
+      const red=25+(horizonColor.r-25)*(.73*(1-Math.exp(-.337*path))+.27*lateral)
+      const green=77+(horizonColor.g-77)*(.72*(1-Math.exp(-.436*path))+.28*lateral)
+      const blue=134+(horizonColor.b-134)*(.65*(1-Math.exp(-.58*path))+.35*lateral)
+      const reach=flat/Math.sqrt(up*up+.0025),fine=flat/Math.sqrt(up*up+.067)
+      const visibility=1-Math.exp(-up*12),contrast=math.smoothstep(up,.024,.245)
+      // Spectral Rayleigh path lengths for red, green and blue. Compute the
+      // three transmittances once per latitude. The angular term below has
+      // zero spherical mean, retaining the calibrated ground and zenith.
+      const air=math.smoothstep(up,.02,.17)
+      const rayR=air*28*(1-Math.exp(-.046*airMass))
+      const rayG=air*52*(1-Math.exp(-.104*airMass))
+      const rayB=air*70*(1-Math.exp(-.246*airMass))
+      const dust=.0101*visibility*(1+.27*(1-Math.exp(-.32*path)))
+      const extinction=3.45/(up+.37),sunBase=sunHeight*up,sunScale=sunEast*flat
+      const offset=(row*1493)&8191
+      for(let col=0;col<width;col++){
+        const index=((row-first)*width+col)*4,dither=grain[(offset+col)&8191]-.5
+        const alignment=sunBase+sunScale*east[col],forward=Math.max(0,alignment)
+        // Henyey-Greenstein aerosol lobe (g=.68) and molecular scattering.
+        const gap=1.4624-1.36*alignment,scatter=dust/(gap*Math.sqrt(gap))
+        const phase=.75*alignment*alignment-.25
+        const glow=forward*forward*forward*forward,side=(1-alignment*alignment)*visibility
+        const across=east[col]*reach,along=south[col]*reach
+        const driftEast=east[col]*fine,driftSouth=south[col]*fine
+        const curl=lookup(bank,127+driftEast*137,314+driftSouth*137)-.5
+        const wisps=lookup(bank,37+driftEast*39,114+driftSouth*169+driftEast*47+curl*12)
+        const cirrus=math.smoothstep(wisps+.18*curl,.515,.825)*(.185+.08*glow)*contrast
+        const skyRed=red+phase*rayR+(251-red)*scatter-6*side+(231-red)*cirrus
+        const skyGreen=green+phase*rayG+(240-green)*scatter-2*side+(237-green)*cirrus
+        const skyBlue=blue+phase*rayB+(225-blue)*scatter+5*side+(248-blue)*cirrus
+        let transmission=1,light=0,shadow=0
+        const feather=contrast>0?lookup(bank,13+driftEast*356,417+driftSouth*356)-.5:0
+        if(contrast>0){
+          const erosion=curl*.114+feather*.066-.17*math.smoothstep(alignment,.966,.999)
+          const eastStep=across*1.85+.63,southStep=along*1.85-.41
+          let cloudEast=214+across*27+curl*2.4,cloudSouth=121+along*27+feather*1.8
+          for(let layer=0;layer<7&&transmission>.017;layer++,cloudEast+=eastStep,cloudSouth+=southStep){
+            const left=Math.floor(cloudEast),top=Math.floor(cloudSouth)
+            const horizontal=cloudEast-left,vertical=cloudSouth-top
+            const density=sample(bank,left,top,horizontal,vertical)+erosion-threshold[layer]
+            if(density<=0)continue
+            const occlusion=sample(shade,left,top,horizontal,vertical)*(1-layer*.095)
+            const optical=density*extinction,absorbed=transmission*optical/(1+optical)
+            const rim=Math.max(0,1-density*6)*(1-occlusion)
+            light+=absorbed*(203+layer*6.8+glow*16-occlusion*59+rim*(19+glow*18))
+            shadow+=absorbed*occlusion
+            transmission-=absorbed
+          }
+        }
+        const cover=1-transmission,opacity=cover*contrast
+        const cloud=(light+cover*(curl*45+feather*23))*contrast
+        let sunlight=0,disc=0
+        if(alignment>.865){
+          const separation=1-alignment
+          disc=math.smoothstep(alignment,discOuter,discInner)
+          const halo=(.61/(1+separation*2350)+.27/(1+separation*119))*math.smoothstep(alignment,.865,.946)
+          sunlight=(halo+disc*(1-halo))*(1-.86*opacity)
+        }
+        const clear=1-sunlight
+        pixels[index]=(skyRed*(1-opacity)+cloud+(glow*cover*8-shadow*14)*contrast)*clear+255*sunlight+dither
+        pixels[index+1]=(skyGreen*(1-opacity)+cloud+opacity*4)*clear+(240+15*disc)*sunlight+dither
+        pixels[index+2]=(skyBlue*(1-opacity)+cloud+((10-7*glow)*cover+shadow*17)*contrast)*clear+(220+30*disc)*sunlight+dither
+        pixels[index+3]=255
+      }
+    }
+  }
+
+  // Near the horizon the upper cloud slab is seen almost edge-on. Resolve
+  // two lower decks in angular space, back to front. Keep a one-pixel halo
+  // for depth gradients so splitting the panorama cannot change its light.
+  function cloudBanks(pixels,first,count,{bank},east,south){
+    const scale=height/Math.PI,top=horizon-Math.ceil(scale*.302)
+    const start=Math.max(first,top),end=Math.min(first+count,horizon)
+    if(start>=end)return
+    const depth=new Float32Array((end-start+2)*width)
+    const horizontalSun=Math.cos(sunElevation),verticalSun=Math.sin(sunElevation)
+    const shower=wet?new Float32Array(width):null
+
+    // A common, low condensation level joins irregular, taller thermals.
+    // Use the forward envelope, not a stack of translucent circles. Depth
+    // and all noise coordinates wrap at the back of the equirectangular sky.
+    function billow(x,base,rx,rise,lean){
+      const centre=horizon-base-.24*rise,up=.76*rise,down=.24*rise
+      const above=Math.max(start-1,Math.floor(centre-up))
+      const below=Math.min(end,Math.ceil(centre+down))
+      const halfDepth=Math.min(rx,.67*rise)
+      if(shower){
+        const last=Math.floor(x+rx-.5)
+        for(let col=Math.ceil(x-rx-.5);col<=last;col++){
+          const u=(col+.5-x)/rx,i=(col+width)%width
+          shower[i]=Math.max(shower[i],(1-u*u)*rise)
+        }
+      }
+      for(let row=above;row<=below;row++){
+        const dy=centre-row-.5,v=dy/(dy>0?up:down),area=1-v*v
+        if(area<=0)continue
+        const centreX=x+lean*dy,extent=rx*Math.sqrt(area)
+        const offset=(row-start+1)*width,last=Math.floor(centreX+extent-.5)
+        for(let col=Math.ceil(centreX-extent-.5);col<=last;col++){
+          const u=(col+.5-centreX)/rx,index=offset+(col+width)%width
+          const front=(area-u*u)*halfDepth,old=depth[index]
+          // Smooth the intersection while keeping distinct sun-facing folds.
+          const overlap=Math.max(0,Math.min(front,old,2.5-Math.abs(old-front)))
+          depth[index]=Math.max(front,old)+.1*overlap*overlap
+        }
+      }
+    }
+    for(let near=0;near<2;near++){
+      depth.fill(0)
+      if(shower)shower.fill(0)
+      const random=generator((wet?4711:713)+near*1973)
+      const banks=near?9:17,span=width/banks
+      for(let n=0;n<banks;n++){
+        const x=(n+.15+.7*random())*span
+        const length=span*(.23+.61*random())*(wet?1.22:1)
+        const base=scale*((near?.065:.032)+random()*(near?.035:.024))
+        const rise=scale*(near?.069+.111*random():.034+.067*random())
+        const cells=4+Math.floor(random()*5),stride=length/cells
+        const lean=.32*random()-.08
+        for(let k=0;k<cells;k++){
+          const u=(k+.3+.4*random())/cells-.5
+          const cx=x+u*length,cy=base+rise*(random()-.5)*.1
+          const r=rise*(1-2.3*u*u)*(.49+.51*random())
+          const radius=stride*(.68+.61*random())
+          billow(cx,cy,radius,r,lean)
+          for(let lobe=0;lobe<4;lobe++){
+            const offset=(random()-.5)*1.62
+            billow(cx+radius*offset,cy+r*(.37+.26*random()-.39*offset*offset),
+              radius*(.23+.46*random()),r*(.28+.29*random()),lean)
+          }
+        }
+      }
+      // Source rain only under the thicker columns. Every worker integrates
+      // the full column profile even when it draws just a strip of the sky.
+      if(wet){
+        const layer=near?131:227
+        for(let col=0;col<width;col++){
+          const turn=(col+.5)/width
+          const front=lookup(bank,512*turn,layer)
+          const bands=lookup(bank,4096*turn,layer*2)
+          const water=math.smoothstep(shower[col],0,scale*(near?.082:.049))
+          shower[col]=water*math.smoothstep(.72*front+.28*bands,.36,.638)
+        }
+      }
+      const fade=near?.81:.54,seed=near?257:35
+      for(let row=start;row<end;row++){
+        const altitude=(horizon-row-.5)/scale,flat=Math.cos(altitude),up=Math.sin(altitude)
+        const haze=math.smoothstep(altitude,.018,.102)
+        const air=fade*haze*(1-math.smoothstep(altitude,.255,.302))
+        const curtain=wet?air*(1-math.smoothstep(altitude,near?.081:.045,near?.16:.093)):0
+        const offset=(row-start+1)*width,pixel=(row-first)*width
+        const angle=altitude*512/(2*Math.PI),drift=Math.floor(altitude*.31*scale)
+        for(let col=0;col<width;col++){
+          const at=offset+col,z=depth[at],i=(pixel+col)*4
+          const turn=(col+.5)/width
+          if(curtain>0){
+            const moisture=shower[(col+drift)%width]
+            if(moisture>0){
+              const streak=lookup(bank,turn*8192+angle*5,angle*1.3+seed)
+              const rain=moisture*curtain*(.37+streak)*(1-.32*east[col])
+              pixels[i]-=rain*41;pixels[i+1]-=rain*36;pixels[i+2]-=rain*29
+            }
+          }
+          if(z<=0)continue
+          const fold=lookup(bank,turn*2560,angle*6+seed)-.5
+          const detail=lookup(bank,turn*9728+fold*13,angle*21+seed)-.5
+          const density=z+scale*(fold*.028+detail*.014)
+          const opacity=air*math.smoothstep(density,0,scale*(wet?.021:.009))
+          if(opacity<=0)continue
+          const nx=(depth[at+(col?-1:width-1)]-depth[at+(col+1<width?1:1-width)])*.5
+          const ny=(depth[at+width]-depth[at-width])*.5
+          // Sun in the tangent frame of this pixel. A backlit bank has a
+          // narrow bright rim. The same bank across the sky shows lit faces.
+          const alongSun=horizontalSun*east[col]
+          const facing=alongSun*flat+verticalSun*up
+          const diffuse=(ny*(verticalSun*flat-alongSun*up)-nx*horizontalSun*south[col]-facing)/Math.sqrt(1+nx*nx+ny*ny)
+          const rim=(1-math.smoothstep(density,0,scale*.026))*Math.max(0,facing)*Math.max(0,ny+.24)
+          const light=math.smoothstep(diffuse,-.44,.91)
+          const topLight=math.smoothstep(ny,-.7,.48)
+          const body=wet?104+29*topLight+24*light+11*rim:138+41*topLight+53*light+46*rim
+          const value=body+fold*54+detail*27
+          const cool=1-light
+          pixels[i]+=(value-10*cool-pixels[i])*opacity
+          pixels[i+1]+=(value+3+4*cool-pixels[i+1])*opacity
+          pixels[i+2]+=(value+6+21*cool-10*rim-pixels[i+2])*opacity
+        }
+      }
+    }
+  }
+
+  if(work?.cloudValues)return cloudField(work.cloudValues,work.first,work.rows)
+  if(work?.pixels){
+    const {pixels,first,rows,field}=work
+    paintStrip({data:pixels},first,rows,field)
+    return
+  }
+  if(!source)return prepareClouds()
+  ctx.drawImage(source.image,0,0)
+  finishHorizon()
+  // The lowland variant changes only the fringe at grazing incidence.
+  options.driveSky=source.userData.driveSky
+
+  function finishHorizon(image){
+    const values=fieldValues(829),noise=field(values)
+    const crestRows=Math.ceil(height*.048)
+    const pixels=source?cache.crest.data:image.data.subarray((horizon-crestRows)*width*4)
+    if(!wet&&!source&&cache){
+      cache.crest=ctx.createImageData(width,crestRows)
+      cache.crest.data.set(pixels.subarray(0,crestRows*width*4))
+    }
+    const crests=new Float32Array(width)
+    for(let col=0;col<width;col++){
+      const across=(col+.5)/width
+      const profile=.66*noise(across,.34,9)+.24*noise(across,.19,31)+.1*noise(across,.41,93)
+      const angle=wet?.092+.053*profile:lowland?.042+.013*profile:.062+.034*profile
+      crests[col]=angle*height/Math.PI
+    }
+    const {r:red,g:green,b:blue}=horizonColor
+    for(let level=-crestRows;level<bottomRows;level++){
+      const ground=1-math.smoothstep(level+.5,1,bottomRows)
+      let gr,gg,gb
+      if(level>=0){
+        const t=(level+.5)/height,step=t<.03?0:1
+        const u=step?(t-.03)/.21:t/.03,a=groundStops[step],b=groundStops[step+1]
+        gr=math.lerp(a>>>16,b>>>16,u)
+        gg=math.lerp((a>>8)&255,(b>>8)&255,u)
+        gb=math.lerp(a&255,b&255,u)
+      }
+      for(let col=0;col<width;col++){
+        const opacity=level>=0?ground:1-math.smoothstep(-level-.5,1,crests[col])
+        const index=((crestRows+level)*width+col)*4
+        if(level>=0){pixels[index]=gr;pixels[index+1]=gg;pixels[index+2]=gb;pixels[index+3]=255}
+        if(!opacity)continue
+        const dither=values[(level*1493+col)&65535]-.5
+        pixels[index]+=(red+dither-pixels[index])*opacity
+        pixels[index+1]+=(green+dither-pixels[index+1])*opacity
+        pixels[index+2]+=(blue+dither-pixels[index+2])*opacity
+      }
+    }
+    if(source)ctx.putImageData(cache.crest,0,horizon-crestRows)
   }
 }
 
-export function skyDome(lowland=false,wet=false){
-  const width=wet?2048:3072,height=width/2
-  const noise=field(829)
-  const elevation=Math.atan2(51,Math.hypot(75,31)),center=Math.round(height*(0.5-elevation/Math.PI))
-  const map=texture(width,height,ctx=>{
-    const sky=ctx.createLinearGradient(0,0,0,height)
-    for(const [position,color] of [[0,'#1c446a'],[0.25,'#47789f'],[0.403,'#7ea7c6'],[0.5,'#c4d0d6'],[0.53,'#697872'],[0.74,'#69695e'],[1,'#323338']])sky.addColorStop(position,color)
-    ctx.fillStyle=sky;ctx.fillRect(0,0,width,height)
-    const image=ctx.getImageData(0,0,width,height/2)
-    if(wet)rainClouds(image,width,height,elevation)
-    else fairClouds(image,width,height,noise)
-    ctx.putImageData(image,0,0)
-    if(!wet){
-      const glow=ctx.createRadialGradient(width/2,center,2,width/2,center,456)
-      glow.addColorStop(0,'#fffdf1');glow.addColorStop(0.012,'#fffcee');glow.addColorStop(0.073,'#fff6d69b');glow.addColorStop(0.41,'#ffefcb44');glow.addColorStop(1,'#fff8ee00')
-      ctx.fillStyle=glow;ctx.fillRect(width/2-456,center-456,912,912)
-    }
-    const horizon=height/2,top=horizon-16,veil=ctx.getImageData(0,top,width,80)
-    const crests=new Float64Array(width)
-    for(let col=0;col<width;col++){
-      const across=col/width,profile=noise(across,.34,17)*6+noise(across,.19,61)*3+noise(across,.41,171)*1.5
-      crests[col]=horizon-profile*(lowland?.12:1)
-    }
-    for(let row=0;row<veil.height;row++){
-      const level=top+row-horizon,fade=1-T.MathUtils.smoothstep(level,5,60)
-      if(!fade)break
-      for(let col=0;col<width;col++){
-        const index=(row*width+col)*4,crest=crests[col]
-        const opacity=T.MathUtils.smoothstep(row+top,crest-4,crest+7)*fade
-        veil.data[index]+=(161-veil.data[index])*opacity
-        veil.data[index+1]+=(180-veil.data[index+1])*opacity
-        veil.data[index+2]+=(192-veil.data[index+2])*opacity
+function skyOptions(wet){
+  const intensity=wet?.46:.91,fog=wet?0x899ca9:0x9cb4c6
+  const horizonColor=new T.Color(fog).multiplyScalar(1/intensity).convertLinearToSRGB().multiplyScalar(255)
+  const width=wet?2048:3072
+  return {wet,width,height:width/2,intensity,fog,horizonColor,sunElevation}
+}
+
+function skyTexture(options,paint,bitmap){
+  const {width,height,intensity,fog}=options
+  let map
+  if(bitmap&&typeof ImageBitmapRenderingContext==='function'){
+    // Transfer ownership instead of redrawing a full 18 MiB panorama on
+    // the main thread. Keep a CanvasTexture so WebGL and WebGPU agree on Y.
+    const canvas=document.createElement('canvas')
+    canvas.width=width;canvas.height=height
+    try{
+      const target=canvas.getContext('bitmaprenderer')
+      if(target){
+        target.transferFromImageBitmap(bitmap)
+        map=new T.CanvasTexture(canvas);map.colorSpace=T.SRGBColorSpace;map.anisotropy=8
       }
+    }catch(error){
+      // Some browsers expose the interface but reject the context or import.
+      // Only an intact bitmap can be drawn by the 2D fallback. A detached
+      // source must fail this prewarm so the synchronous painter can recover.
+      if(!bitmap.width||!bitmap.height)throw error
     }
-    ctx.putImageData(veil,0,top)
-  })
+  }
+  map??=texture(width,height,paint)
   map.mapping=T.EquirectangularReflectionMapping
+  map.userData.horizon=fog
+  map.userData.intensity=intensity
+  map.userData.driveSky=options.driveSky
+  if(options.roadHemisphere){
+    skyHemispheres.set(map,{version:map.version,image:map.image,pixels:options.roadHemisphere})
+  }
+  if(!options.wet)map.userData.sunElevation=options.sunElevation
   return map
 }
 
-function fairClouds(image,width,height,noise){
-    const horizontal=new Float32Array(width),vertical=new Float32Array(width)
-    for(let col=0;col<width;col++){
-      const yaw=(col/width-0.5)*Math.PI*2
-      horizontal[col]=Math.cos(yaw);vertical[col]=Math.sin(yaw)
-    }
-    const skyNoise=(east,south,rate)=>noise(east*rate/256,south*rate/256,256)
-    for(let row=0;row<height/2;row++){
-      const alt=row/height,reach=0.065*Math.tan(Math.PI*Math.min(alt,0.495)),haze=Math.min(1,(0.5-alt)*14)
-      for(let col=0;col<width;col++){
-        const east=1.37+horizontal[col]*reach,south=1.43+vertical[col]*reach
-        const distortion=skyNoise(east,south,17)*0.028
-        const across=east+distortion,along=south+distortion*0.49
-        const base=skyNoise(across,along,12)*0.48+skyNoise(across,along,24)*0.226
-        if(base<0.196)continue
-        const billows=skyNoise(across,along,48)*0.143+skyNoise(across,along,96)*0.082
-        if(base+billows<0.421)continue
-        const detail=billows+skyNoise(across,along,192)*0.049+skyNoise(across,along,384)*0.02
-        const depth=Math.min(1,Math.max(0,(base+detail-0.491)*5.74))
-        if(!depth)continue
-        const scattered=skyNoise(across+0.021,along,12)*0.48+skyNoise(across+0.014,along,24)*0.226
-        const light=Math.min(1,Math.max(0.04,(base-scattered)*4+0.58))
-        const opacity=(1-(1-depth)**2)*haze*0.88
-        const highlight=213+detail*126-62*depth+43*light
-        const index=(row*width+col)*4
-        image.data[index]+=(highlight-image.data[index])*opacity
-        image.data[index+1]+=(highlight+4-image.data[index+1])*opacity
-        image.data[index+2]+=(highlight+9-image.data[index+2])*opacity
+export function skyDome(lowland=false,wet=false,cache){
+  const key=wet?'rain':lowland?'lowland':'hills'
+  if(cache?.[key])return cache[key]
+  const source=wet?null:cache?.hills??cache?.lowland
+  const options=skyOptions(wet)
+  const map=skyTexture(options,ctx=>paintPanorama(ctx,options,cache,lowland,source,generator,smooth,T.MathUtils,projectSky))
+  if(cache){
+    cache[key]=map
+    if(source)cache.crest=null
+  }
+  return map
+}
+
+export function preparePanorama(wet,cache,background=false){
+  if(typeof Worker!=='function'||typeof OffscreenCanvas!=='function')return null
+  const options=skyOptions(wet)
+  const script=`self.onmessage=({data:{options,port,channels}})=>{
+    const render=(context,cache,work)=>(${paintPanorama.toString()})(context,options,cache,false,null,
+      ${generator.toString()},${smooth.toString()},
+      {lerp:${T.MathUtils.lerp.toString()},smoothstep:${T.MathUtils.smoothstep.toString()}},${projectSky.toString()},work)
+    const fail=()=>self.postMessage(null)
+    if(port){
+      port.onmessageerror=fail
+      port.onmessage=({data})=>{
+        if(data.cloudValues){
+          const field=render(null,null,data)
+          port.postMessage(field,[field.bank.buffer,field.shade.buffer])
+          return
+        }
+        data.pixels=new Uint8ClampedArray(options.width*data.rows*4)
+        render(null,null,data)
+        port.postMessage(data.pixels,[data.pixels.buffer])
+        port.close()
       }
+      return
     }
+    const canvas=new OffscreenCanvas(options.width,options.height),cache={}
+    const context=canvas.getContext('2d')
+    function finish(){
+      const bitmap=canvas.transferToImageBitmap()
+      const transfers=[bitmap]
+      if(cache.crest)transfers.push(cache.crest.data.buffer)
+      const {driveSky,roadHemisphere}=options
+      if(roadHemisphere)transfers.push(roadHemisphere.buffer)
+      self.postMessage({bitmap,crest:cache.crest,driveSky,roadHemisphere},transfers)
+    }
+    render(context,cache,{channels,finish,fail,release:index=>self.postMessage({releaseHelper:index})})
+  }`
+  return prepareTexture(script,options,({bitmap,crest,driveSky,roadHemisphere})=>{
+    if(bitmap.width!==options.width||bitmap.height!==options.height||!wet&&!crest)return false
+    options.driveSky=driveSky
+    options.roadHemisphere=roadHemisphere
+    const map=skyTexture(options,ctx=>ctx.drawImage(bitmap,0,0),bitmap)
+    if(!wet)cache.crest=crest
+    cache[wet?'rain':'hills']=map
+    return true
+  },background,background?1:5)
+}
+
+export function prepareTexture(script,options,store,background=false,maxHelpers=0){
+  if(typeof Worker!=='function'||typeof OffscreenCanvas!=='function')return null
+  let worker,url,timeout,resolve,done=false
+  const helpers=[]
+  const promise=new Promise(done=>{resolve=done})
+  const job=scheduleWorkers(start,background?0:2)
+  function finish(success){
+    if(done)return
+    done=true
+    clearTimeout(timeout)
+    worker?.terminate()
+    for(const helper of helpers)helper?.terminate()
+    helpers.length=0
+    if(url)URL.revokeObjectURL(url)
+    worker=null;url=null
+    job.release()
+    resolve(success)
+  }
+  const cancel=()=>finish(false)
+  function createWorker(){
+    const thread=new Worker(url)
+    thread.onerror=event=>{event.preventDefault();cancel()}
+    thread.onmessageerror=cancel
+    return thread
+  }
+  function start(){
+    try{
+      url=URL.createObjectURL(new Blob([script],{type:'text/javascript'}))
+      worker=createWorker()
+      worker.onmessage=({data})=>{
+        if(Number.isInteger(data?.releaseHelper)){
+          const index=data.releaseHelper
+          if(helpers[index]){
+            helpers[index].terminate()
+            helpers[index]=null
+            job.releaseHelper()
+          }
+          return
+        }
+        try{finish(!!worker&&store(data))}
+        catch{cancel()}
+        finally{
+          data?.bitmap?.close()
+        }
+      }
+      const channels=[]
+      while(channels.length<maxHelpers&&typeof MessageChannel==='function'&&job.addHelper()){
+        let helper,channel
+        try{
+          channel=new MessageChannel()
+          helper=createWorker()
+          helper.onmessage=cancel
+          helper.postMessage({options,port:channel.port2},[channel.port2])
+          helpers.push(helper)
+          channels.push(channel.port1)
+        }catch{
+          channel?.port1.close()
+          channel?.port2.close()
+          helper?.terminate()
+          job.releaseHelper()
+          break
+        }
+      }
+      timeout=setTimeout(cancel,15000)
+      worker.postMessage({options,channels},channels)
+    }catch{cancel()}
+  }
+  return {promise,cancel,prioritize:job.prioritize}
 }
 
 function repeat(map){
@@ -150,51 +631,139 @@ function repeat(map){
   return map
 }
 
+// Roadside materials pack height in the red channel of either their albedo
+// or roughness map. Differentiate the filtered sample the material already has.
+export function surfaceRelief(material){
+  if(!material.bumpMap)return material
+  const compile=material.onBeforeCompile,key=material.customProgramCacheKey()
+  const height=material.bumpMap===material.map?'sampledDiffuseColor.r':'texelRoughness.r'
+  material.nativeRelief=true
+  material.customProgramCacheKey=()=>key+'-relief-'+height
+  material.onBeforeCompile=function(shader,renderer){
+    compile.call(this,shader,renderer)
+    if(shader.fragmentShader)shader.fragmentShader=shader.fragmentShader.replace('#include <normal_fragment_maps>',`
+      vec2 reliefGradient=vec2(dFdx(${height}),dFdy(${height}));
+      normal=perturbNormalArb(-vViewPosition,normal,bumpScale*reliefGradient,faceDirection);`)
+  }
+  return material
+}
+
+function paintPavement(ctx,grass,generator,smooth){
+  function pavementBand(values,period){
+    let top=new Float64Array(1024),bottom=new Float64Array(1024)
+    const line=new Float64Array(1024)
+    function interpolate(target,row){
+      const offset=row*256
+      for(let col=0;col<1024;col++){
+        const across=col*period/1024,left=Math.floor(across),blend=smooth(across-left)
+        const right=left+1===period?0:left+1
+        target[col]=values[offset+left]*(1-blend)+values[offset+right]*blend
+      }
+    }
+    let active=-1
+    interpolate(bottom,0)
+    return row=>{
+      const along=row*period/1024,base=Math.floor(along),blend=smooth(along-base)
+      if(base!==active){
+        const previous=top
+        top=bottom;bottom=previous
+        interpolate(bottom,(base+1)%period)
+        active=base
+      }
+      for(let col=0;col<1024;col++)line[col]=top[col]*(1-blend)+bottom[col]*blend
+      return line
+    }
+  }
+
+  const pavementModulus=2147483647
+
+  function pavementSeed(seed){
+    const product=seed*16807
+    const folded=(product&pavementModulus)+Math.floor(product/2147483648)
+    return folded>=pavementModulus?folded-pavementModulus:folded
+  }
+
+  let seed=grass?779:121
+  const values=Float32Array.from({length:65536},generator(grass?169:907))
+  const fineBand=pavementBand(values,168),detailBand=pavementBand(values,58)
+  // The road's lap atlas carries the low frequencies. Baking them into
+  // this tile too repeated the same dark patches every road width.
+  const coarseBand=grass&&pavementBand(values,9),baseBand=grass&&pavementBand(values,4)
+  const stripRows=64,image=ctx.createImageData(1024,stripRows),pixels=image.data
+  for(let row=0;row<1024;row++){
+    const small=fineBand(row),detail=detailBand(row),large=grass&&coarseBand(row),base=grass&&baseBand(row)
+    const localRow=row%stripRows
+    for(let col=0;col<1024;col++){
+      const index=(localRow*1024+col)*4
+      const first=pavementSeed(seed),second=pavementSeed(first)
+      seed=pavementSeed(second)
+      // Clusters of exposed stone have a wider distribution than binder.
+      // Move some contrast from isolated bright texels into coherent grain
+      // so it survives lower mip levels without scintillating at speed.
+      const grain=(first/pavementModulus+second/pavementModulus-1)*(grass?42:17+small[col]*10)+Math.max(seed/pavementModulus-0.977,0)*(grass?735:650)
+      const fine=(small[col]-0.5)*(grass?29:18)+(detail[col]-0.5)*(grass?7:10)
+      const coarse=grass?(large[col]-0.5)*15+(base[col]-0.5)*10:0
+      const value=grain+fine+coarse
+      // Mineral colour varies independently of the dark bitumen between stones.
+      const warmth=grass?(large[col]-.5)*9+(detail[col]-.5)*11:(small[col]-.5)*5+(detail[col]-.5)*4
+      pixels[index]=(grass?91:98)+value+warmth
+      pixels[index+1]=(grass?113:99)+value
+      pixels[index+2]=(grass?73:100)+value-warmth
+      pixels[index+3]=255
+    }
+    if(localRow===stripRows-1)ctx.putImageData(image,0,row-localRow)
+  }
+  const random=generator(seed)
+  if(grass){
+    for(let blade=0;blade<27000;blade++){
+      const east=random()*1024,up=random()*1024
+      ctx.strokeStyle=blade%2?'#d4d1a04f':'#374c2f54';ctx.lineWidth=0.6+random()
+      ctx.beginPath();ctx.moveTo(east,up);ctx.lineTo(east+random()*5-2,up-1-random()*6);ctx.stroke()
+    }
+    return
+  }
+  // Keep only fine longitudinal paver marks here. The racing line and wheel
+  // tracks come from runningSurface and follow each circuit's actual corners.
+  for(let line=0;line<112;line++){
+    const start=random()*1024,top=random()*1024,length=32+random()*392
+    ctx.strokeStyle=line%3?'#15171608':'#c4bdb007'
+    ctx.lineWidth=.5+random()*2.6
+    const drift=random()*3-1.5
+    for(let row=top;row+length>0;row-=1024){
+      ctx.beginPath();ctx.moveTo(start,row)
+      ctx.lineTo(start+drift,row+length);ctx.stroke()
+    }
+  }
+}
+
 export function pavement(grass=false){
-  const random=generator(grass?779:121),noise=field(grass?169:907)
-  return repeat(texture(1024,1024,ctx=>{
-    const image=ctx.createImageData(1024,1024),pixels=image.data
-    const wear=new Float64Array(1024)
-    for(let column=0;column<wear.length;column++){
-      const east=column/1024
-      wear[column]=grass?3*Math.sin(Math.PI*4*east):3*Math.sin(Math.PI*8*east)+1.7*Math.sin(Math.PI*28*east)
-    }
-    for(let row=0;row<1024;row++)for(let col=0;col<1024;col++){
-      const east=col/1024,south=row/1024,index=(row*1024+col)*4
-      const grain=(random()+random()-1)*(grass?42:20)+Math.max(random()-0.977,0)*735
-      const fine=(noise(east,south,168)-0.5)*(grass?29:8)+(noise(east,south,58)-0.5)*7
-      const coarse=(noise(east,south,9)-0.5)*(grass?19:7)+(noise(east,south,4)-0.5)*(grass?23:6)
-      const value=grain+fine+coarse+wear[col]
-      pixels[index]=(grass?91:99)+value;pixels[index+1]=(grass?113:100)+value;pixels[index+2]=(grass?73:100)+value;pixels[index+3]=255
-    }
-    ctx.putImageData(image,0,0)
-    if(grass){
-      for(let blade=0;blade<27000;blade++){
-        const east=random()*1024,up=random()*1024
-        ctx.strokeStyle=blade%2?'#d4d1a04f':'#374c2f54';ctx.lineWidth=0.6+random()
-        ctx.beginPath();ctx.moveTo(east,up);ctx.lineTo(east+random()*5-2,up-1-random()*6);ctx.stroke()
-      }
-      return
-    }
-    for(const east of [256,431,578,783])for(let line=0;line<76;line++){
-      const start=east+random()*42
-      ctx.strokeStyle=`rgba(13,15,18,${random()*0.044})`;ctx.lineWidth=random()*3.5
-      ctx.beginPath();ctx.moveTo(start,0);ctx.bezierCurveTo(start+17,284,start-17,740,start,1024);ctx.stroke()
-    }
-    for(const seam of [97,882]){
-      ctx.lineWidth=1.17;ctx.strokeStyle='#19181951';ctx.beginPath();ctx.moveTo(seam,0)
-      for(let row=1;row<64;row++)ctx.lineTo(seam+random()*1.21,row*16)
-      ctx.lineTo(seam,1024);ctx.stroke()
-    }
-    for(let mark=0;mark<19;mark++){
-      let east=120+random()*760,south=70+random()*760
-      ctx.beginPath();ctx.moveTo(east,south)
-      for(let point=0;point<18;point++){
-        east+=random()*14-7;south+=random()*7;ctx.lineTo(east,south)
-      }
-      ctx.strokeStyle='rgba(36,37,41,0.4)';ctx.lineWidth=0.75;ctx.stroke()
-    }
-  }))
+  return repeat(texture(1024,1024,ctx=>paintPavement(ctx,grass,generator,smooth)))
+}
+
+export function preparePavement(cache){
+  if(typeof Worker!=='function'||typeof OffscreenCanvas!=='function')return null
+  const script=`self.onmessage=({data:{options:grass}})=>{
+    const canvas=new OffscreenCanvas(1024,1024)
+    const context=canvas.getContext('2d')
+    const paint=${paintPavement.toString()}
+    const generator=${generator.toString()},smooth=${smooth.toString()}
+    paint(context,grass,generator,smooth)
+    const bitmap=canvas.transferToImageBitmap()
+    self.postMessage({bitmap},[bitmap])
+  }`
+  const jobs=[]
+  for(const key of ['asphalt','grass']){
+    if(cache[key])continue
+    jobs.push(prepareTexture(script,key==='grass',({bitmap})=>{
+      if(bitmap.width!==1024||bitmap.height!==1024)return false
+      cache[key]=repeat(texture(1024,1024,ctx=>ctx.drawImage(bitmap,0,0)))
+      return true
+    }))
+  }
+  return {
+    promise:Promise.all(jobs.map(job=>job.promise)).then(results=>results.every(Boolean)),
+    cancel(){for(const job of jobs)job.cancel()}
+  }
 }
 
 export function fenceMap(){

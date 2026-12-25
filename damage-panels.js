@@ -390,9 +390,16 @@ export function checkDamageMaterials(rig,car,low,damage){
         if(mesh.material!==material)continue
         const {panelRest,panelCarbon}=mesh.geometry.attributes
         if(!panelRest||panelCarbon?.count!==panelRest.count)throw Error('GT3 RS film missing a layer')
+        // Measure from the curved sill. The detailed stripe includes the
+        // lettering above the continuous band used on distant cars.
+        const height=low?.08144:.13186,coverage=[0,0]
         for(let index=0;index<panelRest.count;index++){
-          if(Math.abs(panelRest.getX(index))<.7||Math.abs(panelRest.getY(index)-.238)>.066||Math.abs(panelRest.getZ(index))>.85)throw Error('GT3 RS film escaped the door stripe')
+          const x=panelRest.getX(index),z=panelRest.getZ(index)
+          const rise=panelRest.getY(index)-(.267+.008*z-.004*z*z)
+          if(Math.abs(x)<.79||Math.abs(z)>.82||rise<-.001||rise>height+.001)throw Error('GT3 RS film escaped the door stripe')
+          coverage[Number(x>0)]|=(rise<.001?1:0)|(rise>height-.001?2:0)
         }
+        if(coverage.some(mask=>mask!==3))throw Error('GT3 RS film lost a side or an edge')
       }
       films++
     }
@@ -400,6 +407,7 @@ export function checkDamageMaterials(rig,car,low,damage){
       motion??=panelMotion.value
       if(motion!==panelMotion.value)throw Error(car.name+' has independent panel motion on connected trim')
     }
+    if(material.userData.trimScuffs&&(!scuffMoisture||!panelMotion||shared.has(material)))throw Error(car.name+' invalid or shared trim scuff shader')
     if(material.userData.panelFollower){
       if(shared.has(material)===!!panelMotion)throw Error(car.name+' invalid follower or shared material override')
       if(scuffMoisture){
@@ -611,6 +619,12 @@ export function checkLampSurface(body,car,low,damage,renderer){
   for(const mesh of body.children){
     if(mesh.material===glass&&mesh.geometry.attributes.panelRest)throw Error(car.name+' bound glass coordinates before fracture')
     if(mesh.material?.userData.headLight||mesh.material?.userData.tailLight)throw Error(car.name+' dimmed lamps on light contact')
+  }
+  damage.dent({front:.36,rear:.36,total:.45,corners:[.36,.36,.36,.36]})
+  for(const mesh of body.children){
+    if(mesh.material!==glass&&mesh.geometry?.attributes.glassPane)throw Error(car.name+' partitioned an unbroken lamp')
+    const power=mesh.material?.userData.headLight??mesh.material?.userData.tailLight
+    if(power&&!(power.x>.93&&power.x<1&&power.y>.93&&power.y<1))throw Error(car.name+' incorrect lamp brightness before cracking')
   }
   damage.restore()
   function verifyBindings(repeat){
@@ -2163,8 +2177,8 @@ function tiltedPanels(car){
     }
     const geometry=surface(body,material,points),position=geometry.attributes.position,damage=deformation(body,car)
     const rest=position.array.slice(),component=lateral?0:2
-    function strike(direction){
-      const contact={right:lateral?edge:0,forward:lateral?0:-edge,slideForward:-8,slideRight:8,slideUp:direction*1.6}
+    function strike(direction,slide=1){
+      const contact={right:lateral?edge:0,forward:lateral?0:-edge,slideForward:-8*slide,slideRight:8*slide,slideUp:direction*1.6}
       damage.dent({[face]:.82,total:.82,contact})
       const result=[0,9].map(index=>Math.abs(position.array[index+component]-rest[index+component]))
       damage.restore()
@@ -2173,6 +2187,8 @@ function tiltedPanels(car){
     }
     const positive=strike(1),neutral=strike(0),negative=strike(-1)
     if(!(positive[0]>neutral[0]&&neutral[0]>negative[0]&&positive[1]<neutral[1]&&neutral[1]<negative[1]))throw Error('Dent failed to follow contact slope on '+face+' '+JSON.stringify({positive,neutral,negative}))
+    const opposite=strike(0,-1),still=strike(0,0)
+    if(!(opposite[0]>still[0]&&still[0]>neutral[0]&&opposite[1]<still[1]&&still[1]<neutral[1]))throw Error('Dent failed to follow sliding direction on '+face)
     geometry.dispose();material.dispose()
   }
 }

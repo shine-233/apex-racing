@@ -1,6 +1,8 @@
 import * as T from 'three'
 import {texture} from './models.js'
 import {rainfallWind} from './weather-cover.js'
+import {shapeNationalFlag} from './national-flag-wind.js'
+import {visualWind} from './visual-race-wind.js'
 
 const red='#ce2334',white='#f9f8ec',blue='#12367c',green='#01815c',gold='#ffca2b',black='#11151d'
 const patterns={
@@ -198,14 +200,28 @@ export function flags(track,release,wet=false){
     geometry.attributes.position.setUsage(T.DynamicDrawUsage)
     geometry.attributes.normal.setUsage(T.DynamicDrawUsage)
     geometry.userData.drawDistance=320
+    // Include all possible downwind bearings, including a reversal from the
+    // original fixed instance transform, and the low tip in still air.
+    geometry.boundingSphere=new T.Sphere(new T.Vector3(),width+height*.5)
+    geometry.boundingBox=new T.Box3(new T.Vector3(-width,-width-height*.5,-width),new T.Vector3(width,width+height*.5,width))
     return geometry
   })
-  let previous=-1
-  function wind(clock=0){
-    if(clock>=previous&&clock-previous<1/24)return
+  const sample={},phaseByShape=shapes.map((_,variation)=>({columns,rows,height,width,bearing:bearing+(variation-1)*.041,variation,wet}))
+  let previous=-1,wasRace=false,windId,windBase,windYaw
+  function wind(clock=0,sim){
+    if(!Number.isFinite(clock))clock=0
+    const race=!!sim?.settings?.race,air=race?sim.wind:null
+    if(race===wasRace&&windId===air?.id&&windBase===air?.base&&windYaw===air?.yaw&&(race&&!air||clock>=previous&&clock-previous<1/24))return
     previous=clock
+    wasRace=race;windId=air?.id;windBase=air?.base;windYaw=air?.yaw
+    const vector=race?visualWind(sample,air,clock):null
     for(const [index,shape] of shapes.entries()){
       const {position}=shape.attributes
+      if(race){
+        shapeNationalFlag(position,phaseByShape[index],clock,vector)
+        position.needsUpdate=true;shape.computeVertexNormals()
+        continue
+      }
       const phase=clock-index*0.64,gust=0.59+0.22*Math.sin(phase*1.75)+0.19*Math.sin(phase*0.64)
       const yaw=Math.sin(phase*2.34)*0.083,sag=(wet?.71:.57)-.5*gust,travel=phase*(wet?5.56:6.7)-.58*Math.cos(phase*1.75)
       const amplitude=(.48+.46*gust)*(wet?.81:1)

@@ -1,4 +1,20 @@
 export const quayStart=1880,quayEnd=2950
+
+// Estimate wind-induced heel and trim for a moored hull. The downwind
+// gunwale drops. Lengthwise restoring stiffness exceeds athwartship stiffness.
+// A broad beam and a large hull reduce the response. Return world slopes
+// directly into the same uniform used by fittings, wash and reflections.
+export function mooredSlope(tilt,offset,hull,load,roll,pitch,height){
+  const {sin,cos,beam,bow,floor}=hull
+  const response=.000044*3.7/beam
+  roll-=response*(load.east*cos-load.south*sin)
+  pitch-=response*.23*(load.east*sin+load.south*cos)
+  roll=Math.max(-.01,Math.min(.01,roll))
+  pitch=Math.max(-.003,Math.min(.003,pitch))
+  const limit=Math.min(1,Math.max(0,height-floor)/Math.max(.00001,Math.abs(roll)*beam+Math.abs(pitch)*bow))
+  tilt[offset]=limit*(roll*cos+pitch*sin)
+  tilt[offset+1]=limit*(pitch*cos-roll*sin)
+}
 export const marinaStart=3500,marinaEnd=4493,flyerEnd=4585,marinaWall=32.05
 export const yasStart=3690,yasEnd=4240,yasWall=38
 

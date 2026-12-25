@@ -21,6 +21,8 @@ function sample(){
     vehicle.set(0,0,1,0)
     data.suspension[index].set(1,0,1,0)
     data.beamAxis[index].set(0,0,1,0)
+    // The dipped aim is supplied per lamp through headTilt (race-headlight-aim.js).
+    data.headTilt[index].set(0,-.025,0,-.025)
   }
   for(const strip of data.roofline)strip.set(1.4,.72,.5,1)
   const uniforms=Object.fromEntries(Object.entries(data).map(([key,value])=>[key,{value}]))

@@ -1,7 +1,7 @@
 const esbuild=require('esbuild')
 const assert=require('node:assert/strict')
 const bundle=esbuild.buildSync({
-  stdin:{contents:`export {cars,route,tracks} from './catalog.js';export {Drive} from './drive.js';export {contactPatch,powertrain,driveSplit,groundGrip,footprint} from './tyres.js';export {frontDrive} from './transmission.js';export {accountPower} from './energy.js';export {runningSurface} from './surface.js';export {storedBrakeHeat} from './brakes.js'`,resolveDir:__dirname},
+  stdin:{contents:`export {cars,route,tracks} from './catalog.js';export {Drive} from './drive.js';export {contactPatch,powertrain,driveSplit,groundGrip,footprint} from './tyres.js';export {frontDrive} from './transmission.js';export {accountPower} from './energy.js';export {runningSurface} from './surface.js';export {storedBrakeHeat,brakeCooling} from './brakes.js'`,resolveDir:__dirname},
   bundle:true,platform:'node',format:'cjs',write:false
 })
 const runtime={exports:{}}
@@ -440,7 +440,13 @@ if(process.argv.includes('--amg-one')){
       assert(Math.abs(front+rear-energy.driveKW*947*0.93)<1e-6)
       peakError=Math.max(peakError,Math.abs((initial-energy.soc)*energy.capacity-energy.driveKW*1000*dt))
       if(sim.shift&&after<340){
-        assert(front>50000&&rear<8000)
+        const shifted=Math.min(1,sim.shift*frequency)
+        const limit=setup.shiftTorque*shifted+(1-shifted)
+        // Check the original 8 kW cut on the interrupted portion. During
+        // re-engagement the remainder of the step transmits full torque.
+        assert(front>50000&&rear*setup.shiftTorque<8000*limit)
+        const rearForce=(wheels[2].shaftForce+wheels[3].shaftForce)*energy.share
+        assert(rearForce*before/3.6<=120000*0.947*limit+1e-6)
         shiftFrames++
       }
       for(const threshold of [100,200,300])if(before<threshold&&after>=threshold&&!times[threshold])times[threshold]=(frame+(threshold-before)/(after-before))*dt
@@ -924,14 +930,40 @@ if(process.argv.some(option=>/^--(gt|classic|hyper|sports|historic|road|rally|cv
       const {variator}=sim.setup
       const {energy}=rival
       const initial=energy?.soc
-      const thermal=fleetIds===fleets.road?rival.wheels.map(wheel=>({initial:wheel.brakeTemp,previous:wheel.brakeTemp,
+      const carbon=fleetIds===fleets.hybrid&&sim.setup.brakes.warmup
+      const thermal=fleetIds===fleets.road||carbon?rival.wheels.map(wheel=>({initial:wheel.brakeTemp,previous:wheel.brakeTemp,
         input:0,loss:0,heated:false,cooled:false})):null
+      const controls=carbon&&[undefined,carbon.duct].map(duct=>({
+        ...rival,setup:{...sim.setup,brakes:{...sim.setup.brakes,frontDuct:duct,rearDuct:duct}},
+        wheels:rival.wheels.map(wheel=>({...wheel}))
+      }))
+      const entries=carbon&&[0,1].map(()=>({count:0,ready:0,hot:0,total:0,baseline:0,equal:0,friction:0,regen:0}))
+      let lastBraking=-Infinity
       let peakThermalError=0
       let draw=0,recovered=0,friction=0,lowestBrake=Infinity
       let shortest=Infinity,longest=0
       for(let frame=0;frame<60*(variator?1080:900)&&!rival.finished;frame++){
         sim.clock+=dt
+        if(carbon)for(const control of controls)for(const wheel of rival.wheels){
+          control.wheels[wheel.corner].temperature=wheel.temperature
+          control.wheels[wheel.corner].rollingRadius=wheel.rollingRadius
+        }
         sim.updateOpponents(dt)
+        if(carbon){
+          for(const control of controls)Object.assign(control,{speed:rival.speed,sideSpeed:rival.sideSpeed,heading:rival.heading,yawRate:rival.yawRate,draft:rival.draft})
+          if(rival.braking&&rival.brakeForce>car.mass*3){
+            if(sim.clock-lastBraking>1&&rival.speed>20)for(const wheel of rival.wheels){
+              const stats=entries[wheel.front?0:1],temperature=thermal[wheel.corner].previous
+              stats.count++
+              stats.total+=temperature
+              stats.baseline+=controls[0].wheels[wheel.corner].brakeTemp
+              stats.equal+=controls[1].wheels[wheel.corner].brakeTemp
+              stats.ready+=Number(temperature>=carbon.minimum&&temperature<=carbon.maximum)
+              stats.hot+=Number(temperature>carbon.maximum)
+            }
+            lastBraking=sim.clock
+          }
+        }
         assert(Number.isFinite(rival.speed+rival.distance+rival.rev+rival.boost+rival.shift))
         assert(rival.rev>=0&&rival.rev<=1&&rival.gear>=1&&rival.gear<=sim.setup.gears.length)
         if(energy){
@@ -950,6 +982,18 @@ if(process.argv.some(option=>/^--(gt|classic|hyper|sports|historic|road|rally|cv
           peakBrake=Math.max(peakBrake,wheel.brakeTemp)
           if(thermal){
             const rotor=thermal[index]
+            if(carbon){
+              const stats=entries[wheel.front?0:1]
+              stats.friction+=wheel.brakeHeat*dt
+              stats.regen+=regenerative*dt
+              const {rollingSpeed,rimSpeed,brakeHeat,water,load,suspensionDamage}=wheel
+              const spray=wet?Math.min(1,load/wheel.staticLoad)*Math.min(1.6,water/0.55):0
+              for(const control of controls){
+                const shadow=control.wheels[index]
+                Object.assign(shadow,{rollingSpeed,rimSpeed,brakeHeat,water,load,suspensionDamage})
+                runtime.exports.brakeCooling(control,dt,shadow,spray)
+              }
+            }
             rotor.input+=wheel.brakeHeat*dt*0.75
             rotor.loss+=wheel.brakeHeatLoss
             rotor.heated||=wheel.brakeHeat>0&&wheel.brakeTemp>rotor.previous
@@ -975,7 +1019,18 @@ if(process.argv.some(option=>/^--(gt|classic|hyper|sports|historic|road|rally|cv
       const minimumPace=car.type==='B'&&wet?0.69:0.74
       if(energy){
         assert(draw>0&&recovered>0&&Math.abs((initial-energy.soc)*energy.capacity-draw+recovered)<0.001,`${car.name} ${id} energy balance`)
-        assert(friction>0&&lowestBrake<80&&Number.isFinite(peakBrake),`${car.name} ${id} thermal response`)
+        assert(friction>0&&lowestBrake<(carbon?.initial??80)&&Number.isFinite(peakBrake),`${car.name} ${id} thermal response`)
+        if(carbon){
+          assert(thermal.every(rotor=>rotor.heated&&rotor.cooled&&rotor.loss>0&&rotor.input>0))
+          for(const [axle,stats] of entries.entries()){
+            assert(stats.count>=6&&stats.equal>stats.baseline&&stats.hot===0)
+            if(energy.frontMotor===(axle===0))assert(stats.regen>0&&stats.total>stats.equal)
+            else assert(stats.regen===0&&Math.abs(stats.total-stats.equal)<1e-6)
+            const mean=value=>(value/stats.count).toFixed(1)
+            console.log(car.name+' '+id+(axle?' rear':' front')+' brake entries '+stats.count+', window '+stats.ready+', mean '+mean(stats.total)+' C, equal '+mean(stats.equal)+' C, open '+mean(stats.baseline)+' C, friction '+(stats.friction/1e6).toFixed(2)+' MJ, regen '+(stats.regen/1e6).toFixed(2)+' MJ')
+          }
+          assert(Math.abs((entries[0].regen+entries[1].regen)*0.88-recovered)<0.001)
+        }
         assert(up<120&&down<120,`${car.name} ${id} gear hunting`)
       }else if(thermal){
         assert(thermal.every(rotor=>rotor.heated&&rotor.cooled&&rotor.loss>0&&rotor.input>0),`${car.name} ${id} rotor response`)
@@ -1191,7 +1246,11 @@ for(const frequency of [60,120,240])for(const wet of [false,true])for(const stab
   for(let frame=0;frame<frequency*12;frame++){
     const before=energy.soc
     sim.tick(1/frequency,full)
-    const limit=sim.shift>0?setup.shiftTorque:1
+    // Integrate the Rally1's rectangular shift cut across the current
+    // frame, including the full torque delivered after re-engagement.
+    const shifted=Math.min(1,sim.shift*frequency)
+    const limit=setup.shiftTorque*shifted+(1-shifted)
+    assert(Math.abs(energy.motorAvailability-limit)<1e-9)
     const motor=energy.driveKW*1000*0.947*0.93
     assert(motor<=94700*limit+1e-6)
     assert(energy.motorTorque[0]<=180*9*0.947*limit+1e-6)
@@ -2097,7 +2156,7 @@ function standingWater(speed,wear,wet,lap=0){
   const sim=new Drive(path,cars[33],{wet,stability:true})
   sim.speed=speed
   const wheel=sim.wheels[0]
-  wheel.wear=wear
+  wheel.wear=wheel.innerWear=wheel.outerWear=wear
   let deepest=0,loss=0
   for(let distance=0;distance<1100;distance++){
     sim.progress=distance+runway.length*lap
@@ -2205,11 +2264,18 @@ function brakeTest(id,temp){
   return distance
 }
 for(const id of [1,12,16,33,44,55]){
-  const fresh=brakeTest(id,80),warm=brakeTest(id,630),hot=brakeTest(id,1120)
-  assert(hot>fresh*1.1&&hot> warm,`${cars[id].name} brake fade missing`)
+  const baseline=id===1?400:80
+  const fresh=brakeTest(id,baseline),warm=brakeTest(id,630),hot=brakeTest(id,1120)
+  if(id===1){
+    const cold=brakeTest(id,80),fullFade=brakeTest(id,1190)
+    assert(cold>fresh&&hot>cold&&fullFade>hot&&fullFade>fresh*1.1,'RB19 brake temperature response')
+    console.log(`RB19 100-0 braking at 80/1190 C: ${cold.toFixed(2)}/${fullFade.toFixed(2)} m`)
+  }else{
+    assert(hot>fresh*1.1&&hot>warm,`${cars[id].name} brake fade missing`)
+  }
   if(id===1||id===33)assert(Math.abs(warm/fresh-1)<0.01)
   if(id===12||id===55)assert(warm>fresh*1.15)
-  console.log(`${cars[id].name} 100-0 braking at 80/630/1120 C: ${[fresh,warm,hot].map(value=>value.toFixed(2)).join('/')} m`)
+  console.log(`${cars[id].name} 100-0 braking at ${baseline}/630/1120 C: ${[fresh,warm,hot].map(value=>value.toFixed(2)).join('/')} m`)
 }
 for(const car of cars.filter(car=>!car.cyl)){
   const create=()=>new Drive(path,car,{stability:true})
@@ -2372,15 +2438,23 @@ function collisionCheck(car){
   Object.assign(front,{distance:10+car.length,speed:3,side:0})
   pair.updateOpponents(1/120)
   assert(rear.damage.front>0&&front.damage.rear>0&&pair.damage.total===0)
-  const edge=create({race:true}),outside=edge.rivals[0]
-  edge.clock=1;edge.side=runway.width-car.width;edge.lat=11
-  Object.assign(outside,{distance:0,side:runway.width-1.4,speed:13})
-  edge.updateOpponents(1/120)
-  assert(outside.side-edge.side>car.width-0.01&&outside.side<=outside.wallRoom)
-  for(let frame=0;frame<480;frame++){
-    edge.clock+=1/120;edge.updateOpponents(1/120)
+  for(const sign of [-1,1])for(const frequency of [60,120,240]){
+    const edge=create({race:true}),outside=edge.rivals[0],dt=1/frequency
+    const label=`${car.name} ${frequency} Hz side ${sign}`
+    edge.clock=1;edge.side=sign*(runway.width-car.width);edge.lat=sign*11
+    Object.assign(outside,{distance:0,side:sign*(runway.width-1.4),speed:13})
+    edge.updateOpponents(dt)
+    assert(sign*(outside.side-edge.side)>car.width-0.01&&Math.abs(outside.side)<=outside.wallRoom,label+' initial separation')
+    let leftRoad=false
+    for(let frame=0;frame<4*frequency;frame++){
+      edge.clock+=dt;edge.updateOpponents(dt)
+      if(sign*outside.side>runway.width)leftRoad=true
+      assert(!outside.damage.contact?.wall,label+' hit the barrier while recovering')
+      assert(Math.abs(outside.lateral)<=outside.capacity*0.88+1e-6,label+' exceeded lateral grip reserve')
+    }
+    assert(leftRoad,label+' missing runoff excursion')
+    assert(Math.abs(outside.side)<outside.room,label+' car failed to rejoin')
   }
-  assert(Math.abs(outside.side)<outside.room,'car failed to rejoin')
   for(const side of [-1,1]){
     const spin=create({race:true})
     spin.clock=1;spin.speed=24

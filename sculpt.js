@@ -1,6 +1,8 @@
 import * as T from 'three'
+import {fitOverhang} from './coachkit.js'
+export {fitOverhang}
 import {gt3} from './gt3.js'
-import {italia} from './italia.js'
+import {ferrari458} from './ferrari458.js'
 import {ultra} from './ultra.js'
 import {chiron} from './chiron.js'
 import {nismo} from './nismo.js'
@@ -12,6 +14,7 @@ import {touring} from './touring.js'
 import {hatch} from './hatch.js'
 import {gtforty} from './gtforty.js'
 import {hybrid} from './hybrids.js'
+import {laferrari} from './laferrari.js'
 import {mclaren} from './mclaren.js'
 import {huayra} from './huayra.js'
 import {nevera} from './nevera.js'
@@ -42,8 +45,8 @@ const specialist={
   40:rally,41:rally,42:rally,43:rally,
   6:prototypes,7:prototypes,8:prototypes,9:prototypes,10:prototypes,11:prototypes,
   23:valkyrie,24:amgone,
-  13:gtforty,25:senna,26:jesko,27:chiron,28:hybrid,29:hybrid,30:huayra,31:mclaren,32:nevera,33:gt3,
-  34:italia,35:revuelto,36:nismo,37:supra,38:nsxr,39:roadster,44:touring,45:touring,
+  13:gtforty,25:senna,26:jesko,27:chiron,28:laferrari,29:hybrid,30:huayra,31:mclaren,32:nevera,33:gt3,
+  34:ferrari458,35:revuelto,36:nismo,37:supra,38:nsxr,39:roadster,44:touring,45:touring,
   47:ultra,56:hatch,57:hatch,60:gt3,61:gt3
 }
 export const hasSpecialBody=id=>Object.hasOwn(specialist,id)
@@ -70,7 +73,8 @@ export function sculpt({parent,car,paint,black,glass,silver,red,white,radius,low
   if(builder===historicFormula)return
   const fixed=car.base/2+(car.wheels?.[1]?.[2]??radius)+0.089
   const ends=[],bounds=new T.Box3(),box=new T.Box3()
-  const references=new Map()
+  const references=new Map(),measured=new Set()
+  const identity=new T.Matrix4()
   parent.traverse(mesh=>{
     if(mesh.isMesh)references.set(mesh.geometry,(references.get(mesh.geometry)??0)+1)
   })
@@ -78,22 +82,30 @@ export function sculpt({parent,car,paint,black,glass,silver,red,white,radius,low
     if(!mesh.isMesh)continue
     mesh.updateMatrix()
     let geometry=mesh.geometry
-    geometry.computeBoundingBox()
-    box.copy(geometry.boundingBox).applyMatrix4(mesh.matrix)
-    if(box.min.z>=-fixed&&box.max.z<=fixed)continue
+    if(!measured.has(geometry)){
+      geometry.computeBoundingBox()
+      measured.add(geometry)
+    }
+    const local=mesh.matrix.equals(identity)
+    const extent=local?geometry.boundingBox:box.copy(geometry.boundingBox).applyMatrix4(mesh.matrix)
+    if(extent.min.z>=-fixed&&extent.max.z<=fixed)continue
     if(references.get(geometry)>1){
       references.set(geometry,references.get(geometry)-1)
       mesh.geometry=geometry=geometry.clone()
     }
+    const previous=geometry.boundingBox
+    if(local)geometry.boundingBox=null
     geometry.applyMatrix4(mesh.matrix)
+    if(local)geometry.boundingBox=previous
     mesh.position.setScalar(0);mesh.rotation.set(0,0,0);mesh.scale.setScalar(1);mesh.updateMatrix()
     bounds.union(geometry.boundingBox);ends.push(geometry)
   }
   const overhang=car.length/2-fixed
-  const forward=overhang/(-bounds.min.z-fixed),rear=overhang/(bounds.max.z-fixed)
+  const scale=value=>Number.isFinite(value)&&value>1e-6?value:1
+  const forward=scale(overhang/(-bounds.min.z-fixed)),rear=scale(overhang/(bounds.max.z-fixed))
   parent.userData.bonnet={...parent.userData.bonnet,fixed,forward,rear}
   parent.userData.rearWiper?.fit()
-  fitOverhang(ends,fixed,forward,rear)
+  fitOverhang(ends,fixed,forward,rear,true)
   fitFenders(parent,car)
   parent.userData.cornerAero?.mount(parent.userData.bonnet)
   parent.userData.mountWing?.(fixed,rear)
@@ -197,21 +209,6 @@ function fitFenders(parent,car){
   }
 }
 
-export function fitOverhang(geometries,fixed,forward,rear=1){
-  const normal=new T.Vector3()
-  for(const geometry of geometries){
-    const {position,normal:normals}=geometry.attributes
-    for(let index=0;index<position.count;index++){
-      const depth=position.getZ(index)
-      if(Math.abs(depth)<=fixed)continue
-      const amount=depth<0?forward:rear
-      position.setZ(index,Math.sign(depth)*(fixed+(Math.abs(depth)-fixed)*amount))
-      normal.fromBufferAttribute(normals,index);normal.z/=amount;normal.normalize()
-      normals.setXYZ(index,normal.x,normal.y,normal.z)
-    }
-    geometry.computeBoundingBox()
-  }
-}
 function coachwork({parent,car,paint,black,glass,silver,red,white,radius,low}){
   const {type,id,length,height,width,base}=car,half=width/2,nose=length/2
   const race='XGPHC'.includes(type),prototype=type==='P',sedan='DEU'.includes(type)||[41,43,55,56,58].includes(id)

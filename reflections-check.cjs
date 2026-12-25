@@ -2235,7 +2235,8 @@ async function exercise({fleet,byte,edge,edgeCar,surface,probeCost,finish,barrie
     const slots=galleryBudget()
     if(result[key]&&JSON.stringify(slots)!==JSON.stringify(result[key]))throw Error('Shader resources drifted after switching to '+ratio)
     result[key]=slots
-    if(renderer.info.memory.textures!==liveTextures)throw Error('Frame buffers accumulated during quality changes')
+    const expectedTextures=ratio===2?liveTextures:liveTextures-1
+    if(renderer.info.memory.textures!==expectedTextures)throw Error('Unexpected wet reflection atlas residency at '+ratio)
     if(ratio===2&&delta(full,view).changed)throw Error('Six-car reflections failed to recover at full quality')
   }
   gallery.dispose()
@@ -4245,30 +4246,35 @@ async function checkLamps(){
     const inner=intervals[0][0],outer=intervals.at(-1)[1]
     const innerMM=inner*radius*1000,outerMM=outer*radius*1000
     if(fit.shape==='ultra'){
-      const near=!!mount.userData.getContactShadow
-      const position=near?.342:.277+.06*(radius-.043)/(fit.rim-.055)
-      const width=near?.009:.013*.82
+      // Both forgings pass through (150, 53) mm with a 10 mm half-width.
+      const position=Math.atan2(53,150)
+      const width=.010
       assert.ok(Math.abs(innerMM-(position*radius-width)*1000)<1.5,key+' inner spoke edge')
       assert.ok(Math.abs(outerMM-(position*radius+width)*1000)<1.5,key+' outer spoke edge')
     }
     if(fit.shape==='chiron'){
-      const primary=mount.userData.getContactShadow?side:-side
+      // The 22 mm main arm and -2 mm strut mirror together on both LODs.
+      const primary=side
       assert.ok(occupied(primary*.143,radius)&&!occupied(-primary*.143,radius),key+' offset Chiron main spoke')
       assert.ok(occupied(-primary*.012,radius)&&!occupied(primary*.053,radius),key+' narrow strut and gap')
     }else if(fit.shape==='spyder'){
-      const center=mount.userData.getContactShadow?.103:.145
+      const center=Math.atan2(16,153)
       assert.ok(occupied(center,radius)&&occupied(-center,radius)&&!occupied(0,radius),key+' twin Spyder spokes')
     }else if(fit.shape==='huayra'){
       assert.ok(occupied(.012/radius,radius)&&occupied(-.012/radius,radius)&&!occupied(0,radius),key+' Huayra arm spacing')
-      const width=mount.userData.getContactShadow?5.3:7
+      const width=5.3 // 157 mm station, 12 mm from the centreline
       assert.ok(Math.abs(innerMM-12+width)<1&&Math.abs(outerMM-12-width)<1,key+' Huayra arm width')
     }else if(fit.shape==='absolut'){
       assert.ok(innerMM===0&&Math.abs(outerMM-(mount.userData.getContactShadow?18:12.25))<1,key+' Absolut front blade width '+innerMM+' to '+outerMM)
     }else if(['blade','swept'].includes(fit.shape)){
       if(mount.userData.getContactShadow)assert.equal(innerMM,0,key+' missing main spoke')
       if(fit.shape==='blade'&&mount.userData.getContactShadow)assert.ok(outerMM>39,key+' missing offset blade')
-    }else if(fit.shape==='ep9'&&mount.userData.getContactShadow)assert.equal(innerMM,0,key+' missing bridge')
-    else assert.ok(innerMM>0,key+' missing fork')
+    }else if(fit.shape==='ep9'||fit.shape==='avant'){
+      // At 154 mm the EP9 carbon bridge and RS 6 Y stem are still solid.
+      const fork=fit.shape==='ep9'?.177:.192
+      assert.equal(innerMM,0,key+' missing bridge')
+      assert.ok(!occupied(0,fork),key+' blocked fork')
+    }else assert.ok(innerMM>0,key+' missing fork')
     spokeSamples.push({key,shape:fit.shape,spokes:fit.spokes,rim:fit.rim,innerMM:+innerMM.toFixed(2),outerMM:+outerMM.toFixed(2)})
   }
   function inspectTread(mount,state,radius,centers,widths,depth,key){

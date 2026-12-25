@@ -1,6 +1,7 @@
 import {Vector3} from 'three'
 import {mappedCourse} from './mapped-course.js'
 import {elevations} from './laguna-heights.js'
+import {addLagunaDetails} from './laguna-detail.js'
 
 const centerline=[
   0,0,0,-154,-17,-446,-326,-1898,-370,-2056,-424,-2209,-467,-2308,-547,-2449,-627,-2569,-849,-2876,-1057,-3155,-1109,-3219,
@@ -26,11 +27,19 @@ const centerline=[
 
 function override(keys,origin){
   const entry=283.65
+  // Keep the 450 ft / 59 ft drop and the 109 ft descent to Rainey. The
+  // short right kink before T8 rolls over a broad brow. At the second apex
+  // the grade eases out of the 18% chute rather than changing at a hard seam.
   const corkscrew=[
-    [2441,entry,-.005],[2465,282.4,-.12],[2511,275.2,-.18],
-    [2578.16,entry-59*.3048,-.106],[2660,257.34,-.107],[2730,entry-109*.3048,-.063]
+    [2371,283.31,.048],[2383,283.77,.026],[2398,283.96,0],
+    [2418,283.82,-.008],[2441,entry,-.005],[2450,283.49,-.037],
+    [2465,282.4,-.12],[2488,279.09,-.163],[2511,275.2,-.18],
+    [2534,271.25,-.159],[2556,268.06,-.127],
+    [2578.16,entry-59*.3048,-.106],[2610,262.44,-.099],
+    [2660,257.34,-.107],[2697,253.29,-.106],[2730,entry-109*.3048,-.063],
+    [2755,249.31,-.038],[2796,247.77,-.054]
   ].map(([station,height,grade])=>[station,height-origin,grade])
-  return [...keys.filter(([station])=>station<2415),...corkscrew,...keys.filter(([station])=>station>2830)]
+  return [...keys.filter(([station])=>station<2350),...corkscrew,...keys.filter(([station])=>station>2830)]
 }
 
 function adjustStart(nodes){
@@ -105,5 +114,23 @@ export function lagunaSeca(length){
     [10,'Turn 10',3000,43,2953,3045],[11,'Turn 11',3288,-16,3268,3313]
   ]
   const widths=[[0,7.3],[230,6.6],[492,7.4],[801,6.4],[1110,6.1],[1545,6.7],[1950,6.1],[2300,6.4],[2465,6.2],[2580,6.1],[3000,6.4],[3288,7.3],[length,7.3]]
-  return mappedCourse(length,{centerline,elevations,adjustStart,override,turns,widths})
+  const course=mappedCourse(length,{centerline,elevations,adjustStart,override,turns,widths})
+  // Avoid copying the instantaneous curvature spike into the road crossfall.
+  // The reversal has to take place over several car lengths to avoid a twist
+  // across the front and rear axles as the driver crosses the crest.
+  const bank=[[2340,.007],[2380,.009],[2420,0],[2463,-.033],[2475,-.029],
+    [2489,0],[2515,.031],[2535,.024],[2567,.008],[2601,0]]
+  course.bankAt=(fraction,curve=0)=>{
+    const d=fraction*length
+    if(d<=2340||d>=2601)return
+    const upper=bank.findIndex(([station])=>station>d)
+    const [a,start]=bank[upper-1],[b,end]=bank[upper]
+    const ramp=t=>t*t*(3-2*t)
+    const camber=start+(end-start)*ramp((d-a)/(b-a))
+    const weight=ramp(Math.min(1,(d-2340)/39,(2601-d)/34))
+    return Math.max(-.095,Math.min(.095,1.6*curve))*(1-weight)+camber*weight
+  }
+  // The world invokes this existing per-course scenery hook before terrain fitting.
+  course.addMonzaDetails=addLagunaDetails
+  return course
 }

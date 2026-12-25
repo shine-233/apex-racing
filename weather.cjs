@@ -1,4 +1,5 @@
 const {chromium}=require('playwright-core')
+const previewPath=require('./qa/preview-path.cjs')
 const {pathToFileURL}=require('url')
 const assert=require('node:assert/strict')
 async function check(){
@@ -10,7 +11,7 @@ async function check(){
   page.on('console',message=>{if(message.type()==='error'){errors.push(message.text());console.log(message.text().slice(0,1200))}})
   page.setDefaultTimeout(75000)
   await page.goto(pathToFileURL(process.env.APEX_FILE||'dist/APEX.html').href)
-  const snap=async name=>{await page.waitForTimeout(1500);await page.screenshot({path:name+'.jpg',quality:94})}
+  const snap=async name=>{await page.waitForTimeout(1500);await page.screenshot({path:previewPath(name),quality:94})}
   await page.click('#conditions');await page.locator('#toggles input').first().check();await page.click('#ok')
   const drive=async()=>{
    await page.click('#go');await page.waitForSelector('#hud:not([hidden]),dialog[open]')

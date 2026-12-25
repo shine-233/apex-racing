@@ -1,10 +1,38 @@
-node_modules/
+# Build output
 dist/
-*.log
-*.png
-*.jpg
-*.webp
+dist-offline/
+
+# Dependencies and toolchains
+node_modules/
+/tools/blender/.bpy/
+/tools/blender/.bpy-resources/
+/tools/blender/.bpy-temp/
+/tools/blender/.wheel/
+/tools/blender/.py311/
+.hd-encoders/
+__pycache__/
+*.whl
 *.zip
-APEX-source.html
-.env*
-.firecrawl/
+
+# Large generated or downloaded assets
+hd/
+landscape-data/
+bpycar-cache/
+blender-sources/
+*.glb
+*.blend
+*.hdr
+
+# Screenshots written by check scripts
+*.jpg
+*.png
+*.log
+
+# Raw compatibility build and generated diagnostics
+dist-raw/
+*.html.*.tmp
+
+# Local migration records for the merged development archives
+/docs/project-lineage.md
+/tools/history/
+/tools/source-lineage.py

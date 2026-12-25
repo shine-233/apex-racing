@@ -1,16 +1,23 @@
+import {describePedalReturn} from './pedal-return.js'
+import {pedalPointList,pedalReturnSummary} from './pad-linearity.js'
 import {readFile,stat} from 'node:fs/promises'
 import {pathToFileURL} from 'node:url'
 import {Worker,parentPort,workerData} from 'node:worker_threads'
 import {cars} from './catalog.js'
-import {steeringTravel} from './steering.js'
-import {axisRaw,calibratedInput,canReleaseTogether,paddleWarning,pedalNoiseAssessment,releaseSignalWarning,steeringNoise,steeringOvertravel,windowStats} from './controls.js'
+import {motorTimingLines} from './pad-timing.js'
+import {driveSignalLines,motorPlanComparison,discCueGains} from './pad-feedback.js'
+import {pedalHandoff,describePedalHandoff} from './pad-pedals.js'
+import {dampingTrace,describeDamping,dampingReference,describeDampingReference} from './steering.js'
+import {steeringTravel,compareRackResponse,steeringFraction,stickReference,describeStickReference,steeringReturnSummary,describeSteeringReturn} from './steering.js'
+import {axisRaw,calibratedInput,canReleaseTogether,paddleWarning,pedalNoiseAssessment,previewCurve,releaseSignalWarning,steeringNoise,steeringOvertravel,windowStats} from './controls.js'
 
-const usage=`node pad-report-replay.mjs <诊断报告.json | --demo> [--detail] [--advice] [--steps]
+const usage=`node pad-report-replay.mjs <诊断报告.json | --demo> [--detail] [--advice] [--steps] [--curves]
 按原采样间隔在内存中重放转向轴、左右转向按键、油刹、手刹、换挡拨片和手动 DRS 请求，使用当前 controls.js。
 zeroed 统计校准值非零但回放输出为零的帧，mismatches 统计其余差异。
 --detail 包含每帧相对报告时刻的毫秒数、校准目标和回放结果。指定方向盘行程后同时列出车型转向角度。
---advice 给出各通道第一次归零的时间、共用输入能否同时松开和曲线前的残余输入。先回正方向并完全松开踏板，再操作目标输入并立即导出报告。
+--advice 说明归零时间、共用输入、曲线前的残余输入和中间点修正。含车型和模拟转角的报告会用同一段采样比较平滑与快速跟随。先回正方向并完全松开踏板，再操作目标输入并立即导出报告。
 --steps 按 120 Hz 固定步长重放驾驶输入，起始余量为零。配合 --detail 查看每帧各步的输入，不模拟车辆运动。
+--curves 列出转向、油门、刹车及压敏或多点校准手刹的理论曲线刻度。travel 为校准后的行程比例，raw 为对应原始值，command 为计入死区、曲线和车型限位后的指令，degrees 为固定转角模式的座舱目标角。左转为负。
 每次从新连接开始，首段可能需要回中或松开。缺少录制窗口前的状态，无法还原原比赛。
 转向按键与转向轴分别重放。混合设备的 drivingSteer 还表示按键优先后的转向输入。--advice 可同时解释报告中的马达响应记录。回放不触发振动，不包含键盘或比赛物理。输出省略设备标识与文件路径。`
 
@@ -125,7 +132,7 @@ function decode(report){
       continue
     }
     const steer=field==='steer',hand=field==='hand'
-    const pattern=steer?/^[ai]\d{1,16}$/:hand?/^[pnfr]\d{1,16}$/:/^[bpnfr]\d{1,16}$/
+    const pattern=steer?/^[ai]\d{1,16}$/:hand&&input.pressureHand!==true?/^[pnfr]\d{1,16}$/:/^[bpnfr]\d{1,16}$/
     requireData(typeof code==='string'&&pattern.test(code)&&Number.isSafeInteger(Number(code.slice(1))),`${field} 映射无效。`)
     const raw=trace.raw?.[field],output=trace.output?.[field]
     requireData([raw,output].every(values=>Array.isArray(values)&&values.length===times.length),`${field} 曲线长度不匹配。`)
@@ -137,22 +144,37 @@ function decode(report){
     profile[field]=bind(pad,field,code,raw)
     if(steer){
       Object.assign(profile,{center:input.center,steerLow:input.low,steerHigh:input.high,dead:input.dead,expo:input.expo,wheelSteer:input.wheelSteer??false,wheelTravel:input.wheelTravel??0})
-      if(profile.wheelSteer&&profile.wheelTravel){
-        car=cars.find(candidate=>steeringTravel(candidate)===input.vehicleTravel)
+      if(input.steerPoints!==undefined)profile.steerPoints=input.steerPoints
+      if(input.steerDamping!==undefined)profile.steerDamping=input.steerDamping
+      if(trace.dampedSteer!==undefined){
+        requireData(Array.isArray(trace.dampedSteer)&&trace.dampedSteer.length===times.length&&trace.dampedSteer.every((value,index)=>
+          output[index]===null?value===null:within(value,-1,1)),'转向抑抖曲线无效。')
+      }
+      if(report.fastWheel!==undefined)profile.fastWheel=report.fastWheel
+      if(report.fastStick!==undefined)profile.fastStick=report.fastStick
+      if(profile.wheelSteer&&(profile.wheelTravel||input.vehicleTravel!==undefined)){
+        car=cars.find(candidate=>steeringTravel(candidate)===input.vehicleTravel&&(input.vehicleId===undefined||input.vehicleId===candidate.id))
         requireData(car,'无法确定报告中的车型总转角。')
         if(trace.targetDegrees!==undefined){
           const angles=trace.targetDegrees
           requireData(Array.isArray(angles)&&angles.length===times.length&&angles.every((angle,index)=>
             output[index]===null?angle===null:within(angle,-1080,1080)),'座舱目标角度曲线无效。')
         }
+        if(trace.rackDegrees!==undefined){
+          requireData(Array.isArray(trace.rackDegrees)&&trace.rackDegrees.length===times.length&&trace.rackDegrees.every((angle,index)=>
+            output[index]===null?angle===null:within(angle,-1080,1080)),'模拟跟随角度曲线无效。')
+        }
       }
     }else{
       profile[field+'Range']={rest:input.rest,full:input.full}
+      if('points' in input)profile[field+'Range'].points=input.points
+      if(hand&&'pressureHand' in input)profile.pressureHand=input.pressureHand
       profile[field+'Dead']=input.dead
       if(hand)profile.analogHand=true
       else profile[field+'Expo']=input.expo??1
     }
-    channels.push({field,raw,output,profile,angles:steer?trace.targetDegrees:undefined})
+    const stickCar=steer&&!profile.wheelSteer&&input.vehicleId!==undefined?cars.find(candidate=>candidate.id===input.vehicleId):undefined
+    channels.push({field,raw,output,profile,stickCar,damped:steer?trace.dampedSteer:undefined,angles:steer?trace.targetDegrees:undefined,rack:steer&&input.vehicleId!==undefined?trace.rackDegrees:undefined})
   }
   const hand=report.bindings?.hand
   if(!report.inputs?.hand&&typeof hand==='string'&&/^[bpnfr]\d{1,16}$/.test(hand)){
@@ -191,6 +213,50 @@ async function run({times,channels,car,pads,pedalsDisconnected,turns,drs,paddles
   const originals=new Map()
   const summary={start:'fresh-connection',frames:times.length,spanMs:times.at(-1)-times[0],channels:{}}
   if(car)summary.steering={wheelTravel:pads[0].profile.wheelTravel,vehicleTravel:steeringTravel(car),clippedFrames:0}
+  const steering=channels.find(channel=>channel.field==='steer')
+  const commands=steering?.output.map(value=>value===null?null:controls.wheelTarget(steering.profile,car,value))
+  if(commands&&!pads[0].clockIssue){
+    const reference=dampingReference(commands,times)
+    const {profile,raw,output}=steering
+    if(reference&&reference.band>(profile.steerDamping||0)&&raw.every((value,i)=>value!==null&&Math.abs(calibratedInput(profile,'steer',value)-output[i])<=1e-7))summary.dampingReference=reference
+  }
+  const damping=steering?.profile.steerDamping?dampingTrace(commands,times,steering.profile.steerDamping):null
+  if(damping){
+    summary.steeringDamping=damping.summary
+    if(steering.damped)for(const [index,value] of damping.trace.entries()){
+      if(value===null)continue
+      const difference=Math.abs(value-steering.damped[index])
+      if(difference<=1e-7)continue
+      const mismatch=summary.steeringDamping.mismatch??={frames:0,maximum:0,firstMs:times[index]}
+      mismatch.frames++;mismatch.maximum=Math.max(mismatch.maximum,difference)
+    }
+  }
+  if(steering?.stickCar)summary.stickReference={...stickReference(steering.stickCar),mode:steering.profile.fastStick?'fast':'smooth'}
+  if(steering?.profile.steerPoints){
+    const {profile}=steering
+    const linear={...profile,steerPoints:undefined}
+    const points=[]
+    for(const raw of profile.steerPoints){
+      if(raw===null)continue
+      const sign=profile.steer[0]==='i'?-1:1
+      const fraction=sign*steeringFraction(profile,raw)
+      const change=fraction-sign*steeringFraction(linear,raw)
+      points.push({side:fraction<0?'left':'right',percent:Math.round(100*Math.abs(fraction)),
+        changePercent:100*change,changeDegrees:profile.wheelTravel?change*profile.wheelTravel/2:null})
+    }
+    summary.steeringCalibration={points}
+  }
+  let rack
+  if(car&&steering?.rack){
+    const {profile,raw}=steering
+    const unfiltered=raw.map(value=>value===null?null:controls.wheelTarget(profile,car,calibratedInput(profile,'steer',value)))
+    const commands=profile.steerDamping?dampingTrace(unfiltered,times,profile.steerDamping).trace:unfiltered
+    const targets=commands.map(value=>value===null?null:value*steeringTravel(car)/2)
+    const {model,comparison}=compareRackResponse(car,targets,times,profile.fastWheel,250)
+    rack=model
+    summary.steeringResponse={mode:profile.fastWheel?'fast':'smooth',steps:rack.steps,peakDegrees:rack.peakDegrees,rmsDegrees:rack.rmsDegrees,elapsedMs:rack.elapsedMs,limited:rack.limited}
+    summary.steeringComparison=comparison
+  }
   if(turns)summary.turnKeys={left:0,right:0,simultaneous:0,invalid:0,blocked:0}
   if(drs)summary.drs={requested:0,blocked:0,invalid:0,held:0}
   if(paddles)summary.paddles={up:0,down:0,invalid:0,debounceMs:pads[0].profile.debounce}
@@ -297,7 +363,8 @@ async function run({times,channels,car,pads,pedalsDisconnected,turns,drs,paddles
       }
       for(const {field,output,angles} of channels){
         const channel=summary.channels[field],recorded=output[sample]
-        const expected=field==='steer'&&recorded!==null?controls.wheelTarget(pads[0].profile,car,recorded):recorded
+        const before=field==='steer'&&recorded!==null?controls.wheelTarget(pads[0].profile,car,recorded):recorded
+        const expected=field==='steer'&&damping?damping.trace[sample]:before
         const actual=result[field==='hand'?'handTravel':field]
         requireData(within(actual,field==='steer'?-1:0,1),'回放产生无效驾驶量。')
         if(expected===null)channel.invalid++
@@ -306,6 +373,7 @@ async function run({times,channels,car,pads,pedalsDisconnected,turns,drs,paddles
         channel.peak=Math.max(channel.peak,Math.abs(actual))
         if(actual!==0)channel.firstNonzeroMs??=time
         if(detail)row[field]={expected,actual}
+        if(detail&&field==='steer'&&damping)row.steer.unfiltered=before
         if(field==='steer'&&summary.steering){
           const {vehicleTravel}=summary.steering
           const target=expected===null?null:expected*vehicleTravel/2
@@ -318,8 +386,17 @@ async function run({times,channels,car,pads,pedalsDisconnected,turns,drs,paddles
             }
           }
           if(recorded!==null&&controls.steeringClipped(pads[0].profile,car,recorded))summary.steering.clippedFrames++
+          if(rack&&target!==null){
+            const difference=Math.abs(steering.rack[sample]-rack.trace[sample])
+            if(difference>1e-6){
+              const mismatch=summary.steeringResponse.mismatch??={frames:0,maximumDegrees:0,firstMs:time}
+              mismatch.frames++
+              mismatch.maximumDegrees=Math.max(mismatch.maximumDegrees,difference)
+            }
+          }
           if(detail){
             if(angles)row.steer.recordedDegrees=angles[sample]
+            if(rack){row.steer.rackDegrees=rack.trace[sample];row.steer.recordedRackDegrees=steering.rack[sample]}
             row.steer.targetDegrees=target
             row.steer.appliedDegrees=actual*vehicleTravel/2
           }
@@ -339,13 +416,22 @@ async function run({times,channels,car,pads,pedalsDisconnected,turns,drs,paddles
 let generation=0
 function vibrationAdvice(vibration){
   if(!vibration)return []
-  const tips=[]
+  const tips=motorTimingLines(vibration.timingSummary)
+  if(tips.length)tips.push('浏览器接口完成耗时可能包含振动时长，无法测量实体马达启动延迟。比较通道时请使用相同的试振时长。')
+  const signals=driveSignalLines(vibration.driveSignals)
+  if(signals.length)tips.push(...signals,'车况取自驾驶信号生成时，马达数值为浏览器已完成的请求。同一请求可能包含多种信号，无法据此测量实际振幅。')
   if(vibration.enabled===false)tips.push('路感振动已关闭。如需体验赛道反馈，请在手柄设置中开启。')
   else if(vibration.strength===0)tips.push('驾驶振动强度为 0%。请调高强度后再体验模拟路感。')
   else if(vibration.dualRumble===false&&vibration.triggerRumble===false&&vibration.pulse===false){
     tips.push('浏览器未报告可用的振动接口。请核对当前手柄、驱动和浏览器支持。')
+  }else{
+    const disabled=['steeringGain','absGain','curbGain','impactGain','tractionGain','slideGain'].map((key,index)=>vibration[key]===0?['回正','ABS','路肩','碰撞','牵引力与空转','侧滑'][index]:'').filter(Boolean)
+    for(const [name,key] of Object.entries(discCueGains))if(vibration[key]===0)disabled.push(name)
+    if(disabled.length)tips.push(`当前${disabled.join('、')}振动比例为 0%。如需这些提示，请单独调高对应比例。`)
   }
   const labels={'trigger-rumble':'扳机接口','dual-rumble':'握把双马达',pulse:'单马达'}
+  const comparison=motorPlanComparison(vibration.lastCommand)
+  if(comparison&&!vibration.lastCommand.vehicle)tips.push('最近一次驾驶振动由'+labels[vibration.lastCommand.type]+'完成。'+comparison)
   const {source,type,strongMagnitude,weakMagnitude,preview}=vibration.lastCommand??{}
   const directional=typeof source==='string'&&(/^[左右](路肩|草地|植草砖|砂石|缓冲区|轮圈冲击|轮圈受损|轮胎失压|胎面磨平)$/.test(source)||preview===true&&/^[左右](后视镜擦碰|侧碰撞)$/.test(source))
   if((type==='dual-rumble'||type==='trigger-rumble')&&directional&&within(strongMagnitude,0,1)&&within(weakMagnitude,0,1)){
@@ -408,6 +494,15 @@ function playerAdvice(summary,decoded,vibration){
   const {pads,turnKeys}=decoded
   const names={steer:'转向',throttle:'油门',brake:'刹车',hand:'手刹'}
   const tips=[]
+  if(summary.steeringReturn)tips.push(describeSteeringReturn(summary.steeringReturn)+'结果也包含人工对齐误差。')
+  if(summary.pedalReturn)tips.push('主设备'+describePedalReturn(summary.pedalReturn)+'结果也包含人工对齐误差。')
+  if(summary.pedalHandoff)tips.push(describePedalHandoff(summary.pedalHandoff))
+  if(summary.dampingReference)tips.push(describeDampingReference(summary.dampingReference))
+  if(summary.steeringDamping){
+    tips.push(describeDamping(summary.steeringDamping))
+    const mismatch=summary.steeringDamping.mismatch
+    if(mismatch)tips.push(`有 ${mismatch.frames} 帧抑抖后的转向指令与记录不同，请核对报告中的抑抖比例和手柄校准。`)
+  }
   for(const {field,paired,status} of decoded.absent){
     if(field==='steer'&&turnKeys&&status==='unassigned')continue
     const source=paired?'分体踏板':'主手柄'
@@ -483,10 +578,33 @@ function playerAdvice(summary,decoded,vibration){
     const display=maximumDegrees<0.01?'不足 0.01':Number(maximumDegrees.toFixed(2))
     tips.push(`报告中有 ${frames} 帧座舱目标角度与当前算法重算结果不符，最大偏差 ${display}°。请核对方向盘总行程、车型行程和游戏版本。`)
   }
+  if(summary.steeringResponse?.mismatch){
+    const {frames,maximumDegrees}=summary.steeringResponse.mismatch
+    tips.push(`模拟转角有 ${frames} 帧与当前模型不同，最大偏差 ${maximumDegrees.toFixed(3)}°。请核对车型、中间点校准、方向盘行程和快速跟随设置。`)
+  }
+  const points=summary.steeringCalibration?.points
+  if(points?.length){
+    const largest=points.reduce((a,b)=>Math.abs(a.changePercent)>=Math.abs(b.changePercent)?a:b)
+    const mark=(largest.side==='left'?'向左':'向右')+largest.percent+'%'
+    const correction=largest.changeDegrees===null?Math.abs(largest.changePercent).toFixed(2)+'% 单侧行程':Math.abs(largest.changeDegrees).toFixed(2)+'°'
+    tips.push(`已设 ${points.length} 个转向中间点。相对只用中点和端点的线性映射，修正量最大的位置是${mark}，修正了 ${correction}。这是已应用的校准量，实际偏差请从左右两个方向回到同一实体刻度复测。`)
+  }
+  if(summary.stickReference){
+    const mode=summary.stickReference.mode==='fast'?'快速':'平滑'
+    tips.push(`摇杆当前使用${mode}响应。`+describeStickReference(summary.stickReference))
+  }
+  const comparison=summary.steeringComparison,response=summary.steeringResponse
+  if(comparison&&response.steps>=3&&response.peakDegrees>0.05&&!summary.steering.targetMismatch&&!response.mismatch){
+    const {smoothRmsDegrees:smooth,fastRmsDegrees:fast,fastLimited:limited}=comparison
+    const active=response.mode==='fast'?'快速':'平滑'
+    const cap=limited?`快速模式有 ${limited} 个采样间隔达到转速限制，未能跟上目标。`:''
+    const hint=response.mode==='smooth'&&fast+0.25<smooth?'若实体盘静置稳定，可试用「方向盘快速跟随」。':''
+    tips.push(`当前使用${active}跟随。同一段输入的模拟转角均方根误差为平滑 ${smooth.toFixed(2)}°、快速 ${fast.toFixed(2)}°。${cap}${hint}这里比较游戏内跟随效果，无法测量硬件或显示延迟。`)
+  }
   if(summary.steering?.clippedFrames){
     const {clippedFrames,wheelTravel,vehicleTravel}=summary.steering
     tips.push(`实体方向盘设置为 ${wheelTravel}°，车型总行程为 ${vehicleTravel}°。${clippedFrames} 帧转向目标超出车型行程，已限制在左右各 ${vehicleTravel/2}°。如需用完整转向轴，可在手柄设置中更改实体方向盘总行程。`)
-  }else if(summary.steering&&summary.steering.wheelTravel<summary.steering.vehicleTravel){
+  }else if(summary.steering?.wheelTravel&&summary.steering.wheelTravel<summary.steering.vehicleTravel){
     const {wheelTravel,vehicleTravel}=summary.steering
     tips.push(`实体方向盘设置为 ${wheelTravel}°，车型总行程为 ${vehicleTravel}°。实体盘单侧 ${wheelTravel/2}° 的行程对应游戏中的 ${vehicleTravel/2}°。请核对驱动中的方向盘总行程。`)
   }
@@ -525,6 +643,8 @@ function playerAdvice(summary,decoded,vibration){
   }
   for(const [field,counts] of Object.entries(summary.channels)){
     const name=names[field]
+    const marks=pedalPointList(decoded.channels.find(item=>item.field===field)?.profile[field+'Range'])
+    if(marks.length)tips.push(name+'使用 '+marks.length+' 个实体中间点，最大修正 '+(100*Math.max(...marks.map(p=>Math.abs(p.change)))).toFixed(1)+' 个百分点。')
     if(counts.invalid)tips.push(`${name}有 ${counts.invalid} 帧缺少有效读数。请查看硬件诊断中的原始曲线，确认连接稳定后再试。`)
     if(counts.zeroed){
       const row=summary.timeline.find(frame=>Math.abs(frame[field].expected)>1e-7&&frame[field].actual===0)
@@ -540,14 +660,44 @@ function playerAdvice(summary,decoded,vibration){
   return tips
 }
 
-async function replay(report,{detail=false,advice=false,steps=false}={}){
+function curvePreview({channels,car}){
+  const curves={}
+  for(const {field,profile} of channels){
+    if(field==='hand'&&!profile.handRange?.points&&!profile.pressureHand)continue
+    const marks=field==='steer'?[-1,-0.75,-0.5,-0.25,0,0.25,0.5,0.75,1]:[0,0.25,0.5,0.75,1]
+    curves[field]=marks.map(travel=>({travel,...previewCurve(profile,field,travel,car)}))
+  }
+  return curves
+}
+
+// Driving traces may come from paired pedals, while the optional stationary
+// measurement is always taken on the primary device in its calibration panel.
+function primaryPedalReturn(report){
+  const record=report.pedalReturn,field=record?.field
+  if(!['brake','throttle','hand'].includes(field)||record.source!=='primary')return null
+  const input=report.inputs?.[field],binding=report.bindings?.[field]
+  if(!input||typeof binding!=='string'||!(/^[bpnfr][0-9]{1,16}$/).test(binding)||
+     !Number.isSafeInteger(Number(binding.slice(1)))||['unassigned','unavailable'].includes(input.status))return null
+  if(field==='hand'&&binding[0]==='b'&&input.pressureHand!==true)return null
+  const pair=pedalReturnSummary({[field+'Range']:input},record)
+  return pair?{...pair,source:'primary'}:null
+}
+
+async function replay(report,{detail=false,advice=false,steps=false,curves=false}={}){
   const decoded=decode(report)
   const {turnKeys,times,channels,pedalsDisconnected}=decoded
   const mixed=!!turnKeys&&channels.some(({field})=>field==='steer')
   const digital=turnKeys&&await run({times,channels:[],pads:[turnKeys.buttons],turns:turnKeys.turns,pedalsDisconnected},detail||advice||mixed)
   const summary=channels.length||decoded.drs||decoded.paddles||decoded.handSwitch?await run(decoded,detail||advice||mixed):digital
+  const pair=steeringReturnSummary(decoded.pads[0].profile,report.steeringReturn)
+  if(pair)summary.steeringReturn=pair
+  const pedalPair=primaryPedalReturn(report)
+  if(pedalPair)summary.pedalReturn=pedalPair
   summary.splitPedals=!pedalsDisconnected&&(decoded.pads.length===2||decoded.absent.some(input=>input.paired))
   const brake=channels.find(channel=>channel.field==='brake')?.output
+  const throttle=channels.find(channel=>channel.field==='throttle')?.output
+  const transfer=pedalHandoff(times,throttle,brake,summary.splitPedals)
+  if(transfer)summary.pedalHandoff=transfer
   const hand=channels.find(channel=>channel.field==='hand')?.output
   if(brake&&hand){
     const combined={samples:0,simultaneous:0,latest:null,split:summary.splitPedals}
@@ -587,14 +737,15 @@ async function replay(report,{detail=false,advice=false,steps=false}={}){
     if(detail)for(const [index,row] of summary.timeline.entries())row.steps=driving.timeline[index].steps
   }
   if(advice)summary.advice=playerAdvice(summary,decoded,report.vibration)
+  if(curves)summary.curvePreview=curvePreview(decoded)
   if(!detail)delete summary.timeline
   return summary
 }
 
-function replayWorker(report,detail,advice,steps){
+function replayWorker(report,detail,advice,steps,curves){
   return new Promise((resolve,reject)=>{
     const worker=new Worker(new URL(import.meta.url),{
-      workerData:{entry:import.meta.url,report,detail,advice,steps},execArgv:[]
+      workerData:{entry:import.meta.url,report,detail,advice,steps,curves},execArgv:[]
     })
     let summary,failure
     worker.once('message',result=>{summary=result})
@@ -609,12 +760,12 @@ function replayWorker(report,detail,advice,steps){
 
 const pendingReplays=[]
 let activeReplays=0
-export async function replayReport(report,{detail=false,advice=false,steps=false}={}){
+export async function replayReport(report,{detail=false,advice=false,steps=false,curves=false}={}){
   if(activeReplays>=2){
     report=structuredClone(report)
     await new Promise(resolve=>pendingReplays.push(resolve))
   }else activeReplays++
-  try{return await replayWorker(report,detail,advice,steps)}
+  try{return await replayWorker(report,detail,advice,steps,curves)}
   finally{
     const next=pendingReplays.shift()
     if(next)next()
@@ -628,7 +779,7 @@ function example(){
 }
 
 async function main(){
-  const args=process.argv.slice(2),files=args.filter(arg=>!['--detail','--advice','--steps'].includes(arg))
+  const args=process.argv.slice(2),files=args.filter(arg=>!['--detail','--advice','--steps','--curves'].includes(arg))
   if(args.includes('--help'))return console.log(usage)
   requireData(files.length===1,usage)
   let report
@@ -639,7 +790,7 @@ async function main(){
     try{report=JSON.parse((await readFile(files[0],'utf8')).replace(/^\uFEFF/,''))}
     catch{throw new Error('无法解析诊断 JSON 文件。')}
   }
-  console.log(JSON.stringify(await replay(report,{detail:args.includes('--detail'),advice:args.includes('--advice'),steps:args.includes('--steps')}),null,2))
+  console.log(JSON.stringify(await replay(report,{detail:args.includes('--detail'),advice:args.includes('--advice'),steps:args.includes('--steps'),curves:args.includes('--curves')}),null,2))
 }
 
 if(parentPort&&workerData?.entry===import.meta.url){

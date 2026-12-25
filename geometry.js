@@ -36,17 +36,38 @@ const eifel=[
   [13,166],[0,122],[0,65]
 ]
 
-export function nordschleife(length){
+let eifelSamples
+
+function sampleEifel(){
   const knots=eifel.map(([east,south])=>new Vector3(east,0,south))
   const curve=new CatmullRomCurve3(knots,true)
-  const points=curve.getPoints(knots.length*8),distances=[0],landmarks=[]
-  for(let index=1;index<points.length;index++)distances.push(distances.at(-1)+points[index].distanceTo(points[index-1]))
-  eifel.forEach(([east,south,name],index)=>{
-    if(!name)return
-    const center=index*8,entry=points[center-2],exit=points[center+2]
-    const cross=(east-entry.x)*(exit.z-south)-(south-entry.z)*(exit.x-east)
-    landmarks.push({name,turn:0,distance:distances[center]*length/distances.at(-1),direction:cross>0?'R':'L'})
-  })
+  const divisions=knots.length*8,coordinates=new Float64Array((divisions+1)*2)
+  const current=new Vector3(),previous=new Vector3(),corners=[]
+  let distance=0
+  for(let sample=0;sample<=divisions;sample++){
+    curve.getPoint(sample/divisions,current)
+    if(sample)distance+=current.distanceTo(previous)
+    coordinates[sample*2]=current.x
+    coordinates[sample*2+1]=current.z
+    previous.copy(current)
+    if(sample%8===0&&sample<divisions){
+      const [east,south,name]=eifel[sample/8]
+      if(name)corners.push({name,east,south,distance,offset:sample*2})
+    }
+  }
+  for(const corner of corners){
+    const {east,south,offset}=corner
+    const cross=(east-coordinates[offset-4])*(coordinates[offset+5]-south)-(south-coordinates[offset-3])*(coordinates[offset+4]-east)
+    corner.direction=cross>0?'R':'L'
+  }
+  return {coordinates,corners,distance}
+}
+
+export function nordschleife(length){
+  const {coordinates,corners,distance}=eifelSamples??=sampleEifel()
+  const points=new Array(coordinates.length/2)
+  for(let index=0;index<points.length;index++)points[index]=new Vector3(coordinates[index*2],0,coordinates[index*2+1])
+  const landmarks=corners.map(corner=>({name:corner.name,turn:0,distance:corner.distance*length/distance,direction:corner.direction}))
   const station=name=>landmarks.find(mark=>mark.name===name).distance/length
   const heightAt=profile([[0,0],[0.048,-56],[0.087,-82],[0.12,-47],[0.16,-37],[station('Fuchsröhre'),-132],[0.242,-97],[0.276,-121],[station('Breidscheid'),-259],[station('Bergwerk'),-211],[0.48,-134],[0.54,-33],[station('Hohe Acht'),44],[0.636,9],[0.676,-34],[0.70,-23],[0.744,-67],[0.81,-36],[0.915,15],[0.964,-21],[1,0]])
   const widthAt=profile([[0,6.1],[0.02,5],[0.053,4.45],[0.127,5.2],[0.2,4.89],[0.244,4.6],[0.31,4.85],[0.391,4.36],[0.432,5.13],[0.5,4.65],[0.605,4.48],[0.646,5],[0.71,4.45],[0.769,4.58],[0.843,5.18],[0.918,5.5],[0.97,4.46],[1,6.1]])

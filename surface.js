@@ -1,4 +1,5 @@
 import {clamp,wrap} from './catalog.js'
+import {wheelRubberTransfer} from './rubber-transfer.js'
 
 export const garagePlans={
   QA:{count:49,gaps:[4,22,40,42],offices:['FOM','FOM','FIA','FIA','FIA','FIA'],rear:['FIA VIP','F1 VIP','F1 VIP','F1 VIP','SERVICE','SERVICE','SERVICE','SERVICE'],ends:[10,13,17,20,24,27,31,34,38,41],pitch:6,depth:15,accent:0x761d45},
@@ -152,58 +153,192 @@ export function pitShoulder(track,distance,side){
   return !!bounds&&side===pitSide(track.id)&&(distance<bounds[1]||distance>=track.length-bounds[0])
 }
 
-export function runningSurface(path){
-  const {count,get,step,track}=path,columns=64,rows=count+1
+const grooveColumns=64
+const preparedGrooves=new WeakMap()
+
+// Build the initial tyre field in bounded strips. Race launch can consume
+// a partially prepared field and immediately finish the remaining rows.
+function* groovePattern(path,dryWear){
+  const {count,get,step,track}=path,columns=grooveColumns,rows=count+1
   const data=new Uint8Array(columns*rows),trail=new Float32Array(count)
+  // Interpolate distance to the swept line in metres across the road quad,
+  // including both copies of a station where adjacent quads meet.
+  const wear=dryWear?new Float32Array(count*8):null
   const span=index=>get(index).width??track.width
-  const turn=index=>Math.tanh(get(index).curve*70)
+  const turns=new Float64Array(count),lead=Math.round(43/step)
+  for(let index=0;index<count;index++)turns[index]=Math.tanh(get(index).curve*70)
+  const turn=index=>turns[index]??turns[wrap(index,count)]
   for(let index=0;index<count;index++){
-    const lead=Math.round(43/step)
-    const apex=turn(index)-0.58*(turn(index+lead)+turn(index-lead))
+    const apex=turns[index]-0.58*(turn(index+lead)+turn(index-lead))
     trail[index]=clamp(apex,-1,1)*0.63*span(index)
   }
   for(let index=0;index<count;index++){
-    let center=0
-    for(let shift=-8;shift<=8;shift++)center+=trail[wrap(index+shift,count)]*(9-Math.abs(shift))/81
-    const stress=Math.min(1,Math.abs(turn(index))+0.65*Math.abs(turn(index+10)))
+    let center=0,row=index<8?wrap(index-8,count):index-8
+    for(let shift=-8;shift<=8;shift++){
+      center+=trail[row]*(9-Math.abs(shift))/81
+      if(++row===count)row=0
+    }
+    const stress=Math.min(1,Math.abs(turns[index])+0.65*Math.abs(turn(index+10)))
+    const width=span(index),intensity=31+stress*84,base=index*columns
+    if(wear){
+      const start=index*8,previous=start===0?wear.length-4:start-4
+      wear[start]=wear[previous]=-width-center
+      wear[start+2]=wear[previous+2]=width-center
+      wear[start+1]=wear[start+3]=wear[previous+1]=wear[previous+3]=stress
+    }
     for(let column=0;column<columns;column++){
-      const across=((column+0.5)/columns*2-1)*span(index)-center
+      const across=((column+0.5)/columns*2-1)*width-center
+      // At 6 m even the peak intensity (115) gives less than 0.063 of
+      // one byte. Both terms decrease beyond that point and round to zero.
+      if(Math.abs(across)>=6)continue
       const distance=Math.abs(across)-0.81
       const groove=Math.exp(-distance*distance*1.46)+Math.exp(-across*across*0.19)*0.51
-      data[index*columns+column]=Math.round((31+stress*84)*groove)
+      data[base+column]=Math.round(intensity*groove)
     }
+    if((index&127)===127)yield
   }
   data.copyWithin(count*columns,0,columns)
-  function lane(index,across){return (across/span(index)+1)*columns/2-0.5}
-  function rubber(index,across,wet){
-    if(Math.abs(across)>span(index))return 1
-    const at=clamp(lane(index,across),0,columns-1),left=Math.floor(at),base=index*columns+left
-    const amount=data[base]+(data[base+1]-data[base])*(at-left)
+  return {data,wear}
+}
+
+export function* prepareGrooves(path){
+  let task=preparedGrooves.get(path)
+  if(!task){
+    task={pattern:groovePattern(path,true)}
+    preparedGrooves.set(path,task)
+  }
+  while(!task.seed){
+    task.seed=task.pattern.next().value
+    if(!task.seed)yield
+  }
+  return task.seed
+}
+
+export function runningSurface(path,dryWear=false){
+  const {count,get,step,track}=path,columns=grooveColumns,rows=count+1
+  const pattern=dryWear?prepareGrooves(path):groovePattern(path,false)
+  let initial
+  do{initial=pattern.next()}while(!initial.done)
+  // Only the race owns this mutable texture. Future sessions on the same
+  // path start with fresh rubber, including both copies of the lap seam.
+  if(dryWear)preparedGrooves.delete(path)
+  const {data,wear}=initial.value
+  const span=index=>get(index).width??track.width
+  function lane(width,across){return (across/width+1)*columns/2-0.5}
+  function rubber(index,across,wet,width=span(index)){
+    if(Math.abs(across)>width)return 1
+    const at=clamp(lane(width,across),0,columns-1),left=Math.floor(at),base=index*columns+left
+    const first=data[base],amount=left===columns-1?first:first+(data[base+1]-first)*(at-left)
     return 1+amount/255*(wet?-0.068:0.029)
   }
-  const previous=new Map()
-  let changed=false
+  rubber.widthAt=span
+  // Sample in the same interpolated road coordinates as the running-surface
+  // texture. A wheel can straddle the seam while its axle is on the last row.
+  function groove(station,across){
+    const row=station/step,floor=Math.floor(row),mix=row-floor
+    const first=floor>=0&&floor<count?floor:wrap(floor,count)
+    const next=first+1===count?0:first+1
+    const width=span(first)*(1-mix)+span(next)*mix
+    if(Math.abs(across)>width)return 0
+    const at=clamp(lane(width,across),0,columns-1),column=Math.floor(at),part=at-column
+    const index=first*columns+column,adjacent=column===columns-1?index:index+1
+    const front=data[index]*(1-part)+data[adjacent]*part
+    const back=data[index+columns]*(1-part)+data[adjacent+columns]*part
+    return front+(back-front)*mix
+  }
+  rubber.contact=(station,across,wet,wheel,heading=0)=>{
+    const angle=heading+(wheel.steer??0),sine=Math.sin(angle),cosine=Math.cos(angle)
+    // Two quadrature points span the tread. Their relative loads follow the
+    // same inner-shoulder convention as the heating and transfer models.
+    const radius=(wheel.treadWidth??.26)/Math.sqrt(12)
+    const shoulder=clamp((wheel.shoulderBias??0)*(wheel.side??Math.sign(wheel.offset??0)),-1,1)
+    const left=groove(station+radius*sine,across-radius*cosine)
+    const right=groove(station-radius*sine,across+radius*cosine)
+    const amount=(left+right+shoulder*(left-right))*.5
+    return 1+amount/255*(wet?-.068:.029)
+  }
+  const previous=new WeakMap()
+  // Drivers spread around the lap can touch distant rows in a single frame.
+  // Keep only changed rows, including the duplicate at the finish line.
+  const dirty=[],marked=new Uint8Array(rows)
+  function mark(index){
+    if(marked[index])return
+    marked[index]=1
+    dirty.push(index)
+  }
+  const transfer=wheelRubberTransfer(path)
+  function depositPatch(row,across,radius,amount){
+    const width=span(row),pitch=2*width/columns
+    if(Math.abs(across)>=width+radius)return
+    const center=lane(width,across),reach=.5+radius/pitch,base=row*columns
+    const first=Math.max(0,Math.ceil(center-reach)),last=Math.min(columns-1,Math.floor(center+reach))
+    let changed=false
+    for(let column=first;column<=last;column++){
+      const increment=Math.round(amount*clamp(1-Math.abs(column-center)/reach))
+      if(!increment)continue
+      const slot=base+column,level=Math.min(255,data[slot]+increment)
+      if(level===data[slot])continue
+      data[slot]=level;changed=true
+    }
+    if(!changed)return
+    mark(row)
+    if(!row){data.copyWithin(count*columns,0,columns);mark(count)}
+  }
   function pass(driver,index,amount){
     if(previous.get(driver)===index)return
     previous.set(driver,index)
     if(Math.abs(driver.speed)<4)return
-    for(const side of [-1,1]){
-      const center=Math.round(lane(index,driver.side+side*0.8))
+    if(amount===undefined)amount=6+Math.round(19*clamp(driver.slip||0)+4*driver.brake)
+    const width=span(index),shoulder=Math.round(amount*0.33),centerAmount=Math.round(amount)
+    const base=index*columns
+    let deposited=false
+    for(let side=-1;side<=1;side+=2){
+      const center=Math.round(lane(width,driver.side+side*0.8))
       for(let offset=-1;offset<=1;offset++){
         const column=center+offset
         if(column<0||column>=columns)continue
-        const slot=index*columns+column
-        data[slot]=clamp(data[slot]+Math.round(amount*(offset?0.33:1)),0,255)
+        const slot=base+column
+        const value=clamp(data[slot]+(offset?shoulder:centerAmount),0,255)
+        if(value===data[slot])continue
+        data[slot]=value
+        deposited=true
       }
     }
-    if(!index)data.copyWithin(count*columns,0,columns)
-    changed=true
+    if(!deposited)return
+    mark(index)
+    if(!index){
+      data.copyWithin(count*columns,0,columns)
+      mark(count)
+    }
   }
   function deposit(sim){
     if(!sim.started||sim.finished||sim.settings.wet)return
-    pass(sim,sim.index,6+Math.round(19*clamp(sim.slip||0)+4*sim.brake))
-    for(const rival of sim.rivals)pass(rival,wrap(Math.floor(rival.distance/step),count),rival.braking?9:5)
+    if(sim.wheels?.length&&Number.isFinite(sim.progress))transfer(sim,sim.progress,sim.yaw-(sim.road?.yaw??sim.yaw),sim.resetSerial,depositPatch)
+    else pass(sim,sim.index)
+    for(const rival of sim.rivals){
+      if(rival.wheels?.length)transfer(rival,rival.distance,rival.heading,sim.resetSerial,depositPatch)
+      else pass(rival,wrap(Math.floor(rival.distance/step),count),rival.braking?9:5)
+    }
   }
-  function flush(){const pending=changed;changed=false;return pending}
-  return {data,columns,rows,rubber,deposit,flush}
+  function flush(upload){
+    if(!dirty.length)return false
+    if(upload){
+      // Merge ranges when the extra bytes fit within one 4 KiB page.
+      if(dirty.length>1)dirty.sort((a,b)=>a-b)
+      let first=dirty[0],end=first+1
+      for(let i=1;i<dirty.length;i++){
+        const row=dirty[i]
+        if(row-end>4096/columns){
+          upload(first,end)
+          first=row
+        }
+        end=row+1
+      }
+      upload(first,end)
+    }
+    for(const row of dirty)marked[row]=0
+    dirty.length=0
+    return true
+  }
+  return {data,columns,rows,rubber,deposit,flush,wear}
 }

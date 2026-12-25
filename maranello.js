@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,historicInterior,raceRoundel,intakeTrumpet,shoulderDuct,classicGrille,classicRearGrille,classicMarker,classicLouvers,classicSpoiler,hoodLouvers,ovalMirror,lampGlass,coveredProjector,classicTail,lampScrews} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,historicInterior,raceRoundel,intakeTrumpet,shoulderDuct,classicGrille,classicRearGrille,classicMarker,classicLouvers,classicSpoiler,hoodLouvers,ovalMirror,lampGlass,coveredProjector,roundGrid,classicTail,lampScrews} from './coachkit.js'
 
 const shell=[
   [-2.047,0.654,0.362,0.424,0.092],[-1.981,0.729,0.417,0.514,0.094],[-1.819,0.82,0.452,0.618,0.098],
@@ -38,16 +38,43 @@ export function maranello(config){
   if(!low){
     const wrinkle=steel(0x841d16,0.331,0.561),brass=steel(0xbb8e4e,0.771,0.274)
     kit.block(grate,[0,0.428,0.841],[0.569,0.327,0.812])
+    line(silver,.006,[0,.638,.532],[0,.638,1.152])
+    for(const depth of [.532,.842,1.152]){
+      kit.block(grate,[0,.614,depth],[.035,.051,.028])
+      line(brass,.012,[0,.638,depth-.021],[0,.638,depth+.021])
+      for(const side of [-1,1]){
+        line(silver,.004,[0,.638,depth],[side*.112,.626,depth+side*.018])
+        line(brass,.009,[side*.093,.628,depth+side*.015],[side*.112,.626,depth+side*.018])
+      }
+    }
     for(const side of [-1,1]){
       const cylinderHead=(along,ratio)=>[side*(0.19+0.174*along),0.667-0.036*along,0.469+0.739*ratio]
-      grid(wrinkle,19,34,cylinderHead);border(black,0.009,cylinderHead,16,26)
-      for(let rib=0;rib<5;rib++)trim(silver,0.003,ratio=>cylinderHead(0.111+rib*0.157,0.039+0.921*ratio),15)
+      grid(wrinkle,1,1,cylinderHead);border(black,0.009,cylinderHead,1,1)
+      for(const edge of [0,1])for(const end of [false,true]){
+        grid(wrinkle,2,3,(along,ratio)=>{
+          const point=end?cylinderHead(along,edge):cylinderHead(edge,along)
+          point[1]-=.082*ratio
+          point[0]-=side*.009*ratio**2
+          return point
+        })
+      }
+      for(let rib=0;rib<5;rib++)trim(silver,0.003,ratio=>cylinderHead(0.111+rib*0.157,0.039+0.921*ratio),2)
       for(let unit=0;unit<6;unit++){
         const depth=0.532+unit*0.124
         kit.path(black,0.006,[[side*0.289,0.658,depth],[side*0.328,0.685,depth],[side*0.378,0.686,depth+0.041],[side*0.34,0.684,0.498]],19)
         kit.block(brass,[side*0.167,0.594,depth],[0.126,0.134,0.112]).name='stack-seat'
+        line(grate,.0045,[side*.242,.685,depth],[side*.216,.658,depth])
+        grid(brass,6,4,(around,ratio)=>{
+          const radius=.011+.002*wave(2*ratio)**2
+          return [side*.242+radius*Math.cos(2*Math.PI*around),.685+radius*Math.sin(2*Math.PI*around),depth+.026*(ratio-.5)]
+        })
+        kit.block(grate,[side*.289,.652,depth],[.018,.016,.02])
       }
-      line(silver,0.008,[side*0.242,0.685,0.462],[side*0.242,0.685,1.224])
+      line(silver,.008,[side*.242,.685,.487],[side*.242,.685,1.19])
+      for(const depth of [.487,1.19]){
+        line(grate,.011,[side*.242,.685,depth],[side*.242,.646,depth])
+        kit.block(grate,[side*.34,.66,depth],[.025,.065,.031])
+      }
     }
   }
   const grille=(along,ratio,push=0)=>{
@@ -95,7 +122,13 @@ export function maranello(config){
     interior.post(kit,pillar,side,windowUV(0.78,0)[0],post,0.018,gasket)
     if(!low){
       interior.slider(kit,(along,ratio,push=0)=>window(0.28+0.342*along,0.371+0.477*ratio,0.006+push))
-      for(let stud=1;stud<15;stud++)oval(silver,window(stud/15,0.975,0.013),[0.004,0.005,0.005])
+      for(let stud=1;stud<15;stud++){
+        const center=window(stud/15,.975,.013)
+        grid(silver,12,4,(around,ratio)=>{
+          const radius=.005*Math.sin(Math.PI*ratio)
+          return [center[0]+side*.004*Math.cos(Math.PI*ratio),center[1]+radius*Math.cos(2*Math.PI*around),center[2]+radius*Math.sin(2*Math.PI*around)]
+        })
+      }
     }
     trim(paint,0.014,along=>roof(side,mix(-0.971,0.742,along),0.999,0.002),49)
     trim(silver,0.004,along=>roof(side,mix(-1.011,-0.242,along),0.964,0.005),29)
@@ -110,8 +143,9 @@ export function maranello(config){
       const angle=2*Math.PI*around,depth=-1.814+0.219*ratio*Math.cos(angle)
       return cap(side,depth,0.8+0.169*ratio*Math.sin(angle),0.011+lift)
     }
-    grid(lens,62,22,light).name='covered-head-bed';trim(silver,0.007,around=>light(around,1),62)
-    grid(lampPane,62,22,(around,ratio)=>light(around,ratio,.071*(1-ratio**2)**.466)).name='covered-head-cover'
+    roundGrid(grid,lens,62,22,light,true).name='covered-head-bed'
+    trim(silver,0.007,around=>light(around,1),62)
+    roundGrid(grid,lampPane,62,22,(around,ratio)=>light(around,ratio,.071*(1-ratio**2)**.466),true).name='covered-head-cover'
     for(const [depth,across,size] of [[-1.888,0.776,0.061],[-1.747,0.816,0.069]]){
       const bulb=(around,ratio,up=0)=>cap(side,depth+size*ratio*Math.cos(around*2*Math.PI),across+1.147*size*ratio*Math.sin(around*2*Math.PI),0.032+up)
       coveredProjector(config.parent,kit,grate,white,bulb,.033,true)

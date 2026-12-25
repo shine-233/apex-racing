@@ -2,10 +2,12 @@ const assert=require('node:assert/strict')
 
 const banksOnly=process.argv.includes('--banks')
 const meadowDrive=process.argv.includes('--meadow-drive')
+const forestEdge=process.argv.includes('--forest-edge')
+const driving=meadowDrive||forestEdge
 const seamsOnly=process.argv.includes('--seams')
 const geometryOnly=seamsOnly||process.argv.includes('--geometry')
 const bundle=geometryOnly?null:require('esbuild').buildSync({
-  stdin:{contents:`${banksOnly||meadowDrive?"export {racetrack} from './world.js';":''}${meadowDrive?"export {Drive} from './drive.js';export {cars} from './catalog.js';":''}export {terrain} from './terrain.js';export {tracks,route} from './catalog.js';export {rainfallWind} from './weather-cover.js';export {roadHeight} from './surface.js';export {dispose} from './models.js';export {Scene,Vector3,FogExp2,PerspectiveCamera,OrthographicCamera,WebGLRenderer,HemisphereLight,DirectionalLight} from 'three'`,resolveDir:__dirname},
+  stdin:{contents:`${banksOnly||driving?"export {racetrack} from './world.js';":''}${driving?"export {Drive} from './drive.js';export {cars} from './catalog.js';":''}export {terrain} from './terrain.js';export {tracks,route} from './catalog.js';export {rainfallWind} from './weather-cover.js';export {roadHeight} from './surface.js';export {dispose} from './models.js';export {Scene,Vector3,FogExp2,PerspectiveCamera,OrthographicCamera,WebGLRenderer,HemisphereLight,DirectionalLight} from 'three'`,resolveDir:__dirname},
   bundle:true,write:false,format:'iife',globalName:'environment',target:'es2022'
 })
 
@@ -397,6 +399,83 @@ function meadowRoute({id,wet,quality}){
   }
   scene.userData.dispose?.();dispose(scene)
   return {id,wet,quality,maxVisible,total,draws}
+}
+
+function forestEdgeView({id,wet,farm,quality}){
+  const {tracks,route,racetrack,Drive,cars,PerspectiveCamera,WebGLRenderer,dispose}=environment
+  const path=route(tracks.find(track=>track.id===id)),settings={wet,quality,reflections:true,grid:false,line:false,race:false}
+  const scene=racetrack(path,settings),sim=new Drive(path,cars[0],settings)
+  const width=480,height=270,camera=new PerspectiveCamera(64,width/height,.1,2600)
+  const renderer=window.terrainRenderer??=new WebGLRenderer({antialias:false}),context=renderer.getContext()
+  renderer.setSize(width,height)
+  const woods=[],hedges=[]
+  scene.traverse(mesh=>{
+    if(mesh.name==='terrain-woodland')woods.push(mesh)
+    if(mesh.name==='terrain-field-hedges')hedges.push(mesh)
+  })
+  const probe={uniforms:{},vertexShader:'',fragmentShader:''}
+  woods[0].material.onBeforeCompile(probe)
+  const contrast=probe.uniforms.leafContrast,normal=contrast?.value
+  const lowland=id==='JP'||id==='GB'
+  if(lowland)scene.getObjectByName('terrain-tile').material.onBeforeCompile(probe)
+  const hollow=probe.uniforms.hollowIntensity,moisture=hollow?.value
+  const count=id==='FR3'?40:10
+  const baseline=new Uint8Array(width*height*4),comparison=new Uint8Array(baseline.length)
+  const instances=woods.reduce((sum,mesh)=>sum+mesh.count,0)
+  const record={id,wet,quality,instances,woods:[],detail:[],hedges:[],raised:[],ground:[],damp:[],brush:[],drift:0}
+  const tiles=[],brush=[]
+  if(lowland)scene.traverse(mesh=>{
+    if(mesh.name==='terrain-tile')tiles.push(mesh)
+    if(mesh.name==='terrain-understory')brush.push(mesh)
+  })
+  function render(target){
+    renderer.render(scene,camera)
+    context.readPixels(0,0,width,height,context.RGBA,context.UNSIGNED_BYTE,target)
+  }
+  function difference(threshold){
+    render(comparison)
+    let pixels=0
+    for(let offset=1;offset<baseline.length;offset+=4){
+      if(Math.abs(baseline[offset]-comparison[offset])>threshold)pixels++
+    }
+    return pixels
+  }
+  function hide(meshes){
+    const active=meshes.filter(mesh=>mesh.visible)
+    for(const mesh of active)mesh.visible=false
+    const pixels=difference(2)
+    for(const mesh of active)mesh.visible=true
+    return pixels
+  }
+  for(let sample=0;sample<count;sample++){
+    const index=Math.floor(path.count*sample/count),road=path.get(index)
+    Object.assign(sim,{road,index,x:road.x,y:road.y,z:road.z,yaw:road.yaw,progress:index*path.step,clock:sample*20/count})
+    scene.userData.update(sim)
+    for(const raised of farm&&sample%(count/10)===0?[false,true]:[false]){
+      const aim=path.get(index+(raised?60:30))
+      camera.position.set(road.x,road.y+(raised?135:2),road.z);camera.lookAt(aim.x,aim.y,aim.z)
+      render(baseline)
+      if(!raised){
+        record.woods.push(hide(woods))
+        if(lowland)record.ground.push(hide(tiles))
+        if(brush.length)record.brush.push(hide(brush))
+        if(hollow){
+          hollow.value=0
+          record.damp.push(difference(2))
+          hollow.value=moisture
+        }
+        if(contrast){
+          contrast.value=0
+          record.detail.push(difference(2))
+          contrast.value=normal
+        }
+      }
+      if(farm)record[raised?'raised':'hedges'].push(hide(hedges))
+      record.drift+=difference(0)
+    }
+  }
+  scene.userData.dispose?.();dispose(scene)
+  return record
 }
 
 function meadowView({id,wet,quality}){
@@ -2519,14 +2598,28 @@ function checkCapstans(scene,quality,boats,Raycaster){
     assert.equal(blooms.geometry.drawRange.count/3,191)
   }
   if(braces){
-    const poses=braces.instanceMatrix.array.slice()
-    for(const start of [poses.length-16,0]){
+    const attribute=braces.instanceMatrix,poses=attribute.array.slice()
+    function viewBraces(start){
       matrixWorld.makeTranslation(poses[start+12],poses[start+13],poses[start+14])
       scene.onBeforeRender(null,scene,{matrixWorld})
       assert(braces.count>0&&braces.count<poses.length/16)
-      assert.equal(braces.instanceMatrix.updateRanges[0].count,16*braces.count)
       const slot=start?(braces.count-1)*16:0
-      for(let offset=0;offset<16;offset++)assert.equal(braces.instanceMatrix.array[slot+offset],poses[start+offset])
+      for(let offset=0;offset<16;offset++)assert.equal(attribute.array[slot+offset],poses[start+offset])
+      return 16*braces.count
+    }
+    // A culled pass leaves the larger set of matrices pending for the next view.
+    attribute.clearUpdateRanges()
+    const larger=viewBraces(poses.length-16)
+    assert.deepEqual(attribute.updateRanges,[{start:0,count:larger}])
+    const smaller=viewBraces(0)
+    assert(smaller<larger)
+    assert.deepEqual(attribute.updateRanges,[{start:0,count:larger}])
+    // After an upload the new range must cover exactly the current view.
+    for(const start of [poses.length-16,0]){
+      attribute.clearUpdateRanges()
+      const count=viewBraces(start)
+      assert.equal(count,start?larger:smaller)
+      assert.deepEqual(attribute.updateRanges,[{start:0,count}])
     }
   }
   let near=0
@@ -3862,6 +3955,38 @@ function marinaGeometry({terrain,route,tracks,Scene,FogExp2,dispose,ShaderLib,Ra
   return {id,wet,quality,reflections,boats,hulls,fenders,knots,stanchions,capstans,waterlines}
 }
 
+function lowlandTiles(scene,path,groundAt,wet,quality){
+  const reach=wet?472:700,tiles=[]
+  scene.traverse(mesh=>{if(mesh.name==='terrain-tile')tiles.push(mesh.geometry)})
+  const {attributes}=tiles[0],{position,hollow}=attributes
+  const extent=axis=>{
+    const values=path.points.map(point=>point[axis])
+    return Math.ceil((Math.max(...values)-Math.min(...values)+reach*2)/12)+1
+  }
+  const total=extent('x')*extent('z'),used=new Uint8Array(position.count)
+  assert.equal(!!hollow,quality>.8)
+  if(hollow){
+    assert(hollow.normalized&&hollow.array instanceof Int8Array)
+    assert(hollow.array.some(value=>value>20)&&hollow.array.some(value=>value<0))
+  }
+  for(const tile of tiles){
+    for(const [name,attribute] of Object.entries(attributes))assert.equal(tile.attributes[name],attribute)
+    for(const index of tile.index.array){
+      assert(index<position.count)
+      used[index]=1
+    }
+  }
+  assert(used.every(Boolean))
+  for(let index=0;index<position.count;index++){
+    const height=groundAt(position.getX(index),position.getZ(index))
+    assert(Math.abs(height-position.getY(index))<.001,'packed terrain elevation')
+  }
+  const bytes=Object.values(attributes).reduce((sum,attribute)=>sum+attribute.array.byteLength,0)
+  const originalBytes=(bytes/position.count-(hollow?1:0))*total
+  assert(bytes<originalBytes)
+  return {total,vertices:position.count,bytes,originalBytes}
+}
+
 function landscapeSeams({terrain,landUse,route,tracks,Scene,FogExp2,Vector3,ShaderLib,Raycaster,dispose},id,wet,quality){
   const scene=new Scene(),path=route(tracks.find(track=>track.id===id))
   scene.fog=new FogExp2(0xa0b1c2,.002)
@@ -3870,6 +3995,9 @@ function landscapeSeams({terrain,landUse,route,tracks,Scene,FogExp2,Vector3,Shad
   scene.userData.fitWoodlandRoots=(sample,shade,water)=>{groundAt=sample;waterAt=water}
   terrain(scene,path,{wet,quality,reflections:true})
   const record={id,wet,quality,woodland:0,margin:Infinity,stones:0,stoneError:0}
+  const crops=id==='GB'&&landUse(path.track,'crops')
+  if(id==='GB')record.shrubs=0
+  if(id==='JP'||id==='GB')record.lowlands=lowlandTiles(scene,path,groundAt,wet,quality)
   const grass=landUse(path.track,'grass'),canopy=landUse(path.track,'rows'),scrub=landUse(path.track,'shrubs')
   if(id==='JP'||id==='AT'){
     const hills=scene.getObjectByName('terrain-foothills')
@@ -3935,7 +4063,7 @@ function landscapeSeams({terrain,landUse,route,tracks,Scene,FogExp2,Vector3,Shad
         }
       }
     }
-    const undergrowth=(id==='AT'||id==='NL'||id==='PT'||id==='JP')&&mesh.name==='terrain-understory'
+    const undergrowth=(id==='AT'||id==='NL'||id==='PT'||id==='JP'||id==='GB')&&mesh.name==='terrain-understory'
     if(mesh.name!=='terrain-woodland'&&!undergrowth)return
     if(undergrowth){
       const shader={...ShaderLib.basic,uniforms:{}}
@@ -3945,10 +4073,14 @@ function landscapeSeams({terrain,landUse,route,tracks,Scene,FogExp2,Vector3,Shad
       scene.userData.update({x:640,z:0,clock:17})
       assert.equal(oatTime.value,17)
       record[mesh.material.map.image.height===192?'meadow':'shrubs']+=mesh.count
-    }else if(!record.woodland&&quality>.8){
+    }else if(!record.woodland){
       const shader={...ShaderLib.basic,uniforms:{}}
       mesh.material.onBeforeCompile(shader)
-      assert(shader.vertexShader.includes('min(1.,uv.y*2.)'))
+      if(quality>.8)assert(shader.vertexShader.includes('min(1.,uv.y*2.)'))
+      if(['BE','DE3','IT2','DE','JP','AT','GB','FR3','IT3'].includes(id)){
+        assert.equal(shader.uniforms.leafContrast?.value,quality>.8?(wet?.51:1):undefined)
+        assert.equal(shader.fragmentShader.includes('sunwardLeaf'),quality>.8)
+      }
     }
     if(!undergrowth)record.woodland+=mesh.count
     const poses=mesh.instanceMatrix.array
@@ -3959,6 +4091,9 @@ function landscapeSeams({terrain,landUse,route,tracks,Scene,FogExp2,Vector3,Shad
           assert(grass(east,south,0)>=(id==='JP'?.23999:.45999),`${id} grass outside meadow`)
         }else if(id==='PT'){
           assert(scrub(east,south,0)>=.10999,'Algarve shrub outside scrubland')
+        }else if(id==='GB'){
+          const cover=canopy(east,south,0)
+          assert(cover>=.10999&&cover<=.75001&&crops(east,south,1)<=.29001,'Silverstone shrub outside forest edge')
         }else{
           assert(grass(east,south,0)>=.06999&&canopy(east,south,0)>=.11999,`${id} shrub outside forest edge`)
         }
@@ -3991,6 +4126,7 @@ function landscapeSeams({terrain,landUse,route,tracks,Scene,FogExp2,Vector3,Shad
   assert(record.shoreWeight<.391,`${id} woodland crossing shoreline ${record.shoreWeight}`)
   if(id==='NL')assert.equal(record.meadow>100,quality>.8,`dune grass ${record.meadow}`)
   if(id==='PT')assert.equal(record.shrubs>100,quality>.8,`Algarve scrub ${record.shrubs}`)
+  if(id==='GB')assert(quality>.8?record.shrubs>0&&record.shrubs<=900:record.shrubs===0)
   if(id==='AT'||id==='JP'){
     assert.equal(record.upland>0,!wet&&quality>.8,`${id} upland woodland ${record.upland}`)
     assert.equal(record.meadow>100,quality>.8,`meadow ${record.meadow}`)
@@ -4072,7 +4208,7 @@ function landscapeSeams({terrain,landUse,route,tracks,Scene,FogExp2,Vector3,Shad
 }
 
 async function offlineGeometry(){
-  if(banksOnly||process.argv.includes('--relief')||process.argv.includes('--gpu'))throw Error('--geometry must run separately from browser checks')
+  if(banksOnly||driving||process.argv.includes('--relief')||process.argv.includes('--gpu'))throw Error('--geometry must run separately from browser checks')
   const skip=()=>{},gradient=()=>({addColorStop:skip})
   const blank=(width,height)=>({width,height,data:new Uint8ClampedArray(width*height*4)})
   globalThis.document={createElement:()=>{
@@ -4139,6 +4275,40 @@ async function run(){
         assert(result.views>=2&&result.affected>100)
         assert(result.roadViews>0&&result.roadPixels>50)
         assert.equal(result.drift,0)
+      }
+      await page.evaluate(()=>window.terrainRenderer.dispose())
+      return
+    }
+    if(forestEdge){
+      const farms=['GB','FR3','IT3'],matrix=process.argv.includes('--matrix')
+      const sparsePanels=new Map()
+      for(const id of ['BE','DE3','IT2','DE','JP','AT',...farms])for(const quality of matrix?[.8,1.35,2]:[2]){
+        const farm=quality>.8&&farms.includes(id),samples=[]
+        for(const wet of [false,true]){
+          const result=await page.evaluate(forestEdgeView,{id,wet,farm,quality})
+          console.log(JSON.stringify(result))
+          assert.deepEqual(errors,[])
+          assert.equal(result.drift,0)
+          assert.equal(result.detail.length,quality>.8?result.woods.length:0)
+          if(id==='GB'||id==='JP'){
+            assert.equal(result.damp.length,quality>.8?result.woods.length:0)
+            assert.equal(result.brush.length,result.damp.length)
+            assert(result.ground.some(Boolean))
+            if(quality>.8)assert(result.damp.some(Boolean))
+          }
+          if(matrix&&id==='FR3'){
+            if(quality===.8)sparsePanels.set(wet,result.instances)
+            else{
+              const added=result.instances-sparsePanels.get(wet)
+              assert(added>0&&added<=128&&added%2===0,'Magny-Cours sparse canopy budget')
+            }
+          }
+          samples.push(result)
+        }
+        const views=key=>samples.flatMap(sample=>sample[key]).filter(Boolean).length
+        assert(views('woods')>=(quality>.8?10:4),id+' woodland visibility')
+        if(quality>.8)assert(views('detail')>=4,id+' canopy lighting')
+        if(farm)assert(views('raised')>=2,id+' field hedges')
       }
       await page.evaluate(()=>window.terrainRenderer.dispose())
       return

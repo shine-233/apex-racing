@@ -71,6 +71,7 @@ const axleTargets=[
   [34,0.42,[210,200],[235,295]],
   [37,0.512,[260,260],[255,275]],
   [38,0.417,[230,280],[215,255]],
+  [39,0.52,[29*psi,29*psi],[205,205]],
   [44,0.527,[32*psi,33*psi],[275,285]],
   [46,0.531,[28*psi,28*psi],[275,305]],
   [48,0.482,[270,260],[265,305]],
@@ -107,6 +108,10 @@ for(const [index,frontShare,pressures,widths] of axleTargets){
         assert(camber>=-3-1e-10&&camber<=-1.5+1e-10)
       }
       if(index===34)near(original.radius,20*0.0127+width*0.35,0.0005)
+      if(index===39){
+        near(car.mass,2368*0.45359237,0.5)
+        near(original.radius,17*0.0127+width*0.45,0.0005)
+      }
       if(index===44)near(original.radius,original.front?19*0.0127+width*0.35:20*0.0127+width*0.30)
       if(index===46)near(original.radius,19*0.0127+width*(original.front?0.35:0.30))
       if(index===56)near(original.radius,19*0.0127+width*0.35)
@@ -388,17 +393,33 @@ function puncturedWheels(setup,corners){
   return wheels
 }
 
+function averageHandover(remaining,span){
+  const level=phase=>{
+    const ramp=Math.min(1,4*Math.max(0,Math.min(phase,1-phase)))
+    return ramp*ramp*(3-2*ramp)
+  }
+  const start=remaining-span
+  let total=0
+  for(const [begin,end] of [[0,0.25],[0.25,0.75],[0.75,1]]){
+    const left=Math.max(start,begin)
+    const right=Math.min(remaining,end)
+    if(right>left)total+=(right-left)*(level(left)+4*level((left+right)/2)+level(right))/6
+  }
+  return total/span
+}
+
 let handoverSamples=0
-for(const index of [33,36,56,57,60,61])for(const wet of [false,true]){
+for(const index of [27,33,36,56,57,60,61])for(const wet of [false,true]){
   const car=cars[index],setup=chassis(car,wet,track.id)
   const minimum=1-(1-setup.shiftTorque)*4/3
-  const stages=[[1,1],[0.875,(1+minimum)/2],[0.75,minimum],[0.5,minimum],[0.25,minimum],[0.125,(1+minimum)/2],[0,1]]
+  const stages=[1,0.875,0.75,0.5,0.25,0.125,0]
   for(const corners of punctures){
     const wheels=puncturedWheels(setup,corners)
     const rotation=wheels.reduce((sum,wheel)=>sum+wheel.radius/wheel.rollingRadius*(wheel.front?setup.drivenFront:1-setup.drivenFront)/2,0)
     const speed=0.72*setup.gears[1]*car.limit/(3.6*rotation)
-    for(const frequency of [60,120,240])for(const [remaining,expected] of stages){
+    for(const frequency of [60,120,240])for(const remaining of stages){
       const step=1/frequency
+      const expected=1-(1-minimum)*averageHandover(remaining,step/setup.shiftTime)
       const sim={car,setup,wheels,gear:2,manualHold:1,shift:remaining*setup.shiftTime+step,rev:0.72,speed,boost:0.7,turbine:0.7,settings:{damage:false}}
       const full=powertrain({...sim,setup:{...setup,shiftTorque:1}},step,1,false)
       const delivered=powertrain(sim,step,1,false)
@@ -463,6 +484,25 @@ for(const index of [0,15,26,30])for(const wet of [false,true])for(const frequenc
   }
 }
 console.log(`${paddleGuardSamples} paddle and automatic downshifts respected driven-axle speed at the rev limit.`)
+
+let chironShifts=0
+for(const wet of [false,true])for(const frequency of [60,120,240]){
+  const car=cars[27],setup=chassis(car,wet,track.id)
+  near(setup.gears[5]*car.limit,415)
+  for(const corners of punctures){
+    const wheels=puncturedWheels(setup,corners)
+    const rotation=wheels.reduce((sum,wheel)=>sum+wheel.radius/wheel.rollingRadius*(wheel.front?setup.drivenFront:1-setup.drivenFront)/2,0)
+    for(const velocity of [402.99,403.01]){
+      const sim={car,setup,wheels,gear:6,manualHold:0,shift:0,rev:velocity/415,speed:velocity/(3.6*rotation),boost:1,settings:{damage:false}}
+      powertrain(sim,1/frequency,1,false)
+      assert.equal(sim.gear,velocity>403?7:6)
+      near(sim.shift,velocity>403?setup.shiftTime:0)
+      if(sim.gear===6)near(sim.rev,velocity/415)
+      chironShifts++
+    }
+  }
+}
+console.log(`${chironShifts} Chiron Super Sport shifts near the sixth-gear threshold passed.`)
 
 let backingRpmSamples=0
 for(const index of [23,35,0,...Object.keys(reverseGearing).map(Number)]){
@@ -712,6 +752,37 @@ for(const index of [1,6,15,41]){
 }
 console.log(`${clearanceSamples} loaded sidewall heights and rim strikes plus racing fallback clearances passed.`)
 
+let strikeSteps=0,distinctPeaks=0
+for(const index of [1,24,35,36,46,52,58])for(const wet of [false,true]){
+  const setup=chassis(cars[index],wet,track.id)
+  for(const original of setup.wheels)for(const loss of [0.25,0.6,0.84])for(const frequency of [60,120]){
+    const wheel={...original,leakRate:0.03}
+    wheel.lostCharge=loss*wheel.pressureKPa/(wheel.gasTemp+273.15)
+    footprint(wheel)
+    const reference={...wheel}
+    const steps=240/frequency
+    const rise=wheel.rimClearance+0.011
+    for(const [height,load] of [[rise,1.6],[rise,1],[0,0.5],[0,0],[rise,1.4]]){
+      const force=wheel.staticLoad*load
+      let sum=0,peak=0
+      wheel.rimStrikePeak=0
+      for(let step=0;step<steps;step++){
+        suspension(reference,setup,1/240,height,force)
+        sum+=reference.rimStrike
+        peak=Math.max(peak,reference.rimStrike)
+      }
+      suspension(wheel,setup,1/frequency,height,force)
+      near(wheel.rimStrike,sum/steps)
+      near(wheel.rimStrikePeak,peak)
+      if(peak>sum/steps+0.01)distinctPeaks++
+      for(const field of ['bump','bumpVelocity','compression','velocity','load','contactArea','loadedRadius','rimClearance'])near(wheel[field],reference[field])
+      strikeSteps++
+    }
+  }
+}
+assert(distinctPeaks>0)
+console.log(`${strikeSteps} rim impact averages and peak loads matched individual 240 Hz suspension steps.`)
+
 let profileSamples=0
 for(const index of [45,46,52,54,56])for(const wet of [false,true]){
   const setup=chassis(cars[index],wet,track.id)
@@ -724,12 +795,13 @@ for(const index of [45,46,52,54,56])for(const wet of [false,true]){
       return wheel
     })
     const [tall,stock,short]=samples
+    const rise=stock.rimClearance+stock.sectionHeight*0.15
     for(const wheel of samples){
       near(wheel.loadedRadius,stock.loadedRadius)
       near(wheel.contactArea,stock.contactArea)
-      suspension(wheel,setup,1/240,stock.rimClearance+stock.sectionHeight*0.15,wheel.load)
     }
     assert(tall.rimClearance>stock.rimClearance&&stock.rimClearance>short.rimClearance)
+    for(const wheel of samples)suspension(wheel,setup,1/240,rise,wheel.load)
     assert(tall.rimStrike<stock.rimStrike&&stock.rimStrike<short.rimStrike)
     near(stock.rimStrike,0.2)
     profileSamples++
@@ -759,10 +831,20 @@ for(const index of [33,35,36,46,58,59])for(const wet of [false,true]){
         const sample={...wheel}
         const brake=fraction*Math.abs(free)*inertia/(sample.radius*step)
         wheelRotation(sample,step,speed,0,brake)
-        const final=free*Math.max(0,1-fraction)
+        // Independent integrating-factor solution and Simpson quadrature
+        // for work done up to stopping. Air drag heats neither disc nor pad.
+        const w0=Math.abs(speed/loaded),alpha=brake*sample.radius/inertia
+        const stop=alpha?Math.log1p(.12*w0/alpha)/.12:Infinity
+        const duration=Math.min(step,stop)
+        const omega=t=>Math.max(0,Math.exp(-.12*t)*(w0-alpha*Math.expm1(.12*t)/.12))
+        const final=step>=stop?0:Math.sign(speed)*omega(step)
+        let integral=0
+        for(let i=0;i<=16;i++)integral+=(i===0||i===16?1:i%2?4:2)*omega(duration*i/16)
+        const displacement=duration*integral/48
         near(sample.rotationRate,final)
         near(sample.rimSpeed,final*wheel.radius)
-        near(sample.rotorLoss*step,0.5*inertia*(free**2-final**2),1e-8)
+        near(sample.rotorLoss*step,brake*sample.radius*displacement,1e-8)
+        near(sample.spin,wheel.spin-Math.sign(speed)*displacement,1e-8)
         sample.load=sample.staticLoad
         footprint(sample)
         near(sample.rollingRadius,loaded)
@@ -776,6 +858,42 @@ for(const index of [33,35,36,46,58,59])for(const wet of [false,true]){
   }
 }
 console.log(`${airborneSamples} wheel lift, braking energy and recontact cases at varying pressures passed.`)
+
+let transientLoadSamples=0
+for(const index of [1,26,35,36,46,58])for(const wet of [false,true]){
+  const setup=chassis(cars[index],wet,track.id)
+  for(const original of setup.wheels)for(const frequency of [60,120,240])for(const loss of [0,0.4,0.84]){
+    const wheel={...original,leakRate:loss?0.03:0}
+    wheel.lostCharge=loss*wheel.pressureKPa/(wheel.gasTemp+273.15)
+    footprint(wheel)
+    const trial=load=>{
+      suspension(wheel,setup,1/frequency,0,wheel.staticLoad*load)
+      const reference={...wheel}
+      footprint(reference)
+      for(const field of ['contactArea','contactLength','rollingRadius','loadedRadius','rimClearance'])near(wheel[field],reference[field])
+      near(wheel.pressureLoss,loss)
+      const deflection=Math.min(original.radius*0.075,original.runFlatHeight?original.runFlatHeight*0.22:Infinity)
+      const radius=original.radius-deflection*loss**2*Math.min(1.2,load)
+      near(wheel.rollingRadius,radius)
+      if(load){
+        const start=wheel.spin
+        wheelRotation(wheel,1/frequency,24,24)
+        near((start-wheel.spin)*radius*frequency,24)
+      }
+      transientLoadSamples++
+    }
+    for(const load of [0.5,1,1.6]){
+      trial(0)
+      near(wheel.contactArea,0)
+      near(wheel.rollingRadius,wheel.radius)
+      trial(load)
+      assert(wheel.contactArea>0)
+      if(loss)assert(wheel.rollingRadius<wheel.radius)
+    }
+    if(loss)for(const load of [0.4,1.2,2,0.7,1])trial(load)
+  }
+}
+console.log(`${transientLoadSamples} wheel lift, touchdown and puncture footprints matched the current suspension load.`)
 
 const roadCars=cars.filter(car=>'HSDEUB'.includes(car.type))
 const tyreWidths={
@@ -837,7 +955,11 @@ for(const index of [24,29,36,46,58,59])for(const wet of [false,true]){
       return wheel
     }
     const cool=run(70),hot=run(470)
-    near((hot.temperature-cool.temperature)*10400/step,400*1.04,1e-6)
+    // Infer disc input before the tread sheds part of it to air and water
+    // during the step. Simpson quadrature integrates the remaining fraction.
+    const interval=(15+32*(0.53*setup.densityRatio+(wet?0.51:0)))*step/10400
+    const retained=(1+4*Math.exp(-interval/2)+Math.exp(-interval))/6
+    near((hot.temperature-cool.temperature)*10400/(step*retained),400*1.04,1e-6)
     near(hot.wear,cool.wear)
     assert(hot.gasTemp>cool.gasTemp&&hot.pressureKPa>cool.pressureKPa)
     assert(hot.contactArea<cool.contactArea)

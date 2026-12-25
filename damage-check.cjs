@@ -35,7 +35,7 @@ function wheelBarriers(Drive,cars){
 async function tyreContacts(cars){
   const {route,tracks}=await import('./catalog.js')
   const {Drive}=await import('./drive.js')
-  const {footprint}=await import('./tyres.js')
+  const {chassis,footprint}=await import('./tyres.js')
   const {Euler,Quaternion,Vector3}=await import('three')
   const path=route(tracks.find(track=>track.id==='IT'))
   const step=3,count=120,track={length:count*step,width:7}
@@ -83,6 +83,9 @@ async function tyreContacts(cars){
         footprint(wheel)
       }
     }
+    // The recorded tyre strike belongs to the incoming line. Separation can
+    // move the player onto a different lane scale before this call returns.
+    const incomingScale=sim.player.scale
     sim.updateOpponents(1/120)
     const first=sim.damage.contact,second=rival.damage.contact
     assert(first&&second,car.name+' missing paired side impact')
@@ -93,7 +96,7 @@ async function tyreContacts(cars){
         const tyre=hit.rubber
         if(!tyre&&circuit!==flatPath)continue
         const difference=source.pose.station-hit.pose.station,length=circuit.track.length
-        const spacing=(difference-Math.round(difference/length)*length)*(rival.scale+sim.player.scale)*.5
+        const spacing=(difference-Math.round(difference/length)*length)*(rival.scale+incomingScale)*.5
         const separation=spacing*Math.cos(hit.pose.heading)+(source.pose.side-hit.pose.side)*Math.sin(hit.pose.heading)
         const front=tyre?tyre.forward>separation:separation<0
         const wheel=wheels.find(candidate=>candidate.front===front&&candidate.side===Math.sign(source.right))
@@ -130,6 +133,7 @@ async function tyreContacts(cars){
   }
   for(const car of cars){
     const before=prints
+    const rear=chassis(car,false,path.track.id).wheels.find(wheel=>!wheel.front)
     for(const side of [-1,1]){
       const offset=car.base*.45
       for(const sign of [-1,1]){
@@ -174,7 +178,9 @@ async function tyreContacts(cars){
       assert(dirty.dirt===.74&&dirty.water===.7&&!straight.water&&!straight.dirt,car.name+' tyre contamination transferred from wrong side')
       const flat=impact(car,side,-offset,{deflate:true})[1].rubber
       assert(flat.radius===straight.radius&&flat.height<straight.height,car.name+' tyre print ignored sidewall height after pressure loss')
-      const sag=straight.radius*.075*.8**2
+      // Negative gap puts the player's rear wheel against the rival's door.
+      // Reinforced sidewalls limit the hub drop on a deflated tyre.
+      const sag=Math.min(straight.radius*.075,(rear.runFlatHeight||Infinity)*.22)*.8**2
       const [driver,donor]=impact(car,side,-offset)
       const vertical=new Vector3(0,1,0).applyQuaternion(roadRotation(driver.pose)).applyQuaternion(roadRotation(donor.pose).invert())
       vertical.applyQuaternion(new Quaternion().setFromEuler(new Euler(donor.pose.pitch,0,donor.pose.roll)).invert())
@@ -1413,8 +1419,38 @@ async function snapshots(cars,meshChecks){
 }
 
 async function lampMatrices(){
+  const {lampSlope}=await import('./crumple.js')
   const {tailLamps,headLamps}=await import('./reflection-hulls.js')
-  const {Mesh,Group,MeshBasicMaterial,BufferGeometry,Float32BufferAttribute,InterleavedBuffer,InterleavedBufferAttribute,Vector3}=await import('three')
+  const {Mesh,Group,MeshBasicMaterial,BufferGeometry,Float32BufferAttribute,InterleavedBuffer,InterleavedBufferAttribute,Vector3,Vector4}=await import('three')
+  let worst=0
+  for(const front of [false,true])for(const side of [0,1])for(const reversed of [false,true]){
+    const lamp={x:side?.625:-.625,y:.5,z:front?-2:2,w:.125}
+    for(const slices of [1,8,32]){
+      const rest=[],bent=[]
+      for(const start of [-.125,0]){
+        const count=start<0?slices:1
+        for(let column=0;column<count;column++){
+          const corners=[[0,0],[1,0],[1,1],[1,1],[0,1],[0,0]]
+          for(const [step,row] of reversed?corners.reverse():corners){
+            const east=start+.125*(column+step)/count,up=(row-.5)*.125
+            const shift=.03125+east*.0625-up*.046875
+            rest.push(lamp.x+east,lamp.y+up,lamp.z)
+            bent.push(lamp.x+east,lamp.y+up,lamp.z+(front?shift:-shift))
+          }
+        }
+      }
+      const geometry=new BufferGeometry(),material=new MeshBasicMaterial(),tilt=new Vector4(0,0,0,0)
+      geometry.setAttribute('position',new Float32BufferAttribute(bent,3))
+      lampSlope([{geometry,material,position:new Float32Array(rest)}],material,lamp,front,side,tilt)
+      const expected=(rise,width)=>rise/(1+.00016*12/(width*width))
+      worst=Math.max(worst,Math.abs(tilt.getComponent(2*side)-expected(.0625,.25)),Math.abs(tilt.getComponent(2*side+1)-expected(-.046875,.125)))
+      assert.equal(tilt.getComponent(2-2*side),0)
+      assert.equal(tilt.getComponent(3-2*side),0)
+      geometry.dispose();material.dispose()
+    }
+  }
+  assert(worst<1e-9,'Lamp tilt depends on triangle density or winding '+worst)
+  console.log('Maximum area-weighted lamp slope error across asymmetric subdivisions',worst)
   let checked=0
   for(const front of [true,false])for(const indexed of [true,false])for(const transform of ['identity','rotated','mirrored']){
     const vertices=[],indices=[]
@@ -2153,7 +2189,7 @@ async function check(){
             .replace('panelRest.z/lampPower.z','mix(panelRest.z,position.z,legacyPower)/lampPower.z')
           shader.fragmentShader='uniform float legacyPower;\\n'+shader.fragmentShader
             .replace('1.-lampPower[lensSide]', '1.-mix(lampPower[lensSide],lensPower,legacyPower)')
-            .replace('#include <dithering_fragment>','#include <dithering_fragment>\\ngl_FragColor=vec4(crack,lensPower,0.,1.);')
+            .replace('#include <dithering_fragment>','#include <dithering_fragment>\\ngl_FragColor=vec4(fracture,lensPower,0.,1.);')
         }
         lens.needsUpdate=true
         const original=camera.position.clone(),rotation=camera.quaternion.clone()
@@ -2419,7 +2455,7 @@ async function check(){
       camera.position.copy(target).addScaledVector(axis,.34)
       camera.lookAt(target)
       sun.position.copy(axis).multiplyScalar(4).add(new Vector3(2,1,-.4))
-      const bevel={value:0},moisture={value:0},core={value:1},beads={value:1},shards={value:1}
+      const bevel={value:0},moisture={value:0},core={value:1},beads={value:1},shards={value:1},grain={value:1}
       material.onBeforeCompile=function(shader,renderer){
         compile.call(this,shader,renderer)
         shader.uniforms.bevelWeight=bevel
@@ -2427,14 +2463,16 @@ async function check(){
         shader.uniforms.crackMoisture=moisture
         shader.uniforms.beadWeight=beads
         shader.uniforms.shardWeight=shards
-        shader.fragmentShader='uniform float bevelWeight,coreWeight,beadWeight,shardWeight;\\n'+shader.fragmentShader
+        shader.uniforms.grainWeight=grain
+        shader.fragmentShader='uniform float bevelWeight,coreWeight,beadWeight,shardWeight,grainWeight;\\n'+shader.fragmentShader
+          .replace('float edgeDetail=fracture','float edgeDetail=grainWeight*fracture')
           .replace('vec3 deflection=facet','vec3 deflection=bevelWeight*facet')
           .replace('impactCore*=fracture','impactCore*=coreWeight*fracture')
           .replace('float shardDetail=impactCore','float shardDetail=shardWeight*impactCore')
           .replace('bead=lensBead(crackPlane','bead=beadWeight*lensBead(crackPlane')
       }
       const image=document.createElement('canvas'),context=image.getContext('2d')
-      const width=720,height=450,counts=[],coreCounts=[],beadCounts=[],shardCounts=[]
+      const width=720,height=450,counts=[],coreCounts=[],beadCounts=[],shardCounts=[],grainCounts=[]
       image.width=2*width;image.height=2*height
       renderer.setSize(width,height,false)
       scene.add(rig.root)
@@ -2457,10 +2495,13 @@ async function check(){
         shards.value=0
         shardCounts.push(changedPixels(original,render(rig.root)))
         shards.value=1
+        grain.value=0
+        grainCounts.push(changedPixels(original,render(rig.root)))
+        grain.value=1
         scene.add(rig.root)
       }
       scene.remove(rig.root);damage.restore();dispose(rig.root)
-      return {counts,coreCounts,beadCounts,shardCounts,image:image.toDataURL('image/jpeg',.97).split(',')[1]}
+      return {counts,coreCounts,beadCounts,shardCounts,grainCounts,image:image.toDataURL('image/jpeg',.97).split(',')[1]}
     }
     window.checkLampSurfaces=ids=>cars.filter(car=>ids.includes(car.id)).map(car=>{
       if(car.type==='F')return {id:car.id,name:car.name,samples:0,misses:[],error:0}
@@ -2495,7 +2536,15 @@ async function check(){
         geometry.computeVertexNormals()
         lamp.geometry=geometry
         const damage=deformation(body,car)
-        damage.dent({rear:.84,total:.84,corners:[0,0,0,.76],contact:{right:.637,forward:-depth}})
+        damage.dent({rear:.36,total:.36,corners:[0,0,0,.36],contact:{right:.637,forward:-depth}})
+        const weak=body.userData.stopLens.userData.tailLight.y
+        if(!(weak>.93&&weak<1)||geometry.attributes.glassPane)throw Error('Lamp partitioned before its first crack')
+        const sample=new Mesh(geometry,material)
+        scene.add(sample)
+        camera.position.set(.64,.5,depth+.25);camera.lookAt(.64,.5,depth)
+        renderer.render(scene,camera)
+        const first={rear:.84,total:.84,corners:[0,0,.76,.76],contact:{serial:1,right:.637,forward:-depth}}
+        damage.dent(first)
         const shader={uniforms:{},vertexShader:'',fragmentShader:''}
         material.onBeforeCompile(shader,renderer)
         const index=covered?3:1,labels=geometry.attributes.glassPane
@@ -2504,21 +2553,45 @@ async function check(){
         const frame=(shader.uniforms.coverFrame??shader.uniforms.lampFrame).value[index]
         const pane=panes.getComponent(index),extent=hit.w
         if(!extent||pane!==labels.getX(12)||pane===labels.getX(18))throw Error('Lamp fracture missed separate panel '+JSON.stringify({covered,pane,extent,point:frame.elements.slice(0,3)}))
-        const sample=new Mesh(geometry,material)
-        scene.add(sample)
         camera.position.set(hit.x,hit.y,hit.z+.25);camera.lookAt(hit.x,hit.y,hit.z)
-        const capture=(start,radius,joined)=>{
+        const capture=(start,radius,joined=false)=>{
           geometry.setDrawRange(start,6)
           hit.w=radius
-          panes.setComponent(index,joined?labels.getX(18):pane)
+          if(joined)panes.setComponent(index,labels.getX(18))
           renderer.render(scene,camera)
+          if(joined)panes.setComponent(index,pane)
           context.drawImage(renderer.domElement,0,0)
           return context.getImageData(0,0,480,300).data
         }
         const initial=capture(18,0,false),isolated=changedPixels(initial,capture(18,extent,false))
         const joined=changedPixels(initial,capture(18,extent,true))
         const fractured=changedPixels(capture(12,0,false),capture(12,extent,false))
-        results.push({covered,isolated,joined,fractured})
+        geometry.setDrawRange(0,24)
+        const left=panes.getComponent(index-1),leftFrame=(shader.uniforms.coverFrame??shader.uniforms.lampFrame).value[index-1]
+        const retained=leftFrame.clone()
+        damage.dent({...first,corners:[0,0,.76,0]})
+        if(panes.getComponent(index)!==-1||panes.getComponent(index-1)!==left||!leftFrame.equals(retained))throw Error('Partial repair changed the other lens')
+        const repaired=changedPixels(capture(12,extent),capture(12,0))
+        damage.dent({...first,contact:{serial:2,right:.71,forward:-depth}})
+        if(panes.getComponent(index)!==labels.getX(18)||!leftFrame.equals(retained))throw Error('Crack did not move to the replacement lamp pane')
+        const fresh=hit.w
+        const previous=changedPixels(capture(12,0),capture(12,fresh))
+        const next=changedPixels(capture(18,0),capture(18,fresh))
+        const rest=geometry.attributes.panelRest,position=geometry.attributes.position
+        const center=labels.getX(18)
+        for(let index=12;index<24;index++){
+          const east=points[index*3]-.64
+          rest.setX(index,east)
+          position.setXYZ(index,east,rest.getY(index),depth)
+          labels.setX(index,center)
+        }
+        rest.needsUpdate=true;position.needsUpdate=true;labels.needsUpdate=true
+        camera.position.set(0,.5,depth+.25);camera.lookAt(0,.5,depth)
+        frame.identity();frame.set(.004,1,0,.5,0,1,depth,0,0)
+        const crossing=changedPixels(capture(12,0),capture(12,fresh))
+        labels.array.fill(center+1,12,18);labels.needsUpdate=true
+        const blocked=changedPixels(capture(12,0),capture(12,fresh))
+        results.push({covered,isolated,joined,fractured,repaired,previous,next,crossing,blocked})
         scene.remove(sample);damage.restore();lamp.geometry=reference;geometry.dispose();dispose(rig.root)
       }
       return results
@@ -2869,13 +2942,15 @@ async function check(){
       if(Math.abs(slope.x-.09)>1e-6||Math.abs(slope.w+.08)>1e-6||slope.y||slope.z)throw Error('Wrong corner scrape angles')
       const direction=shader.uniforms.panelSlide.value
       if(!(direction.x>.9&&direction.w<-.9&&!direction.y&&!direction.z))throw Error('Wrong corner damage direction')
-      const compile=paint.onBeforeCompile,enabled={value:new Vector3(1,1,1)},relief={value:1},seamDamage={value:1}
+      const compile=paint.onBeforeCompile,enabled={value:new Vector3(1,1,1)},relief={value:1},seamDamage={value:1},stretch={value:1}
       paint.onBeforeCompile=function(program,renderer){
         compile.call(this,program,renderer)
         program.uniforms.finishEnabled=enabled
         program.uniforms.paintRelief=relief
         program.uniforms.seamDamage=seamDamage
-        program.fragmentShader='uniform vec3 finishEnabled; uniform float paintRelief,seamDamage;\\n'+program.fragmentShader
+        program.uniforms.foldStretch=stretch
+        program.fragmentShader='uniform vec3 finishEnabled; uniform float paintRelief,seamDamage,foldStretch;\\n'+program.fragmentShader
+          .replace('*slide*station','*foldStretch*slide*station')
           .replace('endFold+sideFold','finishEnabled.x*endFold+finishEnabled.y*sideFold')
           .replace('float metalGrain=', 'float metalGrain=finishEnabled.z*')
           .replace('float scoreDepth=grooveCut-', 'float scoreDepth=grooveCut-paintRelief*')
@@ -2906,6 +2981,9 @@ async function check(){
       direction.set(-direction.x,-direction.y,-direction.z,-direction.w)
       counts.push(changedPixels(edged,render(rig.root)))
       direction.set(-direction.x,-direction.y,-direction.z,-direction.w)
+      stretch.value=0
+      counts.push(changedPixels(edged,render(rig.root)))
+      stretch.value=1
       function repair(){
         if(transferStreaks.value.some(streak=>streak.lengthSq())||transferPigments.value.some(color=>color.getHex()!==0xffffff))throw Error('Repair retained donor paint')
         for(const key of ['panelCenters','secondaryCenters','panelDamage','secondaryDamage','panelRise','secondaryRise','panelSlope','secondarySlope','panelSlide','secondarySlide']){
@@ -3519,13 +3597,15 @@ async function check(){
         return
       }
       if(process.argv.includes('--bevel')){
-        const {image,counts,coreCounts,beadCounts,shardCounts}=await page.evaluate(()=>window.captureBevel())
+        const {image,counts,coreCounts,beadCounts,shardCounts,grainCounts}=await page.evaluate(()=>window.captureBevel())
         assert.deepEqual(errors,[])
         require('node:fs').writeFileSync('damage-bevel.jpg',Buffer.from(image,'base64'))
         console.log('Dry and wet glass edge pixels',counts)
         console.log('Dry and wet impact core pixels',coreCounts)
         console.log('Dry and wet crack bead pixels',beadCounts)
         console.log('Dry and wet impact shard pixels',shardCounts)
+        console.log('Dry and wet crack edge grain pixels',grainCounts)
+        assert(grainCounts.every(count=>count>600))
         assert(shardCounts.every(count=>count>10))
         assert(beadCounts[0]===0&&beadCounts[1]>10)
         assert(counts.every(count=>count>80))
@@ -3537,6 +3617,8 @@ async function check(){
         assert.deepEqual(errors,[])
         console.log('Separated lens pixels across a 6 mm gap',results)
         assert(results.every(({isolated,joined,fractured})=>isolated===0&&joined>10&&fractured>10))
+        assert(results.every(({repaired,previous,next})=>repaired===0&&previous===0&&next>10))
+        assert(results.every(({crossing,blocked})=>crossing>10&&blocked===0))
         return
       }
       if(process.argv.includes('--lamps')){
@@ -3550,7 +3632,7 @@ async function check(){
         assert(emitterCounts.every(([dry,wet])=>dry>10&&wet>10))
         assert(hazeCounts.every(([dry,wet])=>dry>20&&dry>wet))
         assert(counts.every(([fracture,wet])=>fracture>80&&wet>20))
-        assert(beadCounts.every(([dry,wet])=>dry===0&&wet>10))
+        assert(beadCounts.every(([dry,wet])=>dry===0&&wet>600))
         return
       }
       if(process.argv.includes('--glass')){
@@ -3579,7 +3661,7 @@ async function check(){
       if(process.argv.includes('--corner-finish')){
         const counts=await page.evaluate(()=>window.cornerFinish())
         assert.deepEqual(errors,[])
-        console.log('Corner front and side folds, bare metal grain, transferred paint relief, seam fracture, sliding angle and direction pixels',counts,'and three clean repairs')
+        console.log('Corner front and side folds, bare metal grain, transferred paint relief, seam fracture, sliding angle, direction and fold stretch pixels',counts,'and three clean repairs')
         assert(counts.every(count=>count>=80))
         return
       }

@@ -1,4 +1,5 @@
 import {Vector3} from 'three'
+import {addMonzaDetails,fitMonzaEdges} from './monza-detail.js'
 
 export function profile(keys){
   return fraction=>{
@@ -411,7 +412,28 @@ export function monza(){
     [4830,-1.51,-.001],[4980,-1.64,0],[5220,-1.42,.002],[5793,0,.003]
   ])
   const widthAt=profile([[0,6],[.1,6],[.109,5.86],[.117,5.12],[.18,5.6],[.27,5.5],[.32,5.88],[.371,5.22],[.45,5],[.5,5.31],[.6,5.5],[.652,5.89],[.75,5.69],[.84,5.79],[.92,6],[1,6]])
-  return {points,landmarks,width:5.75,widthAt,heightAt,sectors:[0,2030,3806,5793]}
+  // The inserted Serraglio waypoint has turn 0. Never look up Ascari by array index.
+  const turns=new Map(landmarks.map(mark=>[mark.turn,mark]))
+  const at=turn=>turns.get(turn).distance
+  // FIA Italian GP 2025 circuit map, p. 2. The offsets are measured from
+  // modelled turn centres, not surveyed distances from a GPS trace.
+  const sectors=[0,at(4)-233,at(8)-215,5793]
+  const speedTrap=at(1)-212
+  // Keep the crossfall independent of curvature. The generic curvature
+  // rule twists from +9.5% to -8.9% over the six-metre Rettifilo link.
+  // These longitudinal easing lengths and crossgrades are estimates.
+  const bankAt=profile([
+    [0,0],[520,0],[at(1)-20,.008],[at(2)+6,-.008],[740,0],
+    [817,0],[at(3)-105,.013],[at(3)+117,.013],[1400,0],
+    [at(4)-65,0],[at(4)-13,-.009],[at(5)+16,.009],[at(5)+82,0],
+    [at(6)-93,0],[at(6)-34,.023],[at(6)+29,.023],[at(6)+114,0],
+    [at(7)-78,0],[at(7)-12,.026],[at(7)+15,.026],[at(7)+95,0],
+    [at(0)-91,0],[at(0),-.008],[at(0)+83,0],[3013,.009],[3043,.009],[3123,0],
+    [at(8)-90,0],[at(8)-12,-.017],[at(9),.014],[at(10)+4,-.014],[at(10)+114,0],
+    [turns.get(11).entry-87,0],[at(11),.024],[at(11)+93,.025],
+    [turns.get(11).exit-36,.014],[turns.get(11).exit+69,0],[5793,0]
+  ].map(([metres,slope])=>[metres/5793,slope]))
+  return {points,landmarks,width:5.75,widthAt,heightAt,bankAt,sectors,speedTrap,addMonzaDetails,fitMonzaEdges}
 }
 
 export function easeBends(points,start,end){

@@ -1,5 +1,5 @@
 import * as T from 'three'
-import {coachkit,steel,mix,hump,wave,ease,at,blend,honeycomb,marking,roadWindow,lampGlass,lampHousing,roadDuct,tailVane,roofScoop,flankDuct,lightPipe,panelOutlets} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,at,blend,honeycomb,marking,roadWindow,lampGlass,lampHousing,roundGrid,roadDuct,tailVane,roofScoop,flankDuct,lightPipe,panelOutlets} from './coachkit.js'
 
 const body=[
   [-2.361,0.859,0.472,0.538,0.074],[-2.239,0.914,0.531,0.598,0.069],[-1.969,0.968,0.596,0.734,0.072],
@@ -106,9 +106,9 @@ export function jesko(config){
     }
     doorJoints(side,sill,[[-0.545,-0.779,-1.018,-0.011],[0.338,0.45,0.4455,0,trailing]])
     const latch=(around,radius,push=0)=>sweep(0.922+0.026*radius*Math.cos(2*Math.PI*around),0.875+0.064*radius*Math.sin(2*Math.PI*around),0.003+push)
-    grid(inlet,25,6,latch).name='door-handle'
+    roundGrid(grid,inlet,25,6,latch,true).name='door-handle'
     trim(grate,0.002,around=>latch(around,0.872,0.002),24)
-    grid(carbon,24,5,(around,radius)=>latch(around,0.681*radius,0.004-0.002*radius**2))
+    roundGrid(grid,carbon,24,5,(around,radius)=>latch(around,0.681*radius,0.004-0.002*radius**2),true)
     const blade=(along,ratio)=>vent(0.022+0.978*along,0.648+0.051*ratio-0.091*along,0.019+0.043*wave(ratio))
     grid(grate,38,12,blade)
     trim(stripe,0.003,along=>blade(along,0.392),37)

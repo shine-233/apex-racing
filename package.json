@@ -1,10 +1,28 @@
 {
-  "name":"apex-controller-racer",
-  "private":true,
-  "version":"0.1.0",
-  "type":"module",
-  "engines":{"node":">=18"},
-  "scripts":{"build":"node build.cjs dist","test":"node mesh-check.cjs && node simulate.cjs && node performance.cjs && node surface-check.cjs","browser":"npm run build && node preview.cjs mobile && node weather.cjs && node pad-diagnostics.cjs"},
-  "dependencies":{"three":"0.170.0"},
-  "devDependencies":{"esbuild":"0.25.0","playwright-core":"1.55.0"}
+  "name": "apex-controller-racer",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "node build.cjs --offline-only",
+    "build:offline": "node build.cjs --offline-only",
+    "test:offline": "node offline-drive.cjs dist-offline/APEX.html",
+    "test:profiles": "node practice-profile-check.mjs",
+    "test": "node tools/check-suite.cjs",
+    "browser": "npm run build:hd && node preview.cjs mobile && node weather.cjs && node pad-diagnostics.cjs",
+    "lap-coach-check": "node lap-coach-check.mjs",
+    "practice-brake-cue-check": "node practice-brake-cue-check.mjs",
+    "build:hd": "node build.cjs dist --hd",
+    "build:raw": "node build.cjs dist-raw --raw"
+  },
+  "dependencies": {
+    "three": "0.170.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.0",
+    "playwright-core": "1.55.0"
+  }
 }

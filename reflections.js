@@ -1,14 +1,27 @@
+import {wetTyreFlash} from './race-rain-lamp.js'
 import * as T from 'three'
-import {reflectionHulls,hullIntersection,hullPlanes,archGeometry,trafficEnvelope,rollingProfile,carrierCode} from './reflection-hulls.js'
+import {buildingRays,facadeGLSL,facadeVectors} from './ray-buildings.js'
+import {driveLight} from './ray-drive-light.js'
+import {driveIrradianceGLSL} from './ray-drive-irradiance.js'
+import {paintContact,paintContactGLSL} from './ray-paint-contact.js'
+import {roadKeyGLSL,roadResolveGLSL,wetResponseGLSL} from './ray-wet-filter.js'
+import {roadSky,roadSkyGLSL} from './ray-road-sky.js'
+import {readOptics} from './race-optics-controls.js'
+import {driveStrideGLSL} from './ray-drive-stride.js'
+import {crownGLSL,crownVectors,fitCrown} from './ray-drive-crown.js'
+import {photoField,photoProbeNormal} from './ray-photo.js'
+import {photoFilterGLSL} from './ray-photo-filter.js'
+import {reflectionHulls,reflectionHullLimit,hullIntersection,hullPlanes,archGeometry,probeEnvelope,rollingProfile,carrierCode,wheelMounted} from './reflection-hulls.js'
 import {coveredSection,deckPlanes,rainfallWind,shelter,sprayWash} from './weather-cover.js'
 import {wetFinish,updateWetFinish} from './vehicle-finish.js'
 import {lampPower} from './scrape.js'
 import {roadFrame} from './road-frame.js'
+import {circuitDrainage,circuitDrainageGLSL} from './monza-drainage.js'
 import {concreteWall,guardrailPaint,hasCatchFence,roadHeight,speedwayWall} from './surface.js'
 
 const reflectionType=renderer=>renderer.extensions.has('EXT_color_buffer_float')?T.HalfFloatType:T.UnsignedByteType
-function fitWetTarget(size,ratio,limit){
-  const budget=ratio>=2?5120*2880:ratio>1?3840*2160:2560*1440
+function fitWetTarget(size,quality,limit,fixedResolution){
+  const budget=fixedResolution||quality>=2?5120*2880:quality>1?3840*2160:2560*1440
   const longest=Math.max(size.x,size.y)
   const pixels=size.x*size.y
   const scale=Math.min(pixels>budget?Math.sqrt(budget/pixels):1,limit>0?limit/longest:1)
@@ -16,26 +29,102 @@ function fitWetTarget(size,ratio,limit){
   size.multiplyScalar(scale).floor().clampScalar(1,longest)
   return true
 }
+function reflectionPressure(settings){
+  const scale=settings?.reflectionScale
+  // Half steps keep all seven adaptive settings distinct. Quantization
+  // also prevents a stream of tiny changes from reallocating the targets.
+  return Number.isFinite(scale)?Math.round((1-T.MathUtils.clamp(scale,.35,1))*12)*.5:0
+}
+function reflectionSize(output,source,fast,pressure){
+  const pixels=source.x*source.y
+  const base=fast?Math.min(.5,Math.sqrt(1280*720/pixels)):1
+  const floor=fast?640*360:960*540
+  const factor=fast?.075:.125
+  const scale=pressure?Math.min(base,Math.max(base*(1-pressure*factor),Math.sqrt(floor/pixels))):base
+  return output.set(Math.ceil(source.x*scale),Math.ceil(source.y*scale))
+}
 const roadWakes=new WeakMap()
 
-function tyreWake(path){
+// Camera-centred streaks and point impacts are drawn in the live colour
+// pass. Under load, omit their extra compute/draw work for secondary views.
+// Tyre spray, road ripples and the main view keep their own visibility.
+function reflectionWeather(){
+  const hidden=[]
+  return {
+    hide(scene){
+      const layers=scene.userData?.rainLayers
+      if(!layers)return
+      for(const layer of layers){
+        if(layer?.visible!==true)continue
+        hidden.push(layer)
+        layer.visible=false
+      }
+    },
+    restore(){
+      for(const layer of hidden)layer.visible=true
+      hidden.length=0
+    }
+  }
+}
+
+export function tyreWake(path){
   const columns=192,rows=256,span=64,length=path.track.length
-  const data=new Uint8Array(columns*rows),texture=new T.DataTexture(data,columns,rows,T.RedFormat)
-  texture.wrapT=T.RepeatWrapping
-  texture.minFilter=texture.magFilter=T.LinearFilter
-  texture.needsUpdate=true
-  const frame=new T.Vector4(length,1/span,0,0),amounts=new Float32Array(data.length)
+  const frame=new T.Vector4(length,1/span,0,0),amounts=new Float32Array(columns*rows)
+  let data=null,bytes=null,floating=null
+  function makeTexture(buffer,type){
+    const texture=new T.DataTexture(buffer,columns,rows,T.RedFormat,type)
+    texture.wrapT=T.RepeatWrapping
+    texture.minFilter=texture.magFilter=T.LinearFilter
+    texture.needsUpdate=true
+    return texture
+  }
+  function byteImage(){
+    if(bytes)return bytes
+    // A device fallback may switch to the byte texture mid-lap. Preserve
+    // existing tracks at their current point in the drainage cycle.
+    data=new Uint8Array(amounts.length)
+    for(let i=0;i<data.length;i++)data[i]=Math.min(255,Math.round(amounts[i]/ageScale))
+    return bytes=makeTexture(data,T.UnsignedByteType)
+  }
+  const firstWet=new Uint16Array(rows).fill(columns),endWet=new Uint16Array(rows)
   const history=new Map()
-  const recoveryTick=clock=>Math.floor(clock*30+1e-8)
+  // R32F stores elapsed-time compensated values. A single shader uniform
+  // evolves continuously between rebases, including when the car is still.
+  const recoveryTick=clock=>Math.floor(clock*(floating&&!bytes?2:30)+1e-8)
   let time=-1,center=0,lastPrint=-1,age=0,ageScale=1
+  let session=null,player=null,resetSerial,started,dirty=false
+  function clearTracks(){
+    if(lastPrint>=0)dirty=true
+    data?.fill(0);amounts.fill(0);firstWet.fill(columns);endWet.fill(0);lastPrint=-1
+  }
+  function recover(factor){
+    for(let row=0;row<rows;row++){
+      const start=firstWet[row],end=endWet[row]
+      if(start>=end)continue
+      dirty=true
+      const offset=row*columns
+      let first=columns,last=0
+      for(let column=start;column<end;column++){
+        const index=offset+column
+        if(amounts[index]<=0)continue
+        amounts[index]*=factor
+        if(data)data[index]=Math.min(255,Math.round(amounts[index]))
+        if(amounts[index]>=(floating ? .001 : .5)){
+          first=Math.min(first,column);last=column+1
+        }else amounts[index]=0
+      }
+      firstWet[row]=first;endWet[row]=last
+    }
+  }
   function trace(vehicle,position,angle,dt){
     if(!vehicle.wheels)return
     const sine=Math.sin(angle),cosine=Math.cos(angle)
-    const lateralSpeed=vehicle.lat??0,turn=vehicle.yawRate??0
+    const lateralSpeed=vehicle.lat??((vehicle.sideSpeed??0)*cosine-vehicle.speed*sine)
+    const turn=vehicle.yawRate??vehicle.road.curve*vehicle.speed/Math.max(.5,vehicle.scale??1)
     const delta=position-center,local=center+delta-length*Math.round(delta/length)
     for(const wheel of vehicle.wheels){
       const speed=Math.hypot(vehicle.speed-turn*wheel.offset,lateralSpeed+turn*wheel.arm)
-      if(Math.abs(local-center)>span/2+4||!(wheel.load>0&&wheel.water>0&&speed>.3)){
+      if(Math.abs(local-center)>span/2+4||wheel.airborne||wheel.contactArea===0||wheel.contactLength===0||!(wheel.load>0&&wheel.water>0&&speed>.3)){
         history.delete(wheel)
         continue
       }
@@ -44,64 +133,90 @@ function tyreWake(path){
       const width=wheel.surface?.width??vehicle.road.width??path.track.width
       const column=(.5+.5*across/width)*columns-.5,row=(local+along)*rows/span-.5
       const heading=angle+(wheel.steer??0)
-      const projectedWidth=wheel.treadWidth*Math.cos(heading)
-      const footprintWidth=wheel.contactLength>0?Math.hypot(projectedWidth,wheel.contactLength*Math.sin(heading)):wheel.treadWidth
-      const radius=.25*columns*footprintWidth/width
-      const bias=footprintWidth>0?-.75*Math.sign(wheel.offset)*(wheel.shoulderBias??0)*projectedWidth/footprintWidth:0
-      const paving=path.track.city?1:1-(wheel.looseShare??0)
+      const cs=Math.cos(heading),sn=Math.sin(heading),tread=wheel.treadWidth*.5,contactLength=(wheel.contactLength??.135)*.5
+      const lateralScale=.5*columns/width,stationScale=rows/span
+      const columnTread=tread*cs*lateralScale,rowTread=-tread*sn*stationScale
+      const columnLength=contactLength*sn*lateralScale,rowLength=contactLength*cs*stationScale
+      const depth=Math.hypot(rowTread,rowLength)
+      const skew=(columnTread*rowTread+columnLength*rowLength)/Math.max(.0001,depth)
+      const aim=tread*contactLength*lateralScale*stationScale/Math.max(.0001,depth)
+      const bias=-.75*Math.sign(wheel.offset)*(wheel.shoulderBias??0)/Math.max(.0001,depth)
+      const cBias=bias*rowLength,rBias=bias*rowTread
+      const paving=path.track.city?1:Math.max(0,1-(wheel.looseShare??0)-.65*(wheel.paverShare??0))
       const contact=Math.min(1,Math.sqrt(wheel.load/wheel.staticLoad))*paving*(1-wheel.hydro)
       const pressure=163*contact*Math.min(1,speed/8)*Math.min(1,wheel.water/.38)
       const previous=history.get(wheel)
-      if(!previous){history.set(wheel,{column,row,radius,pressure,bias,time});continue}
+      if(!previous){history.set(wheel,{column,row,aim,depth,skew,pressure,cBias,rBias,time});continue}
       const lateral=column-previous.column,longitudinal=row-previous.row
       const distance=Math.hypot(lateral*2*width/columns,longitudinal*span/rows)
       const steps=distance<.6+dt*(speed*1.6+10)?Math.ceil(Math.max(Math.abs(lateral),Math.abs(longitudinal)*2)):0
       for(let step=1;step<=steps;step++){
-        const ratio=step/steps,station=Math.round(previous.row+longitudinal*ratio)
-        if(Math.abs((station+.5)*span/rows-center)>=span/2-.5)continue
-        const offset=(station&(rows-1))*columns,middle=previous.column+lateral*ratio
-        const footprint=previous.radius+(radius-previous.radius)*ratio
-        if(!(footprint>0))continue
-        const gradient=(previous.bias+(bias-previous.bias)*ratio)*.5/footprint
+        const ratio=step/steps,position=previous.row+longitudinal*ratio
+        const column=previous.column+lateral*ratio,halfLength=previous.depth+(depth-previous.depth)*ratio
+        const halfWidth=previous.aim+(aim-previous.aim)*ratio,offsetX=previous.skew+(skew-previous.skew)*ratio
         const force=(previous.pressure+(pressure-previous.pressure)*ratio)*Math.exp(-dt*(1-ratio)*2.4)
-        const first=Math.max(0,Math.ceil(middle-footprint-.5)),last=Math.min(columns-1,Math.floor(middle+footprint+.5))
-        for(let index=first;index<=last;index++){
-          const start=Math.max(-footprint,index-middle-.5),end=Math.min(footprint,index-middle+.5)
-          const displaced=force*(end-start)*(1+gradient*(start+end))
-          const cell=offset+index
-          if(displaced*ageScale>amounts[cell]){
-            amounts[cell]=displaced*ageScale
-            data[cell]=Math.round(displaced)
+        const acrossBias=previous.cBias+(cBias-previous.cBias)*ratio
+        const alongBias=previous.rBias+(rBias-previous.rBias)*ratio
+        const interval=Math.max(1,halfLength*2)
+        for(let station=Math.ceil(position-halfLength-.5);station<=Math.floor(position+halfLength+.5);station++){
+          if(Math.abs((station+.5)*span/rows-center)>=span/2-.5)continue
+          const near=Math.max(-halfLength,station-position-.5),far=Math.min(halfLength,station-position+.5)
+          if(far<=near)continue
+          const phase=(near+far)*.5/halfLength,middle=column+offsetX*phase
+          const footprint=halfWidth*Math.sqrt(Math.max(0,1-phase*phase))
+          if(!(footprint>0))continue
+          const slot=station&(rows-1),offset=slot*columns
+          const first=Math.max(0,Math.ceil(middle-footprint-.5)),last=Math.min(columns-1,Math.floor(middle+footprint+.5))
+          const pressure=force*Math.min(1,(far-near)*1.4/interval)
+          for(let index=first;index<=last;index++){
+            const start=Math.max(-footprint,index-middle-.5),end=Math.min(footprint,index-middle+.5)
+            const weight=1+alongBias*phase+.5*acrossBias*(start+end)/halfWidth
+            const displaced=Math.min(255,pressure*(end-start)*weight)
+            const cell=offset+index
+            if(displaced*ageScale>amounts[cell]){
+              amounts[cell]=displaced*ageScale
+              dirty=true
+              if(data)data[cell]=Math.min(255,Math.round(displaced))
+              firstWet[slot]=Math.min(firstWet[slot],index);endWet[slot]=Math.max(endWet[slot],index+1)
+              lastPrint=time
+            }
           }
         }
-        if(first<=last)lastPrint=time
       }
-      previous.column=column;previous.row=row;previous.radius=radius;previous.pressure=pressure;previous.bias=bias;previous.time=time
+      previous.column=column;previous.row=row;previous.aim=aim;previous.depth=depth;previous.skew=skew
+      previous.pressure=pressure;previous.cBias=cBias;previous.rBias=rBias;previous.time=time
     }
   }
   function update(clock,sim){
-    if(!sim?.road||!Number.isFinite(sim.progress)||!Number.isFinite(clock)||clock===time)return
-    const dt=clock-time,next=sim.progress
+    if(!sim?.road||!Number.isFinite(sim.progress)||!Number.isFinite(clock))return
+    const restart=session!==sim||player!==sim.player||(started&&!sim.started)
+    const reset=restart||resetSerial!==sim.resetSerial
+    if(clock===time&&!reset)return
+    session=sim;player=sim.player;resetSerial=sim.resetSerial;started=sim.started
+    // A replay may wrap progress at the finish. Keep the texture origin
+    // continuous even when the course length is not a multiple of 64 m.
+    const dt=clock-time,delta=sim.progress-center
+    const next=restart||dt<0||dt>.3?sim.progress:sim.progress-length*Math.round(delta/length)
     const start=Math.floor(center*rows/span),end=Math.floor(next*rows/span)
-    if(time<0||dt<0||dt>.3||Math.abs(end-start)>=rows){
-      data.fill(0);amounts.fill(0);history.clear();age=0;lastPrint=-1
+    dirty=false
+    if(restart||time<0||dt<0||dt>.3||Math.abs(end-start)>=rows){
+      clearTracks();history.clear();age=0
     }else{
+      // A recovery can occur on a frozen clock. Do not join the old tyre
+      // position to the reset pose, but let existing nearby tracks drain.
+      if(reset)for(const wheel of sim.wheels??[])history.delete(wheel)
       for(let row=Math.min(start,end);row<Math.max(start,end);row++){
-        const offset=((row+rows/2)&(rows-1))*columns
-        data.fill(0,offset,offset+columns)
-        amounts.fill(0,offset,offset+columns)
+        const slot=(row+rows/2)&(rows-1),offset=slot*columns
+        if(firstWet[slot]>=endWet[slot])continue
+        dirty=true
+        data?.fill(0,offset+firstWet[slot],offset+endWet[slot])
+        amounts.fill(0,offset+firstWet[slot],offset+endWet[slot])
+        firstWet[slot]=columns;endWet[slot]=0
       }
       age+=dt
       if(recoveryTick(clock)!==recoveryTick(time)){
-        if(lastPrint>=0&&clock-lastPrint>2){data.fill(0);amounts.fill(0);lastPrint=-1}
-        if(lastPrint>=0){
-          const recovery=Math.exp(-age*2.4)
-          for(let index=0;index<data.length;index++)if(amounts[index]>0){
-            amounts[index]*=recovery
-            data[index]=Math.round(amounts[index])
-            if(!data[index])amounts[index]=0
-          }
-        }
+        if(lastPrint>=0&&clock-lastPrint>2)clearTracks()
+        if(lastPrint>=0)recover(Math.exp(-age*2.4))
         age=0
       }
     }
@@ -110,16 +225,24 @@ function tyreWake(path){
     for(const rival of sim.rivals??[])if(rival.road)trace(rival,rival.distance,rival.heading,dt)
     for(const [wheel,position] of history)if(position.time!==time)history.delete(wheel)
     const active=lastPrint>=0&&time-lastPrint<2
-    const changed=lastPrint===time||age===0||start!==end
-    if(active?changed:frame.w!==0)texture.needsUpdate=true
+    if(dirty){
+      if(bytes)bytes.needsUpdate=true
+      if(floating)floating.needsUpdate=true
+    }
     frame.set(length,1/span,center%length,active?center%span+span*2:0)
   }
-  return {texture,frame,update,dispose:()=>texture.dispose()}
+  return {frame,update,
+    get texture(){return byteImage()},
+    get rawTexture(){return floating??=makeTexture(amounts,T.FloatType)},
+    get rawScale(){return 1/(255*ageScale)},
+    dispose(){history.clear();session=player=null;bytes?.dispose();floating?.dispose()}
+  }
 }
 
 export function roadWater(path,writeMask=true){
   const length=path.track.length
   const wake=tyreWake(path)
+  const drainSite=circuitDrainage(path),drain=drainSite?new T.Vector2(drainSite.station,drainSite.side):new T.Vector2()
   roadWakes.set(path,wake)
   const heights=new Uint8Array(64*64)
   let seed=74539
@@ -142,6 +265,7 @@ export function roadWater(path,writeMask=true){
     shader.uniforms.reliefCycles={value:reliefCycles}
     shader.uniforms.wakeFrame={value:wake.frame}
     shader.uniforms.poolFrequency={value:frequency}
+    shader.uniforms.roadDrainSite={value:drain}
     shader.uniforms.roadSpan={value:2*path.track.width}
     const surfaceData=bound?'varying vec4 roadGradient;':'varying vec3 roadPoint;'
     const gradientInput=bound?'attribute vec4 pavementGradient;':''
@@ -159,14 +283,16 @@ export function roadWater(path,writeMask=true){
         float bank=-orientation*across.y/max(1.e-10,length(across.xz)),exposure=1.;`
     shader.fragmentShader=`${surfaceData} varying vec2 roadPosition; uniform vec2 poolFrequency;
       uniform sampler2D pavementRelief; uniform vec3 reliefCycles; uniform float roadSpan;
-      uniform sampler2D tyreDisplacement; uniform vec4 wakeFrame;\n`+
+      uniform sampler2D tyreDisplacement; uniform vec4 wakeFrame; uniform vec2 roadDrainSite;
+      ${circuitDrainageGLSL}\n`+
       shader.fragmentShader.replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
         ${gradient}
         float shoulder=roadPosition.x;
         float drainage=clamp(1.-slope*6.+bank*shoulder*5.,.37,1.29);
         vec2 phase=roadPosition.y*poolFrequency+vec2(1.71,.61);
         float pool=clamp((sin(phase.x)*.54+cos(phase.y)*.46-.49)/.51,0.,1.);
-        float film=(.41+.24*shoulder*shoulder+1.9*pool*pool)*drainage*exposure;
+        float baseFilm=(.41+.24*shoulder*shoulder+1.9*pool*pool)*drainage;
+        float film=monzaWaterDepth(baseFilm,roadPosition.y,shoulder,roadDrainSite)*exposure;
         float lateral=.5*shoulder*roadSpan;
         vec3 reliefStation=reliefCycles*(roadPosition.y/wakeFrame.x);
         float basin=texture2D(pavementRelief,vec2(lateral/72.,reliefStation.x+lateral*.004)+.33).r;
@@ -214,6 +340,7 @@ export function roadWater(path,writeMask=true){
     bound=true
   }
   applyWater.update=wake.update
+  applyWater.native={wake,relief,reliefCycles,frequency,roadSpan:2*path.track.width,writeMask,drain:drainSite?drain:null}
   return applyWater
 }
 
@@ -300,6 +427,23 @@ function deckVolume(path,section,start,end,bounds,origin,axis,shape){
   }
 }
 
+// Estimate the moving shadow footprint only to choose the GI sampling
+// cadence. Actual sunlight still intersects the bridge's solid triangles.
+export function nearDeckShadow(sun,position,origin,axis,shape){
+  if(!(origin.w>0)||!sun?.visible||!(sun.intensity>0))return false
+  const {position:p,target:{position:q}}=sun
+  const rise=p.y-q.y
+  if(!(rise>0))return false
+  const height=origin.y-position.y+(axis.w<0?axis.z:-shape.z)
+  if(!(height>0))return false
+  const dx=position.x-origin.x+(p.x-q.x)*height/rise
+  const dz=position.z-origin.z+(p.z-q.z)*height/rise
+  const along=Math.abs(dx*axis.x+dz*axis.y),across=Math.abs(dz*axis.x-dx*axis.y)
+  const margin=5.5
+  if(along>origin.w+margin||across>axis.z+margin)return false
+  return along>=origin.w-margin||across>=axis.z-margin||axis.w>0&&along<axis.w+margin
+}
+
 function skyCorner(along,across,height){
   const forward=Math.hypot(along,height),lateral=Math.hypot(across,height)
   return (along/forward*Math.atan(across/forward)+across/lateral*Math.atan(along/lateral))/(2*Math.PI)
@@ -336,62 +480,118 @@ function roadOcclusion(path){
   }
 }
 
+// Three's stock r170 maps chunk inlines getIBLRadiance at both interfaces.
+// A uniform loop preserves the two distinct normals, lobes and derivatives
+// without duplicating the entire road, traffic and probe lookup in ANGLE.
+// Keep anisotropic materials on the stock path (they bend the base normal).
+const probeMaps=T.ShaderChunk.lights_fragment_maps
+  .replace('#ifdef USE_CLEARCOAT','#if defined(USE_CLEARCOAT) && defined(USE_ANISOTROPY)')
+  .replace('#ifdef USE_ANISOTROPY',`#if defined(USE_CLEARCOAT) && !defined(USE_ANISOTROPY)
+    for(int layerIndex=0;layerIndex<probeLayers;layerIndex++){
+      bool baseLayer=layerIndex==0;
+      vec3 layerNormal=baseLayer?geometryNormal:geometryClearcoatNormal;
+      float layerWidth=baseLayer?material.roughness:material.clearcoatRoughness;
+      vec3 layerLight=getIBLRadiance(geometryViewDir,layerNormal,layerWidth);
+      if(baseLayer)radiance+=layerLight;
+      else clearcoatRadiance+=layerLight;
+    }
+  #elif defined(USE_ANISOTROPY)`)
+
+// References stay live as poses move, and the two prebuilt orders swap with
+// the cubemaps. A flat vec4 array also avoids dynamically copying an entire
+// struct with three nested arrays on every iteration of the traffic loop.
+function probeRows(newest,prior,crown){
+  const rows=[]
+  for(const group of [newest,prior])for(const pose of group){
+    rows.push(pose.center,pose.localFrame,pose.captured,pose.samplePosition,
+      pose.low,pose.high,pose.sumLow,pose.sumHigh,pose.diffLow,pose.diffHigh,
+      pose.clipMin,pose.clipMax,pose.wing,...pose.hubs,...pose.axes)
+    if(crown)rows.push(...pose.crown)
+  }
+  return rows
+}
+
 const probeLighting=`
+  uniform int probeLayers;
+  #ifdef PHOTO_TRIANGLES
+  `+photoFilterGLSL+`
+  #endif
   #if defined(USE_ENVMAP) && defined(ENVMAP_TYPE_CUBE_UV)
     uniform samplerCube probeBefore,probeAfter;
     uniform vec3 roadCenter,roadNormal,beforeShift,afterShift;
     uniform vec4 barrierFrame,barrierLimits;
+    uniform vec4 facadeBoxes[${facadeVectors}];
     uniform vec2 fenceCoverage,wallTaper;
     uniform vec3 pavementShape;
     uniform vec4 deckOrigin,deckAxis;
     uniform vec3 deckShape;
     uniform vec3 previousEye,latestEye;
-    uniform float probeMix,probeResolution,roadBend;
+    uniform float probeMix,probeResolution,roadBend,rayPressure;
     ${hullPlanes}
+    ${driveIrradianceGLSL}
+    ${paintContactGLSL}
     ${archGeometry}
-    struct ProbeTraffic{
-      vec4 center;
-      vec4 low,high,sumLow,sumHigh,diffLow,diffHigh;
-      vec4 hubs[4],axes[4];
-      vec4 wing;
-      vec4 samplePosition;
-      vec4 localFrame,captured;
-    };
-    uniform ProbeTraffic trafficBefore[2],trafficAfter[2];
+    #ifdef PROBE_CROWN
+      ${crownGLSL}
+    #endif
+    #ifdef PROBE_CROWN
+      const int trafficStride=25;
+    #else
+      const int trafficStride=21;
+    #endif
+    #ifdef PROBE_SNAPSHOT
+      uniform vec4 probeTraffic[2*trafficStride];
+    #else
+      uniform vec4 probeTraffic[4*trafficStride];
+    #endif
     uniform vec3 trafficSize;
-    vec4 trafficLookup(vec3 direction,vec3 offset,ProbeTraffic pose,float opaqueDistance,out float depth){
+    vec4 trafficLookup(vec3 direction,vec3 offset,int slot,float opaqueDistance,out float depth){
       depth=18.;
-      if(pose.center.w<.5)return vec4(0.);
-      vec3 delta=turnVector(pose.localFrame,offset-pose.center.xyz);
-      vec3 velocity=turnVector(pose.localFrame,direction);
+      vec4 center=probeTraffic[slot];
+      if(center.w<.5)return vec4(0.);
+      vec4 localFrame=probeTraffic[slot+1],captured=probeTraffic[slot+2],samplePosition=probeTraffic[slot+3];
+      vec3 delta=turnVector(localFrame,offset-center.xyz);
+      vec3 velocity=turnVector(localFrame,direction);
       float travel,chord;
-      if(pose.center.w>1.5){
+      if(center.w>1.5){
         vec3 start=delta+vec3(0.,trafficSize.y,0.);
+        // Cull the complete moving assembly. Keep the shell's exit separate
+        // from this short visibility interval for antialiasing at walls.
+        vec2 bounds=vec2(0.,min(8.,opaqueDistance+.03));
+        vec4 clipMin=probeTraffic[slot+10],clipMax=probeTraffic[slot+11];
+        if(!clipSlabs(start,velocity,clipMin.xyz-.002,clipMax.xyz+.002,bounds))return vec4(0.);
+        vec4 low=probeTraffic[slot+4],high=probeTraffic[slot+5],wing=probeTraffic[slot+12];
         vec2 interval=vec2(0.,18.);
         travel=18.;
         chord=0.;
-        bool intersects=clipBody(start,velocity,pose.low,pose.high,pose.sumLow,pose.sumHigh,pose.diffLow,pose.diffHigh,interval);
-        if(intersects)intersects=openDeck(start,velocity,pose.wing,pose.high,interval);
-        if(pose.hubs[3].w!=0.){
-          vec4 floorBox=vec4(mod(pose.low.w,4096.),floor(pose.low.w/4096.),mod(pose.high.w,4096.)-2048.,floor(pose.high.w/4096.));
+        bool intersects=clipBody(start,velocity,low,high,probeTraffic[slot+6],probeTraffic[slot+7],probeTraffic[slot+8],probeTraffic[slot+9],interval);
+        if(intersects)intersects=openDeck(start,velocity,wing,high,interval);
+        #ifdef PROBE_CROWN
+          if(intersects)interval.x=crownEntry(start,velocity,interval,low.xyz,high.xyz,
+            probeTraffic[slot+21],probeTraffic[slot+22],probeTraffic[slot+23],probeTraffic[slot+24],rayPressure);
+        #endif
+        if(center.w>2.&&low.w>0.){
+          vec4 floorBox=vec4(mod(low.w,4096.),floor(low.w/4096.),mod(high.w,4096.)-2048.,floor(high.w/4096.));
           floorBox.xyz*=vec3(.0005,.001,.0005);
-          floorBox.w+=(pose.center.w-2.)*4096.;
+          floorBox.w+=(center.w-2.)*4096.;
           vec2 underside=vec2(0.,8.);
           if(clipFloor(start,velocity,floorBox,underside)){
             travel=underside.x;
             chord=3.*(underside.y-underside.x);
           }
         }
-        if(pose.wing.w>0.){
+        if(wing.w>0.){
           vec2 plate=vec2(0.,8.);
           float edge;
-          if(clipWing(start,velocity,pose.wing,plate,edge)&&plate.x<travel){
+          if(clipWing(start,velocity,wing,plate,edge)&&plate.x<travel){
             travel=plate.x;
             chord=18.*(plate.y-plate.x);
           }
         }
-        for(int wheel=0;wheel<4;wheel++){
-          vec4 hub=pose.hubs[wheel];
+        float wheelRange=8.-1.5*rayPressure;
+        float rayLow=start.y+velocity.y*(velocity.y<0.?bounds.y:bounds.x);
+        if(bounds.x<wheelRange&&rayLow<=clipMin.w+.002)for(int wheel=0;wheel<int(clipMax.w);wheel++){
+          vec4 hub=probeTraffic[slot+13+wheel];
           if(hub.w==0.)continue;
           bool hidden=hub.w<0.;
           hub.w=abs(hub.w);
@@ -400,9 +600,10 @@ const probeLighting=`
           if(loaded)hub.w=mod(hub.w,4096.)/4096.;
           vec3 relative=start-hub.xyz;
           vec3 lateral=relative+velocity*clamp(-dot(relative,velocity),0.,min(travel,opaqueDistance+.03));
-          vec4 axis=axleSize(pose.axes[wheel]);
+          vec4 axle=probeTraffic[slot+17+wheel];
+          vec4 axis=axleSize(axle);
           if(intersects&&interval.x<travel){
-            float code=pose.axes[wheel].x;
+            float code=axle.x;
             if(code>1.)fixedArch(start,velocity,hub,code,interval);
             else openArch(relative,velocity,axis,hub.w,interval);
           }
@@ -412,8 +613,8 @@ const probeLighting=`
           vec2 tread=vec2(0.,8.);
           if(!clipTire(relative,velocity,axis,hub.w,tread)||tread.x>=travel)continue;
           if(loaded){
-            float rim=floor(-pose.axes[wheel].w/2048.)*.0001;
-            tread=contactPatch(relative,velocity,carrierUp(pose.samplePosition.w),hub.w,rim,deflation,nominal,axis,tread).xy;
+            float rim=floor(-axle.w/2048.)*.0001;
+            tread=contactPatch(relative,velocity,carrierUp(samplePosition.w),hub.w,rim,deflation,nominal,axis,tread).xy;
             if(tread.x>=tread.y||tread.x>=travel)continue;
           }
           travel=tread.x;
@@ -438,17 +639,20 @@ const probeLighting=`
       float weight=smoothstep(.0,.24,chord)*smoothstep(.04,.4,travel)*(1.-smoothstep(4.5,8.,travel));
       weight*=smoothstep(-.03,.16,opaqueDistance-travel);
       vec3 hit=delta+velocity*travel;
-      vec3 corrected=normalize(turnVector(pose.captured,hit)+pose.samplePosition.xyz);
-      return vec4(corrected,weight);
+      vec3 corrected=turnVector(captured,hit)+samplePosition.xyz;
+      if(dot(corrected,corrected)<.000001){depth=18.;return vec4(0.);}
+      return vec4(normalize(corrected),weight);
     }
-    vec4 probeLookup(vec3 direction,vec3 offset,vec3 shift,vec3 eye,float roughness,ProbeTraffic poses[2]){
+    // Intersect the live road geometry once. Eye position, rival pose and
+    // cubemap footprint still belong to the individual capture.
+    mat3 probeGeometry(vec3 direction,vec3 offset){
       float down=-dot(direction,roadNormal);
       float heightAbove=dot(offset,roadNormal);
       float travel=clamp(heightAbove/max(.02,down),.1,18.);
+      vec2 forward=vec2(barrierFrame.y,-barrierFrame.x);
+      vec2 start=vec2(dot(offset.xz,forward),dot(offset.xz,barrierFrame.xy));
+      vec2 rate=vec2(dot(direction.xz,forward),dot(direction.xz,barrierFrame.xy));
       if(down>.02&&travel<15.&&dot(pavementShape,pavementShape)>1.e-10){
-        vec2 forward=vec2(barrierFrame.y,-barrierFrame.x);
-        vec2 start=vec2(dot(offset.xz,forward),dot(offset.xz,barrierFrame.xy));
-        vec2 rate=vec2(dot(direction.xz,forward),dot(direction.xz,barrierFrame.xy));
         float grade=dot(start,pavementShape.xy)+pavementShape.z;
         float change=dot(rate,pavementShape.xy);
         float clearance=heightAbove-start.x*grade;
@@ -461,17 +665,10 @@ const probeLighting=`
         travel=mix(travel,distance,weight);
       }
       float opaqueDistance=down>.02?travel:18.;
-      vec3 correction=offset-roadNormal*1.05+shift;
-      vec3 ground=normalize(direction*travel+correction);
-      vec3 horizon=normalize(direction*13.+correction);
-      vec3 lookup=mix(direction,horizon,.65*(1.-smoothstep(.025,.32,abs(down))));
-      lookup=mix(lookup,ground,smoothstep(.045,.32,down));
-      if(barrierLimits.w>0.){
-        float above=barrierLimits.w-dot(offset,roadNormal);
-        float distanceUp=above/max(.05,-down);
-        if(down<-.05)opaqueDistance=min(opaqueDistance,distanceUp);
-        float roof=smoothstep(.21,.49,-down)*(1.-smoothstep(12.,23.,distanceUp));
-        lookup=mix(lookup,normalize(direction*distanceUp+correction),roof);
+      vec3 overhead=vec3(0.),wall=vec3(0.);
+      if(barrierLimits.w>0.&&barrierLimits.w>heightAbove&&down<-.05){
+        overhead.x=(barrierLimits.w-heightAbove)/(-down);
+        opaqueDistance=min(opaqueDistance,overhead.x);
       }
       if(deckOrigin.w>0.&&direction.y>.1){
         vec2 sideways=vec2(-deckAxis.y,deckAxis.x);
@@ -512,83 +709,173 @@ const probeLighting=`
           edge=min(deckOrigin.w-along,deckAxis.z-abs(dot(local,sideways)));
           if(deckAxis.w>0.)edge=min(edge,along-deckAxis.w);
         }
-        vec3 hit=offset+direction*distanceUp;
         float contact=smoothstep(-.42,.18,edge)*smoothstep(.1,.4,direction.y);
         contact*=smoothstep(.1,1.,distanceUp)*(1.-smoothstep(16.,24.,distanceUp));
-        vec3 shiftEye=roadCenter-eye;
-        float weight=contact*(1.-smoothstep(6.,17.,length(shiftEye)));
-        if(weight>0.)lookup=mix(lookup,normalize(hit+shiftEye),weight);
+        contact*=smoothstep(-.16,0.,opaqueDistance-distanceUp);
+        overhead.yz=vec2(distanceUp,contact);
         opaqueDistance=min(opaqueDistance,max(.1,distanceUp)+(1.-contact)*18.);
       }
-      if(barrierFrame.w>0.){
-        float lateral=dot(direction.xz,barrierFrame.xy);
+      if(barrierFrame.w>0.&&abs(rate.y)>.02){
+        float lateral=rate.y;
         float side=sign(lateral);
-        float width=barrierFrame.w-side*(barrierFrame.z+dot(offset.xz,barrierFrame.xy));
+        float width=barrierFrame.w-side*(barrierFrame.z+start.y);
         float taper=side<0.?wallTaper.x:wallTaper.y;
-        vec2 forward=vec2(barrierFrame.y,-barrierFrame.x);
-        float lead=dot(offset.xz,forward),rate=dot(direction.xz,forward);
+        float lead=start.x,along=rate.x;
         float approach=abs(lateral);
         if(abs(taper)>.0001){
           mat2 rotation=mat2(1.,taper,-taper,1.)*inversesqrt(1.+taper*taper);
           vec2 gap=rotation*vec2(width,-lead);
-          vec2 velocity=rotation*vec2(approach,rate);
-          width=gap.x;lead=-gap.y;approach=velocity.x;rate=velocity.y;
+          vec2 velocity=rotation*vec2(approach,along);
+          width=gap.x;lead=-gap.y;approach=velocity.x;along=velocity.y;
         }
         float reach=width/max(.02,approach);
         float contact=smoothstep(.02,.12,approach);
         if(abs(roadBend)>.0001&&approach>.2&&width>.08){
           float across=side*barrierFrame.w;
           float curvature=side*roadBend/max(.25,1.-roadBend*across);
-          float linear=approach+curvature*(width*approach-lead*rate);
+          float linear=approach+curvature*(width*approach-lead*along);
           float constant=2.*width+curvature*(width*width+lead*lead);
           float discriminant=linear*linear-curvature*dot(direction.xz,direction.xz)*constant;
           float divisor=linear+sqrt(max(0.,discriminant));
           reach=constant/max(.02,divisor);
           contact=smoothstep(.001,.045,discriminant)*smoothstep(.02,.12,divisor);
         }
-        float height=(dot(offset,roadNormal)-down*reach)/max(.45,roadNormal.y);
+        // Evaluate the bank and vertical curvature at the post. Fade the
+        // fitted patch beyond its baseline instead of extrapolating a crest.
+        vec2 post=start+rate*reach;
+        float rise=post.x*(dot(post,pavementShape.xy)+pavementShape.z)*(1.-smoothstep(8.,15.,abs(post.x)));
+        float height=(heightAbove-down*reach-rise)/max(.45,roadNormal.y);
         float wallHeight=side<0.?barrierLimits.x:barrierLimits.y;
         float meshHeight=mix(wallHeight,barrierLimits.z,side<0.?fenceCoverage.x:fenceCoverage.y);
         float solid=1.-smoothstep(wallHeight-.12,wallHeight+.12,height);
-        if(reach>.01&&abs(lateral)>.02&&height>0.){
+        if(reach>.01&&abs(lateral)>.02&&height>0.&&solid*contact>.001){
           float coverage=solid*contact;
-          opaqueDistance=min(opaqueDistance,reach+(1.-coverage)*8.);
+          opaqueDistance=min(opaqueDistance,reach+(1.-coverage)*18.);
         }
         float mesh=1.-smoothstep(meshHeight-.25,meshHeight+.04,height);
         float confidence=smoothstep(.08,.5,width)*smoothstep(.2,.62,approach)*(1.-smoothstep(9.,16.,reach));
         confidence*=contact*smoothstep(.0,.23,height)*max(solid,.29*mesh);
         confidence*=smoothstep(-.16,0.,opaqueDistance-reach);
-        vec3 wall=normalize(direction*max(.1,reach)+correction);
-        lookup=mix(lookup,wall,confidence);
+        wall=vec3(max(.1,reach),confidence,0.);
       }
-      lookup=normalize(lookup);
-      float firstDepth,secondDepth;
-      vec4 first=trafficLookup(direction,offset,poses[0],opaqueDistance,firstDepth);
-      vec4 second=trafficLookup(direction,offset,poses[1],opaqueDistance,secondDepth);
+      float surface=down>.035&&travel==opaqueDistance?-opaqueDistance:opaqueDistance;
+      return mat3(vec3(down,travel,surface),overhead,wall);
+    }
+    ${facadeGLSL}
+    vec4 probeLookup(mat3 intersections,vec3 facade,vec3 direction,vec3 offset,vec3 shift,vec3 eye,float roughness,int begin,out float roadHit){
+      float down=intersections[0].x,travel=intersections[0].y,opaqueDistance=facade.z;
+      vec3 overhead=intersections[1],wall=intersections[2];
+      vec3 correction=offset-roadNormal*1.05+shift;
+      vec3 lookup=direction;
+      if(abs(down)<.32)lookup=mix(direction,normalize(direction*13.+correction),.65*(1.-smoothstep(.025,.32,abs(down))));
+      if(down>.045)lookup=mix(lookup,normalize(direction*travel+correction),smoothstep(.045,.32,down));
+      if(overhead.x>0.){
+        float roof=smoothstep(.21,.49,-down)*(1.-smoothstep(12.,23.,overhead.x));
+        lookup=mix(lookup,normalize(direction*overhead.x+correction),roof);
+      }
+      if(overhead.z>0.){
+        vec3 shiftEye=roadCenter-eye;
+        float weight=overhead.z*(1.-smoothstep(6.,17.,length(shiftEye)));
+        vec3 hit=offset+direction*overhead.y+shiftEye;
+        if(dot(hit,hit)>.000001)lookup=mix(lookup,normalize(hit),weight);
+      }
+      if(wall.y>0.)lookup=mix(lookup,normalize(direction*wall.x+correction),wall.y);
+      if(facade.y>0.){
+        vec3 eyeDelta=roadCenter-eye;
+        float weight=facade.y*(1.-smoothstep(7.,19.,length(eyeDelta)));
+        vec3 hit=offset+direction*facade.x+eyeDelta;
+        if(dot(hit,hit)>.000001)lookup=mix(lookup,normalize(hit),weight);
+      }
+      lookup=dot(lookup,lookup)<.000001?direction:normalize(lookup);
+      float firstDepth=18.,secondDepth=18.;
+      vec4 first=vec4(0.),second=vec4(0.);
+      int count=probeTraffic[begin+trafficStride].w>=.5?2:int(probeTraffic[begin].w>=.5);
+      for(int car=0;car<count;car++){
+        float depth;
+        vec4 hit=trafficLookup(direction,offset,begin+car*trafficStride,opaqueDistance,depth);
+        if(car==0){first=hit;firstDepth=depth;}
+        else{second=hit;secondDepth=depth;}
+      }
       vec4 nearHit=firstDepth<secondDepth?first:second;
       vec4 farHit=firstDepth<secondDepth?second:first;
+      roadHit=(-intersections[0].z==opaqueDistance&&max(nearHit.w,farHit.w)<.01)?travel:0.;
       lookup=mix(lookup,farHit.xyz,farHit.w);
-      lookup=normalize(mix(lookup,nearHit.xyz,nearHit.w));
-      float footprint=probeResolution*.5*max(length(dFdx(lookup)),length(dFdy(lookup)));
-      float level=log2(max(footprint,1.+roughness*roughness*probeResolution));
+      lookup=mix(lookup,nearHit.xyz,nearHit.w);
+      lookup=dot(lookup,lookup)<.000001?direction:normalize(lookup);
+      // A cube texel subtends m^3 times the solid angle at the centre of
+      // a face, where m is the largest component of the unit direction.
+      // Keep both the reflection cone and its screen footprint continuous
+      // when a roof highlight rotates across a cube edge or corner.
+      vec3 axis=abs(lookup);
+      float major=max(axis.x,max(axis.y,axis.z));
+      float density=probeResolution*inversesqrt(major*major*major);
+      vec3 dx=dFdx(lookup),dy=dFdy(lookup);
+      float footprint=.5*density*sqrt(max(dot(dx,dx),dot(dy,dy)));
+      // Map the road area subtended by the paint cone back to the probe's
+      // solid angle. Nearby contact patches can be much sharper than the
+      // horizon. Keep the derivative floor for moving subpixel highlights.
+      float cone=1.;
+      if(roadHit>0.&&roadHit<15.){
+        vec3 hit=direction*roadHit+correction;
+        float invRange=inversesqrt(max(.01,dot(hit,hit)));
+        float cosine=clamp(-dot(hit,roadNormal)*invRange,0.,1.);
+        float width=roadHit*invRange*sqrt(cosine/max(.045,down));
+        float weight=smoothstep(.045,.32,down)*(1.-smoothstep(8.,15.,roadHit));
+        cone=mix(1.,clamp(width,.18,1.8),weight);
+      }
+      float level=log2(max(footprint,1.+roughness*roughness*density*cone));
       return vec4(lookup,level);
     }
     vec4 localRadiance(vec3 direction,float roughness){
       vec3 offset=(cameraPosition-roadCenter)-vViewPosition*mat3(viewMatrix);
-      vec4 current=probeLookup(direction,offset,afterShift,latestEye,roughness,trafficAfter);
-      vec3 local=textureLod(probeAfter,current.xyz,current.w).rgb;
-      #ifndef PROBE_SNAPSHOT
-      if(probeMix<1.){
-        vec4 prior=probeLookup(direction,offset,beforeShift,previousEye,roughness,trafficBefore);
-        local=mix(textureLod(probeBefore,prior.xyz,prior.w).rgb,local,probeMix);
+      mat3 intersections=probeGeometry(direction,offset);
+      vec3 facade=probeFacade(direction,offset,intersections);
+      vec3 local=vec3(0.);
+      float newRoad=0.,oldRoad=0.;
+      // The bounds are uniform across the draw. Derivatives include the
+      // same neighbours in both captures. Keep sampler selection explicit
+      // because GLSL ES 3.0 cannot index a sampler array with a loop variable.
+      #ifdef PROBE_SNAPSHOT
+        int fromCapture=0,toCapture=1;
+      #else
+        int fromCapture=probeMix>0.?0:1,toCapture=probeMix<1.?2:1;
+      #endif
+      for(int frame=fromCapture;frame<toCapture;frame++){
+        bool recent=frame==0;
+        vec3 shift=recent?afterShift:beforeShift;
+        vec3 eye=recent?latestEye:previousEye;
+        float road;
+        vec4 samplePoint=probeLookup(intersections,facade,direction,offset,shift,eye,roughness,frame*2*trafficStride,road);
+        if(recent){
+          newRoad=road;
+          local=textureLod(probeAfter,samplePoint.xyz,samplePoint.w).rgb;
+        }
+        #ifndef PROBE_SNAPSHOT
+        else{
+          oldRoad=road;
+          local=mix(textureLod(probeBefore,samplePoint.xyz,samplePoint.w).rgb,local,probeMix);
+        }
+        #endif
       }
+      #ifdef PAINT_CONTACT
+        float coverage=mix(step(.01,oldRoad),step(.01,newRoad),probeMix);
+        local*=groundVisibility(offset,direction,roughness,max(oldRoad,newRoad),coverage);
+      #endif
+      #ifdef PHOTO_TRIANGLES
+      local=photoRadiance(local,direction,offset,roughness,probeAfter,probeResolution);
       #endif
       vec3 sky=textureCubeUV(envMap,envMapRotation*direction,roughness).rgb;
       float weight=.94*(1.-smoothstep(.24,.6,roughness));
       return vec4(mix(sky,local*(1.06/max(.05,envMapIntensity)),weight),1.);
     }
   #endif
-`+T.ShaderChunk.envmap_physical_pars_fragment.replace('textureCubeUV( envMap, envMapRotation * reflectVec, roughness )','localRadiance( reflectVec, roughness )')
+`+T.ShaderChunk.envmap_physical_pars_fragment
+  .replace('textureCubeUV( envMap, envMapRotation * reflectVec, roughness )','localRadiance( reflectVec, roughness )')
+  .replace('return PI * envMapColor.rgb * envMapIntensity;',`
+    #ifdef DRIVE_BOUNCE
+      envMapColor.rgb=driveIrradiance(envMapColor.rgb,worldNormal);
+    #endif
+    return PI * envMapColor.rgb * envMapIntensity;`)
 
 const probeCallbacks=new WeakMap()
 const roadCaptures=new WeakMap()
@@ -608,11 +895,42 @@ function slabThickness(id,depth){
 
 function trafficPose(){
   return {center:new T.Vector4(0,0,0,0),samplePosition:new T.Vector4(),localFrame:new T.Quaternion(),captured:new T.Quaternion(),
+    clipMin:new T.Vector4(),clipMax:new T.Vector4(),crown:crownVectors(),
     low:new T.Vector4(),high:new T.Vector4(),sumLow:new T.Vector4(),sumHigh:new T.Vector4(),diffLow:new T.Vector4(),diffHigh:new T.Vector4(),
     hubs:Array.from({length:4},()=>new T.Vector4(0,0,0,0)),axes:Array.from({length:4},()=>new T.Vector4()),wing:new T.Vector4(0,0,0,0),
     origin:new T.Vector3(),rival:null,envelope:null,steering:new T.Vector4(),rideHeight:new T.Vector4(),discPower:new T.Vector4(),
     camber:new T.Vector4(),collapse:new T.Vector4(),rimDamage:new T.Vector4(),wheelDirt:new T.Vector4(),
     wheelWater:new T.Vector4(),rainGrooves:new T.Vector4(),treadWear:new T.Vector4(),brakeDust:new T.Vector4()}
+}
+
+// Broad phase for either probe. The paint box alone would discard the
+// exposed wheels of open-wheel cars and elevated rear wings. Keep this in
+// body coordinates so a moving rival only needs a rigid transform per frame.
+function componentBounds(pose,floor,thickness){
+  const {low,high,clipMin,clipMax,wing,hubs,axes}=pose
+  clipMin.set(Math.min(low.x,-floor.x),Math.min(low.y,floor.w),Math.min(low.z,floor.z-floor.y),0)
+  clipMax.set(Math.max(high.x,floor.x),Math.max(high.y,floor.w+thickness),Math.max(high.z,floor.z+floor.y),0)
+  if(wing.w>0){
+    const span=wing.z%4096/2048,radius=Math.floor(wing.w/4096)%1024*.001+.065
+    clipMin.x=Math.min(clipMin.x,-span);clipMax.x=Math.max(clipMax.x,span)
+    clipMin.y=Math.min(clipMin.y,wing.x-radius);clipMax.y=Math.max(clipMax.y,wing.x+radius)
+    clipMin.z=Math.min(clipMin.z,wing.y-radius);clipMax.z=Math.max(clipMax.z,wing.y+radius)
+  }
+  for(let i=0;i<4;i++){
+    const hub=hubs[i]
+    if(!hub.w)continue
+    // Include hidden wheels. Their arches still cut the body silhouette.
+    clipMax.w=i+1
+    const code=Math.abs(hub.w),radius=code>1?code%4096/4096:code
+    const half=-axes[i].w%2048/4096+Math.floor(code/262144)*.0005
+    const bound=Math.hypot(radius,half)
+    // A hidden wheel keeps its cutout, even if all four tyres detach.
+    clipMin.w=Math.max(clipMin.w,hub.y+bound+.085,2*radius+.066)
+    if(hub.w<0)continue
+    clipMin.x=Math.min(clipMin.x,hub.x-bound);clipMax.x=Math.max(clipMax.x,hub.x+bound)
+    clipMin.y=Math.min(clipMin.y,hub.y-bound);clipMax.y=Math.max(clipMax.y,hub.y+bound)
+    clipMin.z=Math.min(clipMin.z,hub.z-bound);clipMax.z=Math.max(clipMax.z,hub.z+bound)
+  }
 }
 
 function componentMotion(pose,ahead,end,store=false,across=0){
@@ -628,7 +946,12 @@ function componentMotion(pose,ahead,end,store=false,across=0){
       Math.abs(hinge.rotation.x-pose.wingAngle)>.12||Math.abs(hinge.position.y-pose.wingHeight)>.045))return true
   }
   for(let index=0;index<hull.wheels.length;index++){
-    const {axle,brake,rotor,tread}=hull.wheels[index],pivot=axle.parent
+    const {axle,pivot,brake,rotor,tread}=hull.wheels[index]
+    if(!wheelMounted(hull.wheels[index],hull.rig.root)){
+      if(!store&&pose.hubs[index].w!==0)return true
+      continue
+    }
+    if(!store&&pose.hubs[index].w===0)return true
     const power=rotor&&brake.visible&&brake.material.visible?brake.material.emissive.r:0
     const collapse=tread?.footprint?.value.z??0
     const damage=tread?.beadDamage?.value??0,dirt=tread?.dirt?.value??0
@@ -724,6 +1047,8 @@ function localRoadShape(target,shape,path,progress,bend,left,right,lateral,norma
 }
 
 export function paintProbe(renderer,rig,quality,opponents=[]){
+  const native=renderer.isWebGPURenderer?renderer.nativeReflections:null
+  const useCrown=Boolean(native)||renderer.capabilities?.maxFragmentUniforms>=256
   const resolution=quality>=2?256:128
   const targets=[],camera=new T.CubeCamera(.32,420,null),last=new T.Vector3(),lastNormal=new T.Vector3()
   const previousPosition=new T.Vector3(),frameNormal=new T.Vector3()
@@ -734,31 +1059,60 @@ export function paintProbe(renderer,rig,quality,opponents=[]){
   const alignment={},angles=new T.Euler(),basis=new T.Matrix4(),orientation=new T.Quaternion(),lean=new T.Quaternion(),lift=new T.Vector3()
   const wheelFrame=new T.Matrix4(),wheelAxis=new T.Vector3()
   const surfaces=new Map()
+  const buildings=buildingRays()
+  const weather=reflectionWeather()
+  const bounce=useCrown&&quality>=2?driveLight(rig,opponents):null
+  const contact=useCrown&&quality>=2?paintContact(rig.root):null
   const uniforms={probeBefore:{value:null},probeAfter:{value:null},probeMix:{value:1},probeResolution:{value:resolution},
+    ...bounce?.uniforms,
+    ...contact?.uniforms,
+    facadeBoxes:{value:buildings.vectors},rayPressure:{value:0},
     roadCenter:{value:new T.Vector3()},roadNormal:{value:new T.Vector3()},barrierFrame:{value:new T.Vector4()},
     deckOrigin:{value:deckOrigin},deckAxis:{value:deckAxis},deckShape:{value:deckShape},previousEye:{value:new T.Vector3()},latestEye:{value:new T.Vector3()},
     barrierLimits:{value:new T.Vector4(1.02,1.02,4.54,0)},fenceCoverage:{value:new T.Vector2(1,1)},roadBend:{value:0},wallTaper:{value:new T.Vector2()},pavementShape:{value:new T.Vector3()},
     trafficBefore:{value:[trafficPose(),trafficPose()]},trafficAfter:{value:[trafficPose(),trafficPose()]},trafficSize:{value:new T.Vector3()},
     beforeShift:{value:new T.Vector3()},afterShift:{value:new T.Vector3()}}
-  let timestamp=-Infinity,lastUpdate=-Infinity,duration=1,activeIndex=-1,disposed=false,covered=null,lastClock=null
-  let lastClearance=Infinity,captureClock=null,snapshot=false
+  if(!native){
+    const latest=uniforms.trafficAfter.value,earlier=uniforms.trafficBefore.value
+    const normal=probeRows(latest,earlier,useCrown),swapped=probeRows(earlier,latest,useCrown)
+    uniforms.probeTraffic={get value(){return uniforms.trafficAfter.value===latest?normal:swapped}}
+  }
+  let timestamp=-Infinity,blendStart=-Infinity,lastUpdate=-Infinity,duration=1,activeIndex=-1,disposed=false,covered=null,lastClock=null
+  let lastClearance=Infinity,captureClock=null,snapshot=false,captureReset=null
+  let captureCost=0
+  // Only overwrite an idle cube. The sampled HDR cube and its pose stay
+  // untouched until all six faces share one eye and complete mip chain.
+  const partial={position:new T.Vector3(),normal:new T.Vector3(),time:-Infinity,cost:0}
+  let nativeLayer=null
   const capture={renderer,scene:null,clock:null,uniforms,current:uniforms.latestEye.value,prior:uniforms.previousEye.value}
   function invalidate(){
+    partial.time=-Infinity
     timestamp=-Infinity
     if(roadCaptures.get(rig)===capture)roadCaptures.delete(rig)
   }
   function loseContext(){
     invalidate()
+    bounce?.release()
     for(const target of targets)target.dispose()
   }
   function restoreContext(){
     invalidate()
     for(const target of targets)target.texture.type=reflectionType(renderer)
   }
-  renderer.domElement.addEventListener('webglcontextlost',loseContext)
-  renderer.domElement.addEventListener('webglcontextrestored',restoreContext)
+  if(!native){
+    renderer.domElement.addEventListener('webglcontextlost',loseContext)
+    renderer.domElement.addEventListener('webglcontextrestored',restoreContext)
+  }
   function attach(surface){
     const attached=surfaces.get(surface)
+    if(native){
+      if(attached&&surface.nativePaintProbe===attached.inject)return
+      const inject=nativeLayer??=native.paintProbe(renderer,uniforms,probeTarget(0),probeTarget(1))
+      surfaces.set(surface,{inject})
+      surface.nativePaintProbe=inject
+      surface.needsUpdate=true
+      return
+    }
     if(attached&&surface.onBeforeCompile===attached.inject)return
     restoreProbe(surface)
     const compile=surface.onBeforeCompile,key=surface.customProgramCacheKey,cache=key.call(surface)
@@ -774,22 +1128,60 @@ export function paintProbe(renderer,rig,quality,opponents=[]){
       if(!layer.active)return
       Object.assign(shader.uniforms,uniforms)
       if(layer.snapshot)shader.defines={...shader.defines,PROBE_SNAPSHOT:1}
-      shader.fragmentShader=shader.fragmentShader.replace('#include <envmap_physical_pars_fragment>',probeLighting)
+      if(useCrown)shader.defines={...shader.defines,PROBE_CROWN:1}
+      if(bounce&&!layer.snapshot)shader.defines={...shader.defines,DRIVE_BOUNCE:1}
+      if(contact&&!layer.snapshot)shader.defines={...shader.defines,PAINT_CONTACT:1}
+      // r170 can reuse the program on the next visit to photography without
+      // running this hook again. Resolve the active texture at draw time.
+      if(photoField(surface))shader.defines={...shader.defines,PHOTO_TRIANGLES:1}
+      shader.uniforms.photoField={get value(){return photoField(surface)?.texture}}
+      shader.uniforms.photoClip={get value(){return photoField(surface)?.clip}}
+      shader.uniforms.photoFrame={get value(){return photoField(surface)?.frame}}
+      shader.uniforms.probeLayers={value:surface.clearcoat>0?2:1}
+      shader.fragmentShader=shader.fragmentShader
+        .replace('#include <envmap_physical_pars_fragment>',probeLighting)
+        .replace('#include <lights_fragment_maps>',probeMaps)
     }
-    layer.signature=cache+(snapshot?'-photo-probe-v11':'-local-probe-v11')
-    layer.cacheKey=()=>layer.active?layer.signature:cache
+    layer.signature=cache+(snapshot?'-photo-probe-v17':'-local-probe-v17')+(useCrown?'-crown':'')+(bounce&&!snapshot?'-gi':'')+(contact&&!snapshot?'-contact':'')
+    layer.cacheKey=()=>layer.active?layer.signature+(photoField(surface)?'-photo-bvh':''):cache
     probeCallbacks.set(layer.inject,layer)
     surface.onBeforeCompile=layer.inject
     surface.customProgramCacheKey=layer.cacheKey
     surface.needsUpdate=true
   }
+  function attachFinish(){
+    for(const surface of rig.finish)if(!surface.envMap)attach(surface)
+  }
+  function prepare(settings){
+    if(disposed||activeIndex>=0||(settings?.quality??renderer.getPixelRatio())<2)return
+    snapshot=false
+    attachFinish()
+    for(const opponent of opponents){
+      const hull=probeEnvelope(opponent)
+      if(hull&&useCrown&&reflectionPressure(settings)<1.5)hull.crown??=fitCrown(hull)
+    }
+  }
   function sampleShift(shift,capture){
     shift.subVectors(uniforms.roadCenter.value,capture).projectOnPlane(uniforms.roadNormal.value)
     shift.multiplyScalar(1/Math.sqrt(1+shift.lengthSq()/6.25))
   }
+  function probeTarget(index){
+    if(native)return targets[index]??=native.probeTarget(renderer,resolution)
+    return targets[index]??=new T.WebGLCubeRenderTarget(resolution,{
+      type:reflectionType(renderer),generateMipmaps:true,minFilter:T.LinearMipmapLinearFilter
+    })
+  }
   function rivalOffset(road,side,position){
     relative.set(road.x+road.rx*side,road.y+.008-road.bank*side,road.z+road.rz*side).sub(position)
     return Math.abs(relative.dot(frameNormal))<2
+  }
+  function nearTraffic(sim,position){
+    if(!sim.rivals?.length)return false
+    for(const {road,side} of sim.rivals){
+      if(!road||!Number.isFinite(side))continue
+      if(rivalOffset(road,side,position)&&relative.lengthSq()<144)return true
+    }
+    return false
   }
   function trackRival(rivals,pose,position,store=false){
     const rival=pose.rival
@@ -824,12 +1216,26 @@ export function paintProbe(renderer,rig,quality,opponents=[]){
       orientation.multiply(lean)
     }
     if(store){
-      const hull=trafficEnvelope(model,pose.wing)
+      // The main view and all six probe faces already share world matrices.
+      // Preview rigs outside that scene still need a standalone update.
+      if(model?.root&&model.root.parent!==capture.scene)model.root.updateMatrixWorld(true)
+      const hull=probeEnvelope(model,pose.wing)
       pose.envelope=hull
       let normal=0
       if(hull){
         componentMotion(pose,0,0,true)
         for(const field of ['low','high','sumLow','sumHigh','diffLow','diffHigh'])pose[field].copy(hull[field])
+        if(useCrown){
+          // Keep each cubemap paired with the geometry that was visible at
+          // capture. Damage can replace the next envelope during a blend.
+          if(uniforms.rayPressure.value<1.5)hull.crown??=fitCrown(hull)
+          for(let i=0;i<4;i++){
+            if(hull.crown)pose.crown[i].copy(hull.crown[i])
+            else pose.crown[i].setScalar(0)
+          }
+        }
+        // All poses refer to the same instant as the cubemap. Probe capture
+        // has already propagated the scene's matrices for all six views.
         const floor=hull.tray.floor
         pose.low.w=Math.round(floor.x*2000)+4096*Math.round(floor.y*1000)
         pose.high.w=2048+Math.round(floor.z*2000)+4096*Math.round(floor.w*10000)
@@ -837,7 +1243,7 @@ export function paintProbe(renderer,rig,quality,opponents=[]){
         normal=carrierCode(wheelAxis.setFromMatrixColumn(hull.rig.root.matrixWorld,1).transformDirection(basis))
         for(let index=0;index<4;index++){
           const wheel=hull.wheels[index],hub=pose.hubs[index]
-          if(!wheel){hub.w=0;continue}
+          if(!wheel||!wheelMounted(wheel,hull.rig.root)){hub.w=0;continue}
           wheelFrame.multiplyMatrices(basis,wheel.axle.matrixWorld)
           wheelAxis.setFromMatrixColumn(wheelFrame,0).normalize()
           const section=Math.round(wheel.halfWidth*4096)+2048*Math.round(wheel.rim*10000)
@@ -845,6 +1251,7 @@ export function paintProbe(renderer,rig,quality,opponents=[]){
           const coordinates=wheelFrame.elements
           hub.set(coordinates[12],coordinates[13],coordinates[14],wheel.axle.parent.visible&&wheel.axle.visible?rollingProfile(wheel):-wheel.radius)
         }
+        componentBounds(pose,floor,hull.tray.thickness)
       }
       pose.origin.copy(relative)
       pose.captured.copy(orientation)
@@ -857,12 +1264,12 @@ export function paintProbe(renderer,rig,quality,opponents=[]){
       orientation.slerp(pose.captured,fade)
     }
     pose.localFrame.copy(orientation).conjugate()
-    pose.center.set(relative.x,relative.y,relative.z,pose.envelope?2+Math.round(pose.envelope.tray.thickness*10000):1)
+    const classification=pose.envelope?2+Math.round((pose.envelope.tray?.thickness??0)*10000):1
+    pose.center.set(relative.x,relative.y,relative.z,classification)
   }
   function trafficChanged(sim,position,store=false){
     const rivals=sim?.rivals
     const count=rivals?.length??0
-    const formula=sim?.car?.type==='F'
     let closest=64,second=64
     const [primary,secondary]=uniforms.trafficAfter.value
     if(store){
@@ -883,7 +1290,8 @@ export function paintProbe(renderer,rig,quality,opponents=[]){
         else if(lastSample?.nearby)return true
         continue
       }
-      const tailLit=formula?Boolean(wheels?.[0]?.wetTyre&&sim.clock%.5<.18):braking
+      const car=rivals[index].car??sim.car,formula=car?.type==='F'
+      const tailLit=formula?wetTyreFlash(wheels,sim.clock):braking
       const sameDeck=rivalOffset(road,side,position)
       const distance=relative.lengthSq()
       const nearby=distance<64&&sameDeck
@@ -918,7 +1326,7 @@ export function paintProbe(renderer,rig,quality,opponents=[]){
         sample.rightHead=lampPower(damage,1,true)
       }else if(nearby||lastSample?.nearby){
         if(!lastSample||lastSample.sameDeck!==sameDeck||lastSample.offset.distanceToSquared(relative)>1.15**2)return true
-        const end=(sim.car?.length??4.4)*.5
+        const end=(car?.length??4.4)*.5
         const turn=2*end*Math.sin((yaw-lastSample.yaw)*.5)
         if(Math.abs(turn)>.48)return true
         const damaged=damage?.total||lastSample.damaged
@@ -950,19 +1358,21 @@ export function paintProbe(renderer,rig,quality,opponents=[]){
   }
   function update(scene,force=false,sim=null){
     if(disposed)return
-    const now=performance.now(),position=rig.root.position
-    const detailed=renderer.getPixelRatio()>=2
+    // The race clock stops on the grid, in the pause menu and in photo mode.
+    // Age both the capture and its blend only while the simulation advances.
+    const raceClock=typeof sim?.started==='boolean'&&Number.isFinite(sim.clock)
+    const now=raceClock?sim.clock*1000:performance.now(),position=rig.root.position
+    const detailed=(sim?.settings?.quality??renderer.getPixelRatio())>=2
     if(!detailed&&!force){
-      if(activeIndex>=0)release()
+      if(activeIndex>=0||surfaces.size)release()
       return
     }
     const singleFrame=!detailed
-    if(activeIndex>=0&&snapshot!==singleFrame)release()
+    if((activeIndex>=0||surfaces.size)&&snapshot!==singleFrame)release()
     snapshot=singleFrame
-    if(activeIndex>=0)for(const surface of rig.finish)if(!surface.envMap)attach(surface)
-    const elapsed=now-timestamp,distance=position.distanceTo(last)
-    const resumed=now-lastUpdate>650&&elapsed>650
-    const first=activeIndex<0,reset=first||force||resumed||distance>54||elapsed>2600
+    if(activeIndex>=0)attachFinish()
+    const distance=position.distanceTo(last)
+    const first=activeIndex<0
     const road=sim?.road
     const section=sim?.path?.track&&sim.path.get&&Number.isFinite(sim.progress)?coveredSection(sim.path.track,sim.progress):null
     if(section!==deckSection||deckPath!==sim?.path){
@@ -1001,18 +1411,43 @@ export function paintProbe(renderer,rig,quality,opponents=[]){
     const deckNear=deckOrigin.w>0&&distance>5&&Math.abs(deckEast*deckAxis.x+deckSouth*deckAxis.y)<deckOrigin.w+8&&
       Math.abs(deckSouth*deckAxis.x-deckEast*deckAxis.y)<deckAxis.z+3
     const crossing=tunnel!==null&&covered!==null&&covered!==tunnel
+    const elapsed=now-timestamp
+    const resumed=now-lastUpdate>650&&elapsed>650
+    const invalid=first||force||timestamp===-Infinity||capture.scene!==scene||captureReset!==sim?.resetSerial||now<lastUpdate
+    const reset=invalid||resumed||distance>54||elapsed>2600
     const frozen=lastClock!==null&&lastClock===sim?.clock&&position.distanceToSquared(uniforms.roadCenter.value)<1e-8&&frameNormal.dot(uniforms.roadNormal.value)>.999999
     capture.clock=sim?.clock
-    if(!first&&!force&&timestamp!==-Infinity&&frozen&&!crossing)return
+    const pressure=force?0:reflectionPressure(sim?.settings)
+    contact?.update(pressure,force||singleFrame)
+    if(!invalid&&frozen&&!crossing&&pressure===uniforms.rayPressure.value)return
+    // Refresh world instances before dispatching a new lighting pose. The
+    // same frame may replace an LOD batch or rebuild a crossing on reset.
+    buildings.update(scene,position,reset,pressure,now)
+    if(bounce){
+      if(force)bounce.park()
+      else if(singleFrame)bounce.release()
+      else bounce.update(scene,sim,reset||crossing,pressure,tunnel,
+        nearDeckShadow(scene.userData.sun,position,deckOrigin,deckAxis,deckShape))
+    }
     lastClock=sim?.clock??null;lastUpdate=now
     uniforms.roadCenter.value.copy(position)
+    uniforms.rayPressure.value=pressure
     uniforms.roadNormal.value.copy(frameNormal)
-    uniforms.probeMix.value=T.MathUtils.smoothstep(elapsed,0,duration)
+    uniforms.probeMix.value=T.MathUtils.smoothstep(now-blendStart,0,duration)
     for(const pose of uniforms.trafficAfter.value)trackRival(sim?.rivals,pose,position)
     if(uniforms.probeMix.value<1)for(const pose of uniforms.trafficBefore.value)trackRival(sim?.rivals,pose,position)
-    const nearbyChange=elapsed>=240&&trafficChanged(sim,position)
-    const interval=crossing?95:deckNear?150:nearWall?210:nearbyChange?240:320
-    if(!reset&&(elapsed<interval||(!crossing&&!deckNear&&!nearWall&&!nearbyChange&&distance<7&&tilt>.998&&elapsed<1500))){
+    const nearbyInterval=240+pressure*25
+    const nearbyChange=elapsed>=nearbyInterval&&trafficChanged(sim,position)
+    const delay=pressure?pressure*75*(1-T.MathUtils.smoothstep(distance,22,42)):0
+    const interval=crossing?95:deckNear?150:nearWall?210:nearbyChange?nearbyInterval:320+delay
+    // On CPU-bound devices six WebGPU submissions can consume a full frame.
+    // Let the prior cubemap's live parallax cover short, nearly level motion.
+    // Always refresh at track transitions, large moves or after a reset.
+    const timed=native&&raceClock&&sim.started&&!force&&detailed
+    const defer=timed&&!crossing&&!deckNear&&!nearWall&&tilt>.998&&distance<18&&
+      elapsed<Math.min(nearbyChange?365:540,captureCost*6)
+    const pendingFaces=partial.time!==-Infinity
+    if(!reset&&!pendingFaces&&(defer||elapsed<interval||(!crossing&&!deckNear&&!nearWall&&!nearbyChange&&distance<7+pressure&&tilt>.998&&elapsed<1500+pressure*140))){
       sampleShift(uniforms.afterShift.value,last)
       if(uniforms.probeMix.value<1)sampleShift(uniforms.beforeShift.value,previousPosition)
       return
@@ -1021,23 +1456,54 @@ export function paintProbe(renderer,rig,quality,opponents=[]){
     const expectedTravel=travelTime*Math.abs(sim?.speed??0)
     const fastTravel=travelTime>0&&travelTime<.65&&distance<54&&Math.abs(distance-expectedTravel)<distance*.18
     const blend=!reset&&detailed&&tilt>.9945&&(distance<28||fastTravel)
+    // On slower devices, submit three faces per frame on the open track.
+    // Keep all faces synchronous for a cut, nearby moving geometry or an
+    // abrupt lighting change. Abort an interrupted capture without showing it.
+    const stagger=timed&&Number.isFinite(sim.speed)&&blend&&uniforms.probeMix.value===1&&!crossing&&!section&&!nearbyChange&&
+      clearance>=4.8&&tilt>.998&&(pendingFaces||captureCost>4)&&!nearTraffic(sim,position)
+    const finish=stagger&&pendingFaces&&now-partial.time<=65&&position.distanceToSquared(partial.position)<16&&
+      partial.normal.dot(frameNormal)>.9999
+    const begin=stagger&&!pendingFaces
+    const omitRain=finish?partial.omitRain:pressure>=1.5&&!force
+    const capturedAt=finish?partial.time:now
+    partial.time=-Infinity
     const index=blend?1-activeIndex:Math.max(0,activeIndex)
-    const target=targets[index]??=new T.WebGLCubeRenderTarget(resolution,{
-      type:reflectionType(renderer),generateMipmaps:true,minFilter:T.LinearMipmapLinearFilter
-    })
+    const target=probeTarget(index)
     const active=renderer.shadowMap.autoUpdate,pending=renderer.shadowMap.needsUpdate,visible=rig.root.visible,xr=renderer.xr.enabled
     const previous=renderer.getRenderTarget(),face=renderer.getActiveCubeFace(),level=renderer.getActiveMipmapLevel()
     camera.renderTarget=target
-    camera.position.copy(position).addScaledVector(uniforms.roadNormal.value,1.05)
+    const samplePosition=finish?partial.position:position,sampleNormal=finish?partial.normal:frameNormal
+    camera.position.copy(samplePosition).addScaledVector(sampleNormal,1.05)
+    photoProbeNormal(rig,uniforms.roadNormal.value,uniforms)
     rig.root.visible=false;renderer.shadowMap.autoUpdate=false;renderer.shadowMap.needsUpdate=false
     const autoWorld=scene.matrixWorldAutoUpdate
     try{
+      if(omitRain)weather.hide(scene)
+      // Allocate both sides of the blend while loading. The first transition
+      // on track can then reuse six framebuffers and their depth buffers.
+      if(detailed&&!force&&sim?.started===false&&timestamp===-Infinity){
+        renderer.initRenderTarget?.(probeTarget(1-index))
+      }
       if(autoWorld){scene.updateMatrixWorld();scene.matrixWorldAutoUpdate=false}
-      camera.update(renderer,scene)
+      if(native){
+        const start=performance.now()
+        native.captureProbe(renderer,scene,camera,finish?3:0,begin?3:6)
+        if(timed){
+          const cost=Math.min(90,performance.now()-start+(finish?partial.cost:0))
+          if(begin){
+            partial.position.copy(position);partial.normal.copy(frameNormal)
+            partial.time=now;partial.cost=cost;partial.omitRain=omitRain
+            sampleShift(uniforms.afterShift.value,last)
+            return
+          }
+          captureCost=captureCost?T.MathUtils.lerp(captureCost,cost,.35):cost
+        }
+      }else camera.update(renderer,scene)
     }catch(error){
       invalidate()
       throw error
     }finally{
+      weather.restore()
       scene.matrixWorldAutoUpdate=autoWorld
       target.texture.generateMipmaps=true
       renderer.setRenderTarget(previous,face,level)
@@ -1050,26 +1516,34 @@ export function paintProbe(renderer,rig,quality,opponents=[]){
     capture.current.copy(camera.position)
     roadCaptures.set(rig,capture)
     const motion=T.MathUtils.smoothstep(distance,1.25,28)
-    duration=blend?T.MathUtils.lerp(T.MathUtils.clamp(elapsed*.6,135,245),45,motion):1
+    duration=blend?T.MathUtils.lerp(T.MathUtils.clamp(elapsed*.6,135,245),78,motion):1
     if(nearbyChange)duration=Math.min(duration,90)
     if(crossing)duration=Math.min(duration,68)
     if(deckNear)duration=Math.min(duration,55)
     uniforms.probeMix.value=blend?0:1
     previousPosition.copy(last)
     if(blend)sampleShift(uniforms.beforeShift.value,previousPosition)
-    uniforms.afterShift.value.set(0,0,0)
-    activeIndex=index;covered=tunnel;lastClearance=clearance;captureClock=lastClock
+    if(finish)sampleShift(uniforms.afterShift.value,samplePosition)
+    else uniforms.afterShift.value.set(0,0,0)
+    activeIndex=index;covered=tunnel;lastClearance=clearance;captureClock=finish?capturedAt*.001:lastClock
+    captureReset=sim?.resetSerial
     if(blend){
       const next=uniforms.trafficBefore.value
       uniforms.trafficBefore.value=uniforms.trafficAfter.value
       uniforms.trafficAfter.value=next
     }
     trafficChanged(sim,position,true)
-    last.copy(position);lastNormal.copy(uniforms.roadNormal.value);timestamp=performance.now()
-    if(first)for(const surface of rig.finish)if(!surface.envMap)attach(surface)
+    last.copy(samplePosition);lastNormal.copy(sampleNormal);timestamp=raceClock?capturedAt:performance.now()
+    // Cadence follows the eye pose. Start the visible blend only when the
+    // last face and the mip chain have been published. A slow first batch
+    // must never consume most of the transition while its cube is hidden.
+    blendStart=finish?now:timestamp
+    if(first)attachFinish()
   }
   function release(){
     invalidate()
+    buildings.release()
+    bounce?.release()
     capture.scene=null
     deckSection=deckPath=null;deckOrigin.w=0
     for(const capture of [uniforms.trafficBefore,uniforms.trafficAfter])for(const pose of capture.value){
@@ -1077,31 +1551,47 @@ export function paintProbe(renderer,rig,quality,opponents=[]){
       pose.center.w=0
     }
     for(const [surface,layer] of surfaces){
+      if(native&&surface.nativePaintProbe===layer.inject)delete surface.nativePaintProbe
       layer.active=false
       surface.dispose();surface.needsUpdate=true
     }
-    for(const surface of rig.finish)restoreProbe(surface)
+    if(!native)for(const surface of rig.finish)restoreProbe(surface)
     surfaces.clear()
+    nativeLayer=null
     uniforms.probeBefore.value=uniforms.probeAfter.value=camera.renderTarget=null
     for(const target of targets)target.dispose()
     traffic.length=0;targets.length=0;activeIndex=-1;timestamp=-Infinity;covered=null;lastClock=captureClock=null;lastClearance=Infinity
+    captureCost=0
   }
-  return {update,dispose(){
+  return {prepare,update,driveLightStatus:()=>bounce?.status(),dispose(){
     if(disposed)return
-    renderer.domElement.removeEventListener('webglcontextlost',loseContext)
-    renderer.domElement.removeEventListener('webglcontextrestored',restoreContext)
+    if(!native){
+      renderer.domElement.removeEventListener('webglcontextlost',loseContext)
+      renderer.domElement.removeEventListener('webglcontextrestored',restoreContext)
+    }
     release();opponents=[];disposed=true
   }}
 }
 
-export function rainReflections(renderer,vehicles=[],path=null,roadReflections=true){
-  if(path)wetFinish(vehicles,true)
+export function rainReflections(renderer,vehicles=[],path=null,roadReflections=true,fastReflections=false,settings=null,compileVehicles=0){
+  const compileOnly=compileVehicles>0
+  if(compileOnly&&!roadReflections)return {compile(){},dispose(){}}
+  if(path&&!compileOnly)wetFinish(vehicles,true)
   let disposed=false
   function updateFinish(clock,progress,speed,sim){
     roadWakes.get(path)?.update(clock,sim)
     if(vehicles.length&&path?.track&&Number.isFinite(progress)){
       updateWetFinish(vehicles[0],clock,shelter(path.track,progress,sim?.side),speed,sim?.rivals?.length?sprayWash(sim):null,sim?.wiperPhase,sim)
     }
+  }
+  if(renderer.isWebGPURenderer){
+    return renderer.nativeReflections.rainReflections({renderer,vehicles,path,settings,compileOnly,
+      roadReflections,fastReflections,updateFinish,fitWetTarget,reflectionPressure,reflectionSize,bridgeFrame,
+      weather:reflectionWeather(),
+      releaseFinish(){
+        if(path&&!compileOnly)wetFinish(vehicles,false)
+        vehicles=[];path=null
+      }})
   }
   if(!roadReflections)return {render(world,camera,clock,progress,speed,sim){
     if(disposed)return
@@ -1113,42 +1603,65 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
     if(path)wetFinish(vehicles,false)
     vehicles=[];path=null
   }}
-  const initialRatio=renderer.getPixelRatio()
+  // A fixed 3840 target can have a pixel ratio of 1 on a native 4K panel.
+  // Compile and draw the same shader tier regardless of CSS viewport size.
+  const initialQuality=settings?.quality??renderer.getPixelRatio()
   const contactMaterials=new Map()
   for(const {root} of vehicles)for(const child of root.children){
     if(child.name!=='underbody-occlusion'&&child.name!=='wheel-contact')continue
     const {material}=child
     if(material)contactMaterials.set(material,{material,enabled:false,source:null,destination:null})
   }
-  let fastFilter=initialRatio<=1,hullEnabled=initialRatio>=2
-  let hulls=hullEnabled?reflectionHulls(vehicles):null
-  const size=new T.Vector2(),depth=new T.DepthTexture(1,1,T.UnsignedIntType)
-  const target=new T.WebGLRenderTarget(1,1,{type:reflectionType(renderer),depthTexture:depth})
+  let fastFilter=initialQuality<=1,hullEnabled=initialQuality>=2
+  let hulls=hullEnabled&&!compileOnly?reflectionHulls(vehicles):null
+  const size=new T.Vector2(),depth=compileOnly?null:new T.DepthTexture(1,1,T.UnsignedIntType)
+  const traceSize=new T.Vector2()
+  const target=compileOnly?null:new T.WebGLRenderTarget(1,1,{type:reflectionType(renderer),depthTexture:depth})
+  if(target)target.texture.userData.wetRoadMask=true
+  // Keep scene color and depth at the requested resolution. Only trace the
+  // signed change in road radiance on a smaller grid in frame-rate mode.
+  const indirect=fastReflections?new T.WebGLRenderTarget(1,1,{type:target?.texture.type??reflectionType(renderer),depthBuffer:false}):null
   const loseContext=()=>{
     plane.geometry.dispose()
     hulls?.uniforms.rimAtlas.value?.dispose()
+    indirect?.dispose()
     target.dispose()
   }
   const restoreContext=()=>{
     target.texture.type=reflectionType(renderer)
+    if(indirect&&indirect.texture.type!==target.texture.type){
+      indirect.texture.type=target.texture.type
+      material.defines=defines()
+      combine.defines=reflectionEncoding()
+      material.needsUpdate=combine.needsUpdate=true
+    }
     const atlas=hulls?.uniforms.rimAtlas.value
     if(atlas)atlas.needsUpdate=true
   }
-  renderer.domElement?.addEventListener('webglcontextlost',loseContext)
-  renderer.domElement?.addEventListener('webglcontextrestored',restoreContext)
+  if(!compileOnly){
+    renderer.domElement?.addEventListener('webglcontextlost',loseContext)
+    renderer.domElement?.addEventListener('webglcontextrestored',restoreContext)
+  }
   const scene=new T.Scene(),screen=new T.OrthographicCamera(-1,1,1,-1,0,2)
   const wallCount=8
   const wallData=Array.from({length:(wallCount+1)*2},()=>new T.Vector4())
   const bends=Array.from({length:wallCount/2},()=>new T.Vector4()),midpoint=new T.Vector4()
+  const wallRanges=new T.Vector4()
+  const wetSky=roadSky()
   const entrance=new T.Vector4(),exit=new T.Vector4()
   let wallShelter=null
-  let wallCursor=-1,wallAnchor=-1,wallEnabled=Boolean(path?.get&&path.count>1&&initialRatio>=1.35)
+  let wallCursor=-1,wallAnchor=-1,wallEnabled=Boolean(path?.get&&path.count>1&&initialQuality>=1.35)
+  function reflectionEncoding(){
+    return indirect?.texture.type===T.UnsignedByteType?{BYTE_REFLECTION:1}:{}
+  }
   function defines(){
-    const options={}
+    const options=reflectionEncoding()
+    if(indirect)options.REFLECTION_PASS=1
     if(fastFilter)options.FAST_FILTER=1
     if(hullEnabled)options.PRECISE_FILTER=1
-    if(hullEnabled&&hulls.count)options.VEHICLE_COUNT=hulls.count
-    if(hullEnabled&&vehicles.length)options.ROAD_CAPTURE=1
+    const count=compileOnly?Math.min(reflectionHullLimit,Math.floor(compileVehicles)):hulls?.count
+    if(hullEnabled&&count)options.VEHICLE_COUNT=count
+    if(hullEnabled&&(compileOnly||vehicles.length))options.ROAD_CAPTURE=1
     if(wallEnabled)options.WALL_COUNT=wallCount
     if(wallEnabled&&path.track.id==='MC')options.MONACO_TUNNEL=1
     if(wallEnabled&&path.track.id==='FR')options.ARCH_BRIDGE=1
@@ -1173,24 +1686,33 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
     return options
   }
   const material=new T.ShaderMaterial({depthTest:false,depthWrite:false,defines:defines(),uniforms:{
+    skyDome:{value:wetSky.image},skyFrame:{value:wetSky.frame},
     vehicleHulls:{value:hulls?.uniforms.vehicleHulls.value??[]},
     rimAtlas:{value:hulls?.uniforms.rimAtlas.value??null},
-    image:{value:target.texture},depth:{value:depth},projection:{value:new T.Matrix4()},toWorld:{value:new T.Matrix4()},
+    image:{value:target?.texture??null},depth:{value:depth},projection:{value:new T.Matrix4()},toWorld:{value:new T.Matrix4()},
     inverseScreen:{value:new T.Vector4()},inverseDepth:{value:new T.Vector4()},
     rainFrame:{value:new T.Vector4()},wallSegments:{value:wallData},wallFrame:{value:new T.Vector4(0,path?.step??3,0,0)},
     wallBends:{value:bends},rainEntrance:{value:entrance},rainExit:{value:exit},
     localBefore:{value:null},localAfter:{value:null},priorEye:{value:new T.Vector4(0,0,0,0)},currentEye:{value:new T.Vector4(0,0,0,0)}
   },vertexShader:`
     varying vec2 coord;
-    void main(){coord=uv;gl_Position=vec4(position.xy,0.,1.);}
+    void main(){coord=position.xy*.5+.5;gl_Position=vec4(position.xy,1.,1.);}
   `,fragmentShader:`
     varying vec2 coord;
     uniform sampler2D image,depth;
+    uniform sampler2D skyDome;
+    uniform vec4 skyFrame;
+    ${roadSkyGLSL}
+    ${wetResponseGLSL}
     uniform mat4 projection,toWorld;
     uniform vec4 inverseScreen,inverseDepth;
     uniform vec4 rainFrame;
     #define pixelSize rainFrame.xy
     #define rainClock rainFrame.z
+    #ifdef REFLECTION_PASS
+    ${roadKeyGLSL}
+    #endif
+    #define tracePressure (rainFrame.w>0.?rainFrame.w-1.:-rainFrame.w)
     #ifdef FAST_FILTER
       const float strideRatio=1.26;
       const int maxSteps=28;
@@ -1216,19 +1738,29 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
         if(eye.w<=0.)return vec4(0.);
         vec3 shift=origin-eye.xyz;
         float distanceSq=dot(shift,shift);
-        if(distanceSq>=576.)return vec4(0.);
+        if(distanceSq>=1024.)return vec4(0.);
         float along=dot(shift,ray);
-        float travel=sqrt(900.-distanceSq+along*along)-along;
-        vec3 direction=(shift+ray*travel)/30.;
-        float weight=eye.w*(1.-smoothstep(64.,576.,distanceSq))*smoothstep(.045,.19,direction.y);
+        // The local capture and the receiver can be separated by a whole
+        // braking zone. Fade parallax before the receiver approaches the
+        // projection sphere, keeping the distant skyline at its true angle.
+        float travel=sqrt(1296.-distanceSq+along*along)-along;
+        float stale=smoothstep(100.,784.,distanceSq);
+        vec3 direction=normalize(mix((shift+ray*travel)/36.,ray,stale*.85));
+        float weight=eye.w*(1.-smoothstep(100.,1024.,distanceSq))*smoothstep(.021,.15,direction.y);
         if(weight<=0.)return vec4(0.);
-        vec3 radiance=textureLod(capture,direction,level).rgb;
-        return vec4(min(radiance,vec3(1.65))*weight,weight);
+        vec3 radiance=textureLod(capture,direction,level+1.45*stale).rgb;
+        // Compress intense lamps by a common RGB scale to preserve hue.
+        float peak=max(radiance.r,max(radiance.g,radiance.b));
+        float excess=max(0.,peak-1.);
+        radiance*=(1.+excess/(1.+1.35*excess))/max(1.,peak);
+        return vec4(radiance*weight,weight);
       }
     #endif
     ${hullIntersection}
+    // Both screen textures have a single level. Explicit LOD also makes samples
+    // inside diverging ray searches independent of neighbouring fragments.
     vec2 viewDepth(vec2 uv){
-      float sampleDepth=texture2D(depth,uv).r*2.-1.;
+      float sampleDepth=textureLod(depth,uv,0.).r*2.-1.;
       return inverseDepth.xy*sampleDepth+inverseDepth.zw;
     }
     vec3 viewPoint(vec2 uv,vec2 projected){
@@ -1238,18 +1770,22 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
     vec3 unproject(vec2 uv){return viewPoint(uv,viewDepth(uv));}
     vec3 surfacePoint(vec2 uv,out float solidEdge){
       solidEdge=0.;
-      if(rainFrame.w<=0.)return unproject(uv);
-      vec2 grid=uv/pixelSize-.5;
-      vec2 base=(floor(grid)+.5)*pixelSize,blend=fract(grid);
-      solidEdge=smoothstep(.246,.34,texture2D(image,base+.5*pixelSize).a);
-      vec2 lower=mix(viewDepth(base),viewDepth(base+vec2(pixelSize.x,0.)),blend.x);
-      vec2 upper=mix(viewDepth(base+vec2(0.,pixelSize.y)),viewDepth(base+pixelSize),blend.x);
-      return viewPoint(uv,mix(lower,upper,blend.y));
+      vec2 projected=vec2(0.);
+      if(rainFrame.w>0.){
+        vec2 grid=uv/pixelSize-.5;
+        vec2 base=(floor(grid)+.5)*pixelSize,blend=fract(grid);
+        solidEdge=smoothstep(.246,.34,textureLod(image,base+.5*pixelSize,0.).a);
+        vec2 lower=mix(viewDepth(base),viewDepth(base+vec2(pixelSize.x,0.)),blend.x);
+        vec2 upper=mix(viewDepth(base+vec2(0.,pixelSize.y)),viewDepth(base+pixelSize),blend.x);
+        projected=mix(lower,upper,blend.y);
+      }else projected=viewDepth(uv);
+      return viewPoint(uv,projected);
     }
-    float depthAt(vec2 uv){
-      vec2 projected=viewDepth(uv);
+    float linearWetDepth(float sampleDepth){
+      vec2 projected=inverseDepth.xy*sampleDepth+inverseDepth.zw;
       return projected.x/projected.y;
     }
+    float depthAt(ivec2 texel){return linearWetDepth(texelFetch(depth,texel,0).r*2.-1.);}
     bool roadPixel(float mask){return mask>.135&&mask<.54;}
     float hash(vec2 pos){
       vec3 key=fract(pos.xyx*vec3(.1031,.1030,.0973));
@@ -1259,88 +1795,237 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
     float noise(vec2 pos){
       vec2 cell=floor(pos),part=fract(pos);
       part=part*part*(3.-2.*part);
-      return mix(mix(hash(cell),hash(cell+vec2(1,0)),part.x),mix(hash(cell+vec2(0,1)),hash(cell+vec2(1)),part.x),part.y);
+      // Hash four corners together. The two x and y coordinates are shared
+      // across rows and columns, keeping the six-car sampler budget intact.
+      vec2 x=cell.xx+vec2(0.,1.),y=cell.yy+vec2(0.,1.);
+      vec4 east=fract(x*.1031).xyxy,south=fract(y*.1030).xxyy,third=fract(x*.0973).xyxy;
+      vec4 offset=east*(south+33.33)+south*(third+33.33)+third*(east+33.33);
+      vec4 values=fract(((east+offset)+(south+offset))*(third+offset));
+      vec2 rows=mix(values.xz,values.yw,part.x);
+      return mix(rows.x,rows.y,part.y);
     }
-    vec2 rainRing(vec2 point,float footprint,vec3 normal){
-      float exposure=1.;
-      #ifdef WALL_COUNT
-        float intoCover=dot(point-rainEntrance.xy,rainEntrance.zw);
-        #ifdef SUZUKA_CROSSING
-        float outOfCover=intoCover-24.;
+    #ifdef WALL_COUNT
+      // Trace upwind along the incoming drop's trajectory to the local roof.
+      float rainExposure(vec3 position,vec3 rainfall){
+        if(dot(rainEntrance.zw,rainEntrance.zw)<.5)return 1.;
+        vec2 slope=rainfall.xz/rainfall.y;
+        vec2 across=vec2(-rainEntrance.w,rainEntrance.z);
+        #ifdef MONACO_TUNNEL
+          float rise=7.74;
+        #elif defined(SUZUKA_CROSSING)
+          float grade=crossingDeck.z;
+          float level=wallFrame.z+grade*dot(position.xz-crossingDeck.xy,across);
+          float rise=(level-position.y)/max(.1,1.-grade*dot(slope,across));
+        #elif defined(ARCH_BRIDGE)
+          // Intersect the upwind trajectory with the semicircular canopy.
+          // The vertical clearance alone puts the rain edge too far downwind.
+          vec2 base=vec2(dot(position.xz-rainEntrance.xy,across),position.y-wallFrame.z);
+          vec2 ray=vec2(dot(slope,across),1.);
+          float speed=dot(ray,ray),along=dot(base,ray);
+          float disc=along*along-speed*(dot(base,base)-wallFrame.w*wallFrame.w);
+          if(wallFrame.w>0.&&disc<=0.)return 1.;
+          float rise=(sqrt(max(0.,disc))-along)/speed;
         #else
-        float outOfCover=dot(point-rainExit.xy,rainExit.zw);
+          float rise=wallFrame.z-position.y;
         #endif
-        if(dot(rainEntrance.zw,rainEntrance.zw)>.5)exposure=smoothstep(-.85,.85,max(-intoCover,outOfCover));
-        if(exposure<=0.)return vec2(0.);
-      #endif
+        // Standalone tracks can provide portal planes without deck geometry.
+        #ifndef MONACO_TUNNEL
+        if(wallFrame.w<=0.){
+          float start=dot(position.xz-rainEntrance.xy,rainEntrance.zw);
+          float end=dot(rainExit.xy-position.xz,rainExit.zw);
+          return 1.-smoothstep(-.85,.85,min(start,end));
+        }
+        #endif
+        if(rise<=0.)return 1.;
+        vec2 impact=position.xz+rise*slope;
+        float entry=dot(impact-rainEntrance.xy,rainEntrance.zw);
+        #ifdef SUZUKA_CROSSING
+          float remaining=2.*crossingDeck.w-entry;
+        #else
+          float remaining=dot(rainExit.xy-impact,rainExit.zw);
+        #endif
+        float clearance=min(entry,remaining);
+        #ifdef MONACO_TUNNEL
+          return 1.-smoothstep(-1.,4.,clearance);
+        #elif defined(ARCH_BRIDGE)
+          clearance=min(clearance,wallFrame.w*${Math.sin(Math.PI*12/35)}-abs(dot(impact-rainEntrance.xy,across)));
+        #else
+          clearance=min(clearance,wallFrame.w-abs(dot(impact-rainEntrance.xy,across)));
+        #endif
+        #ifdef SHEARES_BRIDGE
+          clearance=min(clearance,.5*abs(entry-remaining)-.605);
+        #elif defined(MIAMI_TURNPIKE)
+          clearance=min(clearance,.5*abs(entry-remaining)-.88);
+        #endif
+        return 1.-smoothstep(-.85,.85,clearance);
+      }
+    #endif
+    vec2 rainRing(vec3 position,float footprint,vec3 normal){
+      vec2 point=position.xz;
+      float exposure=1.;
       vec2 grid=point*2.7;
       vec2 cell=floor(grid);
       float clock=rainClock+hash(cell);
       float age=fract(clock);
+      if(age>=.92)return vec2(0.);
       vec2 seed=cell+mod(floor(clock),256.)*vec2(1.31,3.73);
       vec2 center=.30+.40*vec2(hash(seed+9.),hash(seed.yx-13.));
-      vec3 rain=vec3(${rainfallWind.east},-7.65,${rainfallWind.south});
-      vec2 drift=(rain-normal*dot(rain,normal)).xz;
-      vec2 offset=fract(grid)-center-drift*(.012*age);
+      vec2 radial=fract(grid)-center;
+      float gain=smoothstep(.0,.08,age)*(1.-smoothstep(.28,.92,age));
+      gain*=1.-smoothstep(.235,.3,length(radial));
+      if(gain<=0.)return vec2(0.);
+      float fallBand=floor(hash(seed+31.)*128.)/127.;
+      vec3 rainfall=vec3(${rainfallWind.east}+.63*(fallBand-.5),-6.5-2.31*fallBand,${rainfallWind.south});
+      #ifdef WALL_COUNT
+        // A single sample at the impact point controls the entire ring.
+        float centerHeight=dot(radial,normal.xz)/normal.y;
+        vec3 impact=position+vec3(-radial.x,centerHeight,-radial.y)/2.7;
+        exposure=rainExposure(impact,rainfall);
+        if(exposure<=0.)return vec2(0.);
+      #endif
+      vec2 drift=(rainfall-normal*dot(rainfall,normal)).xz;
+      vec2 offset=radial-drift*(.012*age);
       float rise=dot(offset,normal.xz)/normal.y;
       float radius=sqrt(dot(offset,offset)+rise*rise);
       float phase=(radius-age*.26)*23.;
       float echo=phase+1.98;
       float band=phase*exp(-phase*phase)+.37*echo*exp(-echo*echo);
-      float gain=smoothstep(.0,.08,age)*(1.-smoothstep(.28,.92,age));
-      gain*=1.-smoothstep(.235,.3,length(fract(grid)-center));
       return (offset+rise*normal.xz/normal.y)/max(radius,.01)*band*gain*exposure*(1.-smoothstep(.006,.028,footprint));
     }
-    vec3 filterNeighbor(vec2 texel,vec3 center,float reference,float tolerance){
-      vec4 neighbor=texture2D(image,texel);
-      float difference=abs(depthAt(texel)-reference);
+    vec3 filterNeighbor(ivec2 texel,vec3 center,float reference,float tolerance){
+      ivec2 bounded=clamp(texel,ivec2(0),textureSize(image,0)-1);
+      vec4 neighbor=texelFetch(image,bounded,0);
+      if(neighbor.a<=.68)return center;
+      float difference=abs(depthAt(bounded)-reference);
       float weight=smoothstep(.68,.96,neighbor.a)*(1.-smoothstep(tolerance,tolerance*2.,difference));
       return mix(center,neighbor.rgb,weight);
     }
+    #ifdef PRECISE_FILTER
+      vec3 filterColumn(ivec2 texel,float blend,vec3 center,float reference,float tolerance){
+        return mix(filterNeighbor(texel,center,reference,tolerance),
+          filterNeighbor(texel+ivec2(0,1),center,reference,tolerance),blend);
+      }
+      // Two bilinear footprints on the same row share zero, one or both
+      // columns. Keep both fractional weights even when the columns coincide.
+      void filterPair(vec2 low,vec2 high,vec3 center,float reference,float tolerance,out vec3 left,out vec3 right){
+        ivec2 first=ivec2(floor(low)),last=ivec2(floor(high));
+        vec2 blend=fract(low);
+        vec3 a=filterColumn(first,blend.y,center,reference,tolerance);
+        vec3 b=filterColumn(first+ivec2(1,0),blend.y,center,reference,tolerance);
+        left=mix(a,b,blend.x);
+        if(last.x!=first.x){
+          if(last.x==first.x+1)a=b;
+          else a=filterColumn(last,blend.y,center,reference,tolerance);
+          b=filterColumn(last+ivec2(1,0),blend.y,center,reference,tolerance);
+        }
+        right=mix(a,b,fract(high.x));
+      }
+    #endif
     vec3 reflectionTap(vec2 uv,vec3 center,float reference,float tolerance){
-      vec2 sampleCoord=uv/pixelSize;
-      vec2 texel=(floor(sampleCoord)+.5)*pixelSize;
-      vec3 nearest=filterNeighbor(texel,center,reference,tolerance);
-      #ifndef FAST_FILTER
-        vec2 offset=fract(sampleCoord)-.5;
-        vec2 stepUV=sign(offset)*pixelSize;
-        vec2 blend=abs(offset);
-        if(blend.y>.0625)nearest=mix(nearest,filterNeighbor(texel+vec2(0.,stepUV.y),center,reference,tolerance),blend.y);
+      vec2 sampleCoord=uv*vec2(textureSize(image,0));
+      #ifdef FAST_FILTER
+        return filterNeighbor(ivec2(floor(sampleCoord)),center,reference,tolerance);
+      #else
+        // Continuous subpixel weights prevent the reflection from jumping as
+        // a moving highlight crosses the old nearest-neighbour threshold.
+        sampleCoord.y-=.5;
         #ifdef PRECISE_FILTER
-          if(blend.x>.0625){
-            vec3 adjacent=filterNeighbor(texel+vec2(stepUV.x,0.),center,reference,tolerance);
-            if(blend.y>.0625)adjacent=mix(adjacent,filterNeighbor(texel+stepUV,center,reference,tolerance),blend.y);
-            nearest=mix(nearest,adjacent,blend.x);
-          }
+          sampleCoord.x-=.5;
+        #endif
+        ivec2 texel=ivec2(floor(sampleCoord));
+        vec2 blend=fract(sampleCoord);
+        #ifdef PRECISE_FILTER
+          vec3 left=filterColumn(texel,blend.y,center,reference,tolerance);
+          vec3 right=filterColumn(texel+ivec2(1,0),blend.y,center,reference,tolerance);
+          return mix(left,right,blend.x);
+        #else
+          return mix(filterNeighbor(texel,center,reference,tolerance),
+            filterNeighbor(texel+ivec2(0,1),center,reference,tolerance),blend.y);
         #endif
       #endif
-      return nearest;
     }
     vec3 sampleReflection(vec2 uv,vec3 center,float hitDepth,float travel,float water,float grazing){
-      float roughness=mix(.26,.097,water);
-      float cone=roughness*roughness;
+      float cone=wetCone(water);
       float projected=projection[1][1]*.5*travel/max(.25,-hitDepth);
       float extent=clamp(projected*cone*.4,pixelSize.y*.24,.013);
       vec2 spread=extent*vec2((pixelSize.x/pixelSize.y)*mix(.68,.36,grazing),1.+.46*grazing);
       float tolerance=.045-.012*hitDepth;
-      vec2 diagonal=vec2(spread.x,-spread.y);
-      vec3 outer=reflectionTap(uv+spread,center,hitDepth,tolerance)+reflectionTap(uv-spread,center,hitDepth,tolerance)
-        +reflectionTap(uv+diagonal,center,hitDepth,tolerance)+reflectionTap(uv-diagonal,center,hitDepth,tolerance);
+      // All quality tiers share this fallback. Keep the high-frequency
+      // centre and the dominant vertical lobe when the GPU is under load.
+      // Use fractional rows at intermediate pressure to avoid lamp popping.
+      if(tracePressure>=2.){
+        vec2 sampleCoord=uv*vec2(textureSize(image,0));
+        float radius=spread.y/pixelSize.y;
+        int column=int(floor(sampleCoord.x));
+        vec2 rows=sampleCoord.y+vec2(-radius,radius);
+        vec2 taps=rows-(tracePressure<3.?.5:0.);
+        ivec2 lower=ivec2(column,int(floor(taps.x))),upper=ivec2(column,int(floor(taps.y)));
+        vec3 low=filterNeighbor(lower,center,hitDepth,tolerance);
+        vec3 high=filterNeighbor(upper,center,hitDepth,tolerance);
+        if(tracePressure<3.){
+          low=mix(low,filterNeighbor(lower+ivec2(0,1),center,hitDepth,tolerance),fract(taps.x));
+          high=mix(high,filterNeighbor(upper+ivec2(0,1),center,hitDepth,tolerance),fract(taps.y));
+        }
+        return mix(center,(low+high)*.5,mix(.61,.36,water)*smoothstep(.16,.78,radius));
+      }
+      #ifdef PRECISE_FILTER
+        vec2 dimensions=vec2(textureSize(image,0));
+        // Keep the reflected highlight locked to its subpixel position.
+        // A subpixel cone fits in this core, so omit the four spread taps.
+        vec2 samplePosition=uv*dimensions;
+        ivec2 cell=ivec2(samplePosition);
+        vec2 delta=fract(samplePosition)-.5;
+        ivec2 side=ivec2(sign(delta));
+        vec3 sideX=filterNeighbor(cell+ivec2(side.x,0),center,hitDepth,tolerance);
+        vec3 sideY=filterNeighbor(cell+ivec2(0,side.y),center,hitDepth,tolerance);
+        vec3 corner=filterNeighbor(cell+side,center,hitDepth,tolerance);
+        vec3 core=mix(mix(center,sideX,abs(delta.x)),mix(sideY,corner,abs(delta.x)),abs(delta.y));
+        if(spread.y<=.5*pixelSize.y)return core;
+        center=core;
+        vec2 low=(uv-spread)*dimensions-.5,high=(uv+spread)*dimensions-.5;
+        vec3 lowerLeft,lowerRight,upperLeft,upperRight;
+        // Within one bilinear cell, averaging the two vertical taps is
+        // exactly the same interpolation at their midpoint.
+        bool sameRow=floor(low.y)==floor(high.y);
+        if(sameRow)low.y=(low.y+high.y)*.5;
+        filterPair(low,vec2(high.x,low.y),center,hitDepth,tolerance,lowerLeft,lowerRight);
+        if(sameRow){
+          upperLeft=lowerLeft;upperRight=lowerRight;
+        }else{
+          filterPair(vec2(low.x,high.y),high,center,hitDepth,tolerance,upperLeft,upperRight);
+        }
+        vec3 outer=upperRight+lowerLeft+lowerRight+upperLeft;
+      #else
+        vec2 diagonal=vec2(spread.x,-spread.y);
+        vec3 outer=reflectionTap(uv+spread,center,hitDepth,tolerance)+reflectionTap(uv-spread,center,hitDepth,tolerance)
+          +reflectionTap(uv+diagonal,center,hitDepth,tolerance)+reflectionTap(uv-diagonal,center,hitDepth,tolerance);
+      #endif
       float weight=mix(.78,.49,water);
-      if(strideRatio<1.2&&extent>pixelSize.y){
+      #ifdef PRECISE_FILTER
+        weight*=smoothstep(.5,1.15,spread.y/pixelSize.y);
+      #endif
+      if(strideRatio<1.2&&tracePressure<1.&&extent>pixelSize.y){
         vec2 inner=vec2(0.,spread.y*.38);
         vec3 middle=reflectionTap(uv+inner,center,hitDepth,tolerance)+reflectionTap(uv-inner,center,hitDepth,tolerance);
         outer=mix(outer,middle*2.,.61*smoothstep(1.,2.5,extent/pixelSize.y));
       }
       return mix(center,outer*.25,weight);
     }
-    vec3 roadTangent(vec2 anchor,vec3 origin,vec3 tangent,vec2 offset,float scale){
-      vec3 left=(origin-unproject(anchor-offset))*scale;
-      vec3 right=(unproject(anchor+offset)-origin)*scale;
-      float span=length(tangent)*2.;
-      float error=max(abs(left.z+right.z-4.*tangent.z),abs(left.z-right.z));
-      float confidence=1.-smoothstep(.12,.42,error/max(.003,span));
-      return mix(tangent,(left+right)*.25,confidence);
+    // Reciprocal depth is affine on a triangle. Differentiate it before
+    // unprojection to avoid subtracting two large view-space coordinates.
+    // The baseline grows with screen height, not with the camera's speed.
+    vec3 roadTangent(vec2 anchor,vec3 origin,vec3 tangent,vec2 stepUV,float scale,float radius){
+      if(projection[2][3]==0.)return tangent;
+      vec2 offset=stepUV*radius;
+      if(any(lessThan(min(anchor,1.-anchor),offset)))return tangent;
+      float a=textureLod(depth,anchor-offset,0.).r,b=textureLod(depth,anchor+offset,0.).r;
+      float dq=(b-a)*inverseDepth.y*(scale/radius);
+      vec3 fit=origin.z*(origin*dq-vec3(2.*stepUV*inverseScreen.xy*scale,0.));
+      float leftQ=(2.*a-1.)*inverseDepth.y+inverseDepth.w;
+      float diff=(1.+origin.z*leftQ)*origin.z*(scale/radius)+fit.z;
+      float error=max(abs(fit.z-tangent.z),abs(diff));
+      float confidence=1.-smoothstep(.08,.32,error/max(.003,length(tangent)));
+      return mix(tangent,fit,confidence);
     }
     #ifdef MONACO_TUNNEL
       void ceilingReflection(vec3 origin,vec3 ray,vec3 base,float strength,inout float nearest,inout vec3 background){
@@ -1704,22 +2389,42 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
         previous=current;
       }
     #endif
-    vec3 geometricReflection(vec3 origin,vec3 ray,vec3 base,float strength,float limit,float water,vec3 surface){
+    vec3 geometricReflection(vec3 origin,vec3 ray,vec3 base,float strength,float limit,float water,vec3 surface,float edgeLight){
       float nearest=min(limit,26.);
+      float initialLimit=nearest;
       vec3 background=base;
       vec4 meshLayer=vec4(0.);
       float meshDistance=26.;
       vec4 rearLayer=vec4(0.);
       float rearDistance=26.;
+      vec3 worldRay=mat3(toWorld)*ray;
+      // A grazing hit fading through the screen border still has a valid
+      // background. A crest (edgeLight = 0) remains a hard occluder.
+      float exposure=max(step(26.,nearest),edgeLight);
       #if defined(WALL_COUNT) || defined(ROAD_CAPTURE)
         vec3 worldOrigin=(toWorld*vec4(origin,1.)).xyz;
-        vec3 worldRay=mat3(toWorld)*ray;
-        float exposure=step(26.,nearest);
       #endif
       #ifdef WALL_COUNT
         vec2 perpendicular=vec2(-worldRay.z,worldRay.x);
         float horizontalScale=1./max(.00001,dot(worldRay.xz,worldRay.xz));
-        if(worldRay.y<.38){
+        vec3 leftCenter=wallSegments[WALL_COUNT/2].xyz;
+        vec2 across=wallSegments[WALL_COUNT+1+WALL_COUNT/2].xz-leftCenter.xz;
+        bool intersectsRoad=true;
+        bool checkCrests=worldRay.y<.38;
+        #if !defined(SUZUKA_WALL) && !defined(GLEN_BRIDGE)
+          // Both fences and every connecting crest lie in this longitudinal
+          // interval. Keep bridge and probe lookups independent of the strip.
+          vec2 forward=vec2(-across.y,across.x);
+          float along=dot(worldOrigin.xz-leftCenter.xz,forward);
+          float endAlong=along+dot(worldRay.xz,forward)*nearest;
+          float reach=wallSegments[2*WALL_COUNT+1].w;
+          intersectsRoad=horizontalScale>=99999.||(min(along,endAlong)<=reach&&max(along,endAlong)>=-reach);
+          // A ray above the highest local pavement point for the entire
+          // interval cannot be occluded by any intermediate crest.
+          float lowest=worldOrigin.y+min(0.,worldRay.y)*nearest;
+          checkCrests=checkCrests&&intersectsRoad&&lowest+.035<wallSegments[WALL_COUNT].w;
+        #endif
+        if(checkCrests){
           vec2 previous=vec2(-1.);
           for(int section=0;section<WALL_COUNT;section++){
             vec4 left=wallSegments[section],right=wallSegments[section+WALL_COUNT+1];
@@ -1733,15 +2438,23 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
             }
           }
         }
-        exposure=step(26.,nearest);
+        exposure*=step(initialLimit,nearest);
         #ifdef MONACO_TUNNEL
           ceilingReflection(worldOrigin,worldRay,base,strength,nearest,background);
-          exposure=step(26.,nearest);
+          exposure*=step(initialLimit,nearest);
         #else
           bridgeReflection(worldOrigin,worldRay,base,strength,water,nearest,background,exposure);
         #endif
         float openSky=exposure;
+        // Each side is contained in a strip along the local road. Reject rays
+        // that cannot enter it before testing individual curved fence panels.
+        float lateral=dot(worldOrigin.xz-leftCenter.xz,across);
+        float endLateral=lateral+dot(worldRay.xz,across)*min(nearest,18.);
+        vec4 ranges=vec4(toWorld[0].w,toWorld[1].w,toWorld[2].w,toWorld[3].w);
         for(int side=0;side<2;side++){
+          if(!intersectsRoad)break;
+          vec2 bounds=side==0?ranges.xy:ranges.zw;
+          if(horizontalScale<99999.&&(max(lateral,endLateral)<bounds.x||min(lateral,endLateral)>bounds.y))continue;
           int offset=side*(WALL_COUNT+1);
           vec4 first=wallSegments[offset];
           float start=dot(first.xz-worldOrigin.xz,perpendicular);
@@ -1862,14 +2575,16 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
         }
       #endif
       #ifdef ROAD_CAPTURE
-        if(currentEye.w+priorEye.w>0.&&exposure>0.&&worldRay.y>.06){
+        if(currentEye.w+priorEye.w>0.&&exposure>0.&&worldRay.y>.025){
           float level=.65+3.7*(1.-water)*(1.-water);
           vec4 local=environmentSample(localAfter,currentEye,worldOrigin,worldRay,level);
           if(priorEye.w>0.)local+=environmentSample(localBefore,priorEye,worldOrigin,worldRay,level);
-          float visibility=.68*strength*smoothstep(.06,.22,worldRay.y);
-          background+=(local.rgb-local.a*base)*(exposure*visibility);
+          float visibility=smoothstep(.025,.17,worldRay.y);
+          background+=(local.rgb-local.a*base)*(.68*strength*exposure*visibility);
+          exposure*=1.-clamp(local.a*visibility,0.,1.);
         }
       #endif
+      background+=strength*skyResidual(skyDome,skyFrame,worldRay,base,water,exposure);
       float cone=.012*(1.-water)*(1.-water);
       float obstacle=nearest;
       vec3 reflected=missingReflection(surface,ray,base,strength,obstacle,background,cone);
@@ -1877,48 +2592,125 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
       if(meshDistance<obstacle)return mix(reflected,meshLayer.rgb,meshLayer.w);
       return reflected;
     }
+    ${driveStrideGLSL}
     vec3 trace(vec3 surface,vec3 ray,vec3 base,float strength,float water,float bias,float grazing,vec3 pavementNormal){
       vec3 origin=surface+bias*pavementNormal;
       float start=bias;
       float stride=max(.052,bias);
       float maxStride=strideRatio<1.2?mix(14.,5.6,grazing):20.;
-      float limit=26.,confidence=0.;
+      float ratio=strideRatio+tracePressure*(strideRatio<1.2?.024:.032);
+      int stepLimit=maxSteps-int(tracePressure*(strideRatio<1.2?4.:2.));
+      float limit=26.,confidence=0.,edgeLight=0.;
       vec3 screenHit=base;
+      vec2 surfaceUV=vec2(0.);
+      float surfaceDepth=0.,surfaceTravel=0.;
       vec4 clipOrigin=projection*vec4(origin,1.);
       vec4 clipRay=projection*vec4(ray,0.);
-      for(int index=0;index<maxSteps;index++){
-        float travel=start+stride;
-        if(travel>90.)break;
-        vec4 clip=clipOrigin+travel*clipRay;
+      vec2 dimensions=vec2(textureSize(depth,0));
+      #if !defined(FAST_FILTER) && !defined(REFLECTION_PASS)
+        float density=wetSampling(clipOrigin,clipRay,dimensions,bias,stride,tracePressure);
+        ratio-=.049*density;
+        stepLimit+=int(ceil(9.*density));
+      #endif
+      for(int index=0;index<stepLimit;){
+        // Project four sequential distances together, leaving the step math
+        // and all five refinement samples in their original precision/order.
+        vec4 strides=vec4(stride);
+        strides.y=min(strides.x*ratio,maxStride);
+        strides.z=min(strides.y*ratio,maxStride);
+        strides.w=min(strides.z*ratio,maxStride);
+        vec4 distances=vec4(start+stride);
+        distances.y=distances.x+strides.y;
+        distances.z=distances.y+strides.z;
+        distances.w=distances.z+strides.w;
+        vec4 w=clipOrigin.w+distances*clipRay.w;
+        vec4 z=clipOrigin.z+distances*clipRay.z;
+        vec4 divisor=2.*max(w,vec4(.000001));
+        vec4 u=(clipOrigin.x+distances*clipRay.x)/divisor+.5;
+        vec4 v=(clipOrigin.y+distances*clipRay.y)/divisor+.5;
+        ivec4 x=ivec4(clamp(u*dimensions.x,vec4(0.),vec4(dimensions.x-1.)));
+        ivec4 y=ivec4(clamp(v*dimensions.y,vec4(0.),vec4(dimensions.y-1.)));
+        // Distant receivers project several coarse intervals onto one texel.
+        // Broadcast the exact raw depth, preserving the four individual clip
+        // tests and the earliest possible hit even at the viewport boundary.
+        vec4 depths=vec4(texelFetch(depth,ivec2(x.x,y.x),0).r);
+        if(any(notEqual(x.yzw,x.xxx))||any(notEqual(y.yzw,y.xxx))){
+          depths.yzw=vec3(texelFetch(depth,ivec2(x.y,y.y),0).r,
+            texelFetch(depth,ivec2(x.z,y.z),0).r,texelFetch(depth,ivec2(x.w,y.w),0).r);
+        }
+        depths=depths*2.-1.;
+        // Compare against both bounds in homogeneous coordinates. Only a
+        // surviving lane needs the reciprocal to recover linear view Z.
+        vec4 gaps=z-depths*w;
+        vec4 front=(depths*projection[2].w-projection[2].z)*(1.8*strides+.25)-gaps;
+        vec4 inside=min(min(u,v),1.-max(u,v));
+        vec4 margin=min(min(w,w-abs(z)),inside);
+        vec4 candidate=min(gaps,front);
+        // Stop at the first boundary or potential hit. If rejected, resume at
+        // its immediate successor, including the remainder of the quartet.
+        bvec4 stop=lessThanEqual(min(margin,-candidate),vec4(0.));
+        if(!any(stop)){
+          if(distances.w>90.)break;
+          index+=4;start=distances.w;stride=min(strides.w*ratio,maxStride);
+          continue;
+        }
+        // Pick the first stopping lane using constant swizzles. ANGLE
+        // otherwise emits a dynamic index helper for each component.
+        vec4 ranges=stop.x?vec4(start,distances.x,strides.x,depths.x):
+                    stop.y?vec4(distances.x,distances.y,strides.y,depths.y):
+                    stop.z?vec4(distances.y,distances.z,strides.z,depths.z):
+                           vec4(distances.z,distances.w,strides.w,depths.w);
+        index+=stop.x?1:stop.y?2:stop.z?3:4;
+        float travel=ranges.y;
+        if(index>stepLimit||travel>90.)break;
+        vec4 clip=stop.x?vec4(u.x,v.x,z.x,w.x):stop.y?vec4(u.y,v.y,z.y,w.y):
+                  stop.z?vec4(u.z,v.z,z.z,w.z):vec4(u.w,v.w,z.w,w.w);
+        stride=ranges.z;
         if(clip.w<=0.||clip.z< -clip.w){
           if(ray.z>=0.)break;
-          start=travel;stride=min(stride*strideRatio,maxStride);continue;
+          start=travel;stride=min(stride*ratio,maxStride);continue;
         }
-        if(clip.z>clip.w)break;
-        vec2 uv=clip.xy/(2.*clip.w)+.5;
-        if(any(lessThanEqual(uv,vec2(0)))||any(greaterThanEqual(uv,vec2(1))))break;
-        float gap=depthAt(uv)-(origin.z+travel*ray.z);
+        vec2 uv=clip.xy;
+        if(clip.z>clip.w||min(uv.x,uv.y)<=0.||max(uv.x,uv.y)>=1.)break;
+        ivec2 hitTexel=ivec2(uv*dimensions);
+        float hitDepth=linearWetDepth(ranges.w);
+        start=ranges.x;
+        float gap=hitDepth-(origin.z+travel*ray.z);
         if(gap>0.&&gap<1.8*stride+.25){
           float nearHit=start,farHit=travel;
           for(int stepIndex=0;stepIndex<5;stepIndex++){
             float mid=(nearHit+farHit)*.5;
             vec4 test=clipOrigin+mid*clipRay;
-            vec2 midUV=test.w>0.?test.xy/(2.*test.w)+.5:vec2(-1.);
-            bool visible=test.w>0.&&test.z>=-test.w&&test.z<=test.w&&
-              all(greaterThan(midUV,vec2(0)))&&all(lessThan(midUV,vec2(1)));
-            if(visible&&depthAt(midUV)>origin.z+mid*ray.z){farHit=mid;uv=midUV;}else nearHit=mid;
+            vec2 midUV=test.xy/(2.*max(test.w,.000001))+.5;
+            ivec2 midTexel=ivec2(clamp(midUV*dimensions,vec2(0.),dimensions-1.));
+            float insideUV=min(min(midUV.x,midUV.y),1.-max(midUV.x,midUV.y));
+            if(test.w<=0.||abs(test.z)>test.w||insideUV<=0.){nearHit=mid;continue;}
+            bool sameTexel=all(equal(midTexel,hitTexel));
+            float midDepth=sameTexel?hitDepth:depthAt(midTexel);
+            if(midDepth>origin.z+mid*ray.z){
+              farHit=mid;uv=midUV;hitDepth=midDepth;hitTexel=midTexel;
+            }else if(sameTexel&&ray.z<-.0001){
+              farHit=clamp((hitDepth-origin.z)/ray.z,mid,farHit);
+              vec4 exactClip=clipOrigin+farHit*clipRay;
+              uv=exactClip.xy/(2.*exactClip.w)+.5;
+              break;
+            }else nearHit=mid;
           }
-          vec2 centerUV=(floor(uv/pixelSize)+.5)*pixelSize;
-          vec4 hit=texture2D(image,centerUV);
-          float hitDepth=depthAt(centerUV);
+          // Nearest depth sampling already returned the far endpoint's texel.
+          // Reject self hits and thick gaps before loading the colour buffer.
           float error=hitDepth-(origin.z+farHit*ray.z);
           float thickness=.15+.06*stride;
-          vec2 separation=(centerUV-coord)/pixelSize;
-          if(roadPixel(hit.a)&&error<thickness&&farHit>.42&&dot(separation,separation)>16.){
+          vec2 separation=vec2(hitTexel)+.5-coord*dimensions;
+          float distanceSq=dot(separation,separation);
+          if(error>=thickness||distanceSq<=2.25){
+            start=travel;stride=min(stride*ratio,maxStride);continue;
+          }
+          vec4 hit=texelFetch(image,hitTexel,0);
+          if(roadPixel(hit.a)&&farHit>.42&&distanceSq>16.){
             limit=farHit-bias;
             break;
           }
-          if(hit.a>.7&&error<thickness&&dot(separation,separation)>2.25){
+          if(hit.a>.7){
             vec2 margin=min(uv,1.-uv);
             float border=smoothstep(.0,.06,min(margin.x,margin.y));
             #ifdef VEHICLE_COUNT
@@ -1927,11 +2719,13 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
               border=min(border,smoothstep(.0,.06+.19*nearVehicle,1.-uv.y));
             #endif
             float fade=border*(1.-smoothstep(39.,90.,farHit));
-            fade*=smoothstep(1.5,4.,length(separation))*(1.-smoothstep(.6*thickness,thickness,error));
-            vec3 blurred=sampleReflection(uv,hit.rgb,hitDepth,farHit,water,grazing);
-            screenHit=mix(base,blurred,strength);
-            if(fade>=1.)return screenHit;
+            fade*=smoothstep(1.5,4.,sqrt(distanceSq))*(1.-smoothstep(.6*thickness,thickness,error));
+            screenHit=hit.rgb;
+            surfaceUV=uv;
+            surfaceDepth=hitDepth;
+            surfaceTravel=farHit;
             confidence=fade;
+            edgeLight=1.-border;
             limit=max(.025,farHit-bias);
             #ifdef VEHICLE_COUNT
               limit+=.32*nearVehicle*(1.-border);
@@ -1939,67 +2733,179 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
             break;
           }
         }
-        start=travel;stride=min(stride*strideRatio,maxStride);
+        start=travel;stride=min(stride*ratio,maxStride);
       }
-      return mix(geometricReflection(origin,ray,base,strength,limit,water,surface),screenHit,confidence);
+      if(confidence>0.){
+        vec3 blurred=sampleReflection(surfaceUV,screenHit,surfaceDepth,surfaceTravel,water,grazing);
+        screenHit=mix(base,blurred,strength);
+      }
+      if(confidence<1.){
+        vec3 fallback=geometricReflection(origin,ray,base,strength,limit,water,surface,edgeLight);
+        screenHit=mix(fallback,screenHit,confidence);
+      }
+      return screenHit;
     }
-    void main(){
-      vec4 source=texture2D(image,coord);
-      float solidEdge;
-      vec3 origin=surfacePoint(coord,solidEdge);
-      vec2 scale=rainFrame.w>0.?fwidth(coord)/pixelSize:vec2(1.);
-      vec3 horizontal=dFdx(origin),vertical=dFdy(origin);
-      float range=strideRatio<1.2?86.:72.;
-      bool pavement=roadPixel(source.a)&&origin.z> -range;
+    #define roadRange ((strideRatio<1.2?86.:72.)-tracePressure*4.)
+    vec3 wetRadiance(vec4 source,vec3 origin,vec3 horizontal,vec3 vertical,vec2 scale){
+      // Rotate view-space differentials before adding world translation.
+      // Differencing kilometre-scale coordinates loses sub-mm detail.
+      vec2 dx=(mat3(toWorld)*horizontal).xz,dy=(mat3(toWorld)*vertical).xz;
+      float footprint=sqrt(max(dot(dx,dx),dot(dy,dy)));
       float stabilization=smoothstep(8.,19.,-origin.z);
-      if(pavement&&stabilization>0.&&strideRatio<1.2){
+      if(stabilization>0.&&strideRatio<1.2){
+        #ifdef REFLECTION_PASS
+        vec2 anchor=(floor(coord/pixelSize+.001)+.5)*pixelSize;
+        vec3 center=origin;
+        #else
         vec2 anchor=rainFrame.w>0.?(floor(coord/pixelSize)+.5)*pixelSize:coord;
         vec3 center=rainFrame.w>0.?unproject(anchor):origin;
-        horizontal=mix(horizontal,roadTangent(anchor,center,horizontal,vec2(pixelSize.x*2.,0.),scale.x),stabilization);
-        vertical=mix(vertical,roadTangent(anchor,center,vertical,vec2(0.,pixelSize.y*2.),scale.y),stabilization);
+        #endif
+        float radius=clamp(floor(.5+.0028/pixelSize.y),2.,6.);
+        horizontal=mix(horizontal,roadTangent(anchor,center,horizontal,vec2(pixelSize.x,0.),scale.x,radius),stabilization);
+        vertical=mix(vertical,roadTangent(anchor,center,vertical,vec2(0.,pixelSize.y),scale.y,radius),stabilization);
       }
       vec3 gradient=cross(horizontal,vertical);
       vec3 normal=gradient*inversesqrt(max(dot(gradient,gradient),1.e-24));
-      vec2 point=(toWorld*vec4(origin,1.)).xz;
-      float footprint=max(length(dFdx(point)),length(dFdy(point)));
       vec3 worldNormal=mat3(toWorld)*normal;
-      float edgeContinuity=(1.-smoothstep(.04,.32,fwidth(source.a)))*(1.-smoothstep(.24,.54,source.a));
-      edgeContinuity*=1.-min(1.,solidEdge+fwidth(solidEdge));
-      if(pavement&&worldNormal.y>.65&&edgeContinuity>.01){
+      if(worldNormal.y>.65){
+        vec3 worldPoint=(toWorld*vec4(origin,1.)).xyz;
+        vec2 point=worldPoint.xz;
         vec3 incident=normalize(origin);
-        float puddles=mix(noise(point*1.18),.5,smoothstep(.13,.62,footprint));
-        float textureDetail=mix(noise(point*4.),.5,smoothstep(.035,.16,footprint));
-        float broadFilm=mix(noise(point*.23),.5,smoothstep(.66,2.5,footprint));
+        float puddles=footprint>=.62?.5:mix(noise(point*1.18),.5,smoothstep(.13,.62,footprint));
+        float textureDetail=footprint>=.16?.5:mix(noise(point*4.),.5,smoothstep(.035,.16,footprint));
+        float broadFilm=footprint>=2.5?.5:mix(noise(point*.23),.5,smoothstep(.66,2.5,footprint));
         float localFilm=smoothstep(.28,.78,puddles*.63+textureDetail*.2+broadFilm*.17);
         float pool=clamp((.24-source.a)/.09,0.,1.);
         float water=mix(.69*localFilm,.74+.26*localFilm,pool);
-        vec2 ripple=vec2(noise(point*8.3),noise(point.yx*7.7+18.))-.5;
-        vec3 perturbation=vec3(ripple.x,0.,ripple.y)*mix(.022,.005,water)*(1.-smoothstep(.025,.105,footprint));
-        if(footprint<.028&&water>.24&&strideRatio<1.2)perturbation.xz+=rainRing(point,footprint,worldNormal)*.034*smoothstep(.24,.8,water);
-        perturbation-=worldNormal*dot(perturbation,worldNormal);
+        vec3 perturbation=vec3(0.);
+        if(footprint<.105){
+          vec2 ripple=vec2(noise(point*8.3),noise(point.yx*7.7+18.))-.5;
+          perturbation.xz=ripple*mix(.022,.005,water)*(1.-smoothstep(.025,.105,footprint));
+          if(footprint<.028&&water>.24&&strideRatio<1.2)perturbation.xz+=rainRing(worldPoint,footprint,worldNormal)*.034*smoothstep(.24,.8,water);
+          perturbation-=worldNormal*dot(perturbation,worldNormal);
+        }
         vec3 geometricNormal=normal;
         normal=normalize(normal+perturbation*mat3(toWorld));
         vec3 ray=reflect(incident,normal);
         ray=normalize(mix(reflect(incident,geometricNormal),ray,smoothstep(.005,.035,dot(ray,geometricNormal))));
         float incidence=clamp(dot(normal,-incident),0.,1.);
         float grazing=1.-smoothstep(.05,.52,incidence);
-        float fresnel=.15+.85*pow(1.-incidence,3.);
-        float fade=1.-smoothstep(48.,range,-origin.z);
+        float response=wetResponse(incidence,water);
+        float fade=1.-smoothstep(48.,roadRange,-origin.z);
         float bias=clamp(footprint*.13,.022,.088);
-        vec3 reflected=trace(origin,ray,source.rgb,fade*fresnel*(.41+.5*water),water,bias,grazing,geometricNormal);
-        source.rgb=mix(source.rgb,reflected,edgeContinuity);
+        source.rgb=trace(origin,ray,source.rgb,fade*response,water,bias,grazing,geometricNormal);
       }
-      gl_FragColor=vec4(source.rgb,1.);
-      #include <tonemapping_fragment>
-      #include <colorspace_fragment>
+      return source.rgb;
+    }
+    void main(){
+      float solidEdge=0.;
+      vec3 origin=vec3(0.);
+      #ifdef REFLECTION_PASS
+        vec2 grid=floor(coord/pixelSize+.001);
+        vec4 source=texelFetch(image,ivec2(grid),0);
+        if(source.a<.86)origin=unproject((grid+.5)*pixelSize);
+        vec2 scale=fwidth(grid);
+        vec3 change=vec3(0.);
+      #else
+        // On matching grids use the exact scene texel. Interpolating mask
+        // values across silhouettes can turn a non-road fragment into a hit.
+        vec4 source=rainFrame.w>0.?textureLod(image,coord,0.):texelFetch(image,ivec2(coord*vec2(textureSize(image,0))),0);
+        if(source.a<.86)origin=surfacePoint(coord,solidEdge);
+        vec2 scale=rainFrame.w>0.?fwidth(coord)/pixelSize:vec2(1.);
+      #endif
+      vec3 horizontal=dFdx(origin),vertical=dFdy(origin);
+      float edgeContinuity=(1.-smoothstep(.04,.32,fwidth(source.a)))*(1.-smoothstep(.24,.54,source.a));
+      edgeContinuity*=1.-min(1.,solidEdge+fwidth(solidEdge));
+      if(roadPixel(source.a)&&origin.z> -roadRange&&edgeContinuity>.01){
+        vec3 reflected=wetRadiance(source,origin,horizontal,vertical,scale);
+        #ifdef REFLECTION_PASS
+          change=(reflected-source.rgb)*edgeContinuity;
+        #else
+          source.rgb=mix(source.rgb,reflected,edgeContinuity);
+        #endif
+      }
+      #ifdef REFLECTION_PASS
+        float receiver=roadPixel(source.a)&&origin.z> -roadRange&&edgeContinuity>.01?wetSurfaceKey(origin.z):0.;
+        // Preserve signed HDR deltas directly. The byte fallback uses 128 as
+        // exact neutral and leaves 127 levels for either direction.
+        #ifdef BYTE_REFLECTION
+          gl_FragColor=vec4((change*127.+128.)/255.,receiver);
+        #else
+          gl_FragColor=vec4(change,receiver);
+        #endif
+      #else
+        gl_FragColor=vec4(max(vec3(0.),source.rgb),1.);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      #endif
     }
   `})
-  const plane=new T.Mesh(new T.PlaneGeometry(2,2),material);plane.frustumCulled=false;scene.add(plane)
-  function setQuality(ratio){
-    const detailed=ratio>=2,walls=Boolean(path?.get&&path.count>1&&ratio>=1.35)
-    if(hullEnabled===detailed&&wallEnabled===walls&&fastFilter===(ratio<=1))return
+  // Avoid running duplicate derivative quads along the centre diagonal.
+  const fullscreen=new T.BufferGeometry()
+  fullscreen.setAttribute('position',new T.Float32BufferAttribute([-1,-1,0,3,-1,0,-1,3,0],3))
+  const plane=new T.Mesh(fullscreen,material);plane.frustumCulled=false;scene.add(plane)
+  let backdrop=null
+  function cabinBackdrop(cabinScene){
+    // Draw after opaque cabin groups, before glass and rain. Only samples
+    // still at the depth clear value need the full screen-space ray search.
+    if(!backdrop){
+      backdrop=new T.Group()
+      const mesh=new T.Mesh(fullscreen,material)
+      mesh.frustumCulled=false
+      mesh.renderOrder=backdrop.renderOrder=100000
+      backdrop.add(mesh)
+    }
+    if(backdrop.parent!==cabinScene){
+      detachBackdrop()
+      cabinScene.add(backdrop)
+    }
+    material.depthTest=true
+    material.depthFunc=T.EqualDepth
+    cabinScene.userData.reflectionBackdrop=backdrop
+    backdrop.visible=true
+    return backdrop
+  }
+  function detachBackdrop(){
+    const data=backdrop?.parent?.userData
+    if(data?.reflectionBackdrop===backdrop)delete data.reflectionBackdrop
+    backdrop?.removeFromParent()
+  }
+  const combine=indirect&&new T.ShaderMaterial({
+    defines:reflectionEncoding(),
+    depthTest:false,depthWrite:false,vertexShader:material.vertexShader,
+    uniforms:{image:material.uniforms.image,reflection:{value:indirect.texture},
+      depth:material.uniforms.depth,inverseDepth:material.uniforms.inverseDepth,rainFrame:material.uniforms.rainFrame},
+    fragmentShader:`
+      varying vec2 coord;
+      uniform sampler2D image,reflection,depth;
+      uniform vec4 inverseDepth,rainFrame;
+      ${roadResolveGLSL}
+      void main(){
+        vec4 source=texture2D(image,coord);
+        if(source.a>.135&&source.a<.54){
+          float raw=textureLod(depth,coord,0.).r*2.-1.;
+          vec2 projected=inverseDepth.xy*raw+inverseDepth.zw;
+          float pressure=rainFrame.w>0.?rainFrame.w-1.:-rainFrame.w;
+          vec2 samples=wetSampleUV(coord,vec2(textureSize(image,0)),vec2(textureSize(reflection,0)));
+          vec3 change=wetCorrection(reflection,samples,projected.x/max(.000001,projected.y),pressure);
+          float road=smoothstep(.135,.15,source.a)*(1.-smoothstep(.24,.54,source.a));
+          source.rgb+=change*road;
+        }
+        gl_FragColor=vec4(max(vec3(0.),source.rgb),1.);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`
+  })
+  function setQuality(quality){
+    const detailed=quality>=2,walls=Boolean(path?.get&&path.count>1&&quality>=1.35)
+    if(hullEnabled===detailed&&wallEnabled===walls&&fastFilter===(quality<=1))return
     if(detailed)hulls??=reflectionHulls(vehicles)
-    fastFilter=ratio<=1;hullEnabled=detailed;wallEnabled=walls;wallCursor=wallAnchor=-1
+    if(hullEnabled&&!detailed){
+      // Keep CPU projections for re-entry but release the detailed GPU atlas.
+      const atlas=hulls.uniforms.rimAtlas.value
+      if(atlas){atlas.dispose();atlas.needsUpdate=true}
+    }
+    fastFilter=quality<=1;hullEnabled=detailed;wallEnabled=walls;wallCursor=wallAnchor=-1
     material.dispose()
     if(detailed)Object.assign(material.uniforms,hulls.uniforms)
     material.defines=defines()
@@ -2067,10 +2973,50 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
         wallData[start+wallCount].w=lowPanels
       }
     }
+    // Project the exact endpoints and the encoded middle of each panel onto
+    // the axis through the two central posts. Linear spans stay in this range.
+    const left=wallData[wallCount/2],right=wallData[wallCount+1+wallCount/2]
+    const dx=right.x-left.x,dz=right.z-left.z
+    const margin=.08*(Math.abs(dx)+Math.abs(dz))+.001
+    let highest=-Infinity,reach=0
+    for(let side=0;side<2;side++){
+      const start=side*(wallCount+1)
+      let low=Infinity,high=-Infinity,previous=0,previousAlong=0
+      for(let slot=0;slot<=wallCount;slot++){
+        const post=wallData[start+slot]
+        highest=Math.max(highest,post.y)
+        const lateral=(post.x-left.x)*dx+(post.z-left.z)*dz
+        const along=(post.z-left.z)*dx-(post.x-left.x)*dz
+        reach=Math.max(reach,Math.abs(along))
+        low=Math.min(low,lateral);high=Math.max(high,lateral)
+        if(slot){
+          const prior=wallData[start+slot-1]
+          highest=Math.max(highest,(prior.y+post.y)*.5+prior.w)
+          const position=side*wallCount+slot-1
+          const code=bends[position>>2].getComponent(position%4)
+          const east=(code%4096-2048)/1024,south=((code>>12)-2048)/1024
+          const middle=(previous+lateral)*.5+east*dx+south*dz
+          const middleAlong=(previousAlong+along)*.5+south*dx-east*dz
+          reach=Math.max(reach,Math.abs(middleAlong))
+          low=Math.min(low,middle);high=Math.max(high,middle)
+        }
+        previous=lateral;previousAlong=along
+      }
+      wallRanges.setComponent(2*side,low-margin).setComponent(2*side+1,high+margin)
+    }
+    // The last post has no following bend. Two circuits reserve this slot for
+    // their catch-fence mask and keep the unconditional per-section traversal.
+    if(track.id!=='JP'&&track.id!=='US5'){
+      wallData[wallCount].w=highest+.005
+      wallData[2*wallCount+1].w=reach+margin
+    }
   }
-  function updateCapture(world,clock,progress){
+  function updateCapture(world,clock,progress,sim){
     const {localBefore,localAfter,priorEye,currentEye}=material.uniforms
-    const capture=hullEnabled&&roadCaptures.get(vehicles[0])
+    // The cockpit can share a frozen clock with an exterior warmup or photo.
+    // Standalone road renders can deliberately hide the body to isolate its probe.
+    const cockpit=sim&&vehicles[0]?.root.visible===false
+    const capture=hullEnabled&&!cockpit&&roadCaptures.get(vehicles[0])
     if(!capture||capture.renderer!==renderer||capture.scene!==world||capture.clock!==clock){
       localBefore.value=localAfter.value=null
       currentEye.value.w=priorEye.value.w=0
@@ -2083,18 +3029,66 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
     currentEye.value.copy(capture.current).w=blend*visibility
     priorEye.value.copy(capture.prior).w=(1-blend)*visibility
   }
-  return {render(world,camera,clock=performance.now()*.001,progress,speed,sim){
-    if(disposed)return
+  function prepareTargets(options){
+    const quality=options?.quality??renderer.getPixelRatio()
+    setQuality(quality)
     renderer.getDrawingBufferSize(size)
-    if(!size.x||!size.y)return
-    const ratio=renderer.getPixelRatio()
-    const scaled=fitWetTarget(size,ratio,renderer.capabilities?.maxTextureSize)
-    target.setSize(size.x,size.y)
-    setQuality(ratio)
+    if(!size.x||!size.y)return false
+    const scaled=fitWetTarget(size,quality,renderer.capabilities?.maxTextureSize,options?.resolution)
+    const pressure=reflectionPressure(options)
+    if(target.width!==size.x||target.height!==size.y)target.setSize(size.x,size.y)
+    if(indirect){
+      reflectionSize(traceSize,size,true,pressure)
+      if(indirect.width!==traceSize.x||indirect.height!==traceSize.y)indirect.setSize(traceSize.x,traceSize.y)
+    }
+    material.uniforms.rainFrame.value.set(1/size.x,1/size.y,0,scaled?1+pressure:0-pressure)
+    return true
+  }
+  function compile(){
+    if(disposed)return
+    // Allocate the final HDR/depth pair while loading, including on context
+    // restoration. The optional fast pass also starts at its final size.
+    if(!compileOnly&&prepareTargets(settings)&&!renderer.getRenderTarget())renderer.initRenderTarget?.(target)
+    // A post-processed race resolves into linear HDR. Compiling against
+    // the canvas here would link the entire trace twice on first launch.
+    const linear=settings?.raceOptics&&readOptics(settings).mode!=='off'&&renderer.extensions.has('EXT_color_buffer_float')
+    if(!indirect&&!linear){renderer.compile(scene,screen);return}
+    const previous=renderer.getRenderTarget(),face=renderer.getActiveCubeFace(),level=renderer.getActiveMipmapLevel()
+    // compile() only reads output settings. The reduced result and final
+    // composite can therefore select the same format without a real draw.
+    const output=indirect??new T.WebGLRenderTarget(1,1,{type:T.HalfFloatType,depthBuffer:false})
+    try{
+      renderer.setRenderTarget(output)
+      renderer.compile(scene,screen)
+      if(indirect){
+        if(!linear)renderer.setRenderTarget(previous,face,level)
+        plane.material=combine
+        renderer.compile(scene,screen)
+      }
+    }finally{
+      plane.material=material
+      renderer.setRenderTarget(previous,face,level)
+      if(!indirect)output.dispose()
+    }
+  }
+  // The garage retains only the shader program until the race material has
+  // acquired the same cache key. The fast linear pass needs a 1x1 target.
+  if(compileOnly)return {compile,dispose(){
+    if(disposed)return
+    disposed=true
+    scene.remove(plane);fullscreen.dispose();material.dispose()
+    wetSky.dispose()
+    combine?.dispose();indirect?.dispose()
+  }}
+  return {compile,get sceneDepth(){return disposed?undefined:target?.depthTexture},render(world,camera,clock=performance.now()*.001,progress,speed,sim,cabinScene){
+    if(backdrop)backdrop.visible=false
+    const options=settings??sim?.settings
+    if(disposed||!prepareTargets(options))return
     updateWalls(camera,progress)
     updateFinish(clock,progress??(wallCursor>=0?wallCursor*path.step:null),speed,sim)
-    updateCapture(world,clock,progress)
-    material.uniforms.rainFrame.value.set(1/size.x,1/size.y,clock*1.85%256,+scaled)
+    updateCapture(world,clock,progress,sim)
+    wetSky.update(world,path,progress,sim?.side)
+    material.uniforms.rainFrame.value.z=clock*1.85%256
     const previous=renderer.getRenderTarget(),face=renderer.getActiveCubeFace(),level=renderer.getActiveMipmapLevel()
     try{
       renderer.setRenderTarget(target)
@@ -2119,13 +3113,30 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
       }
       renderer.setRenderTarget(previous,face,level)
     }
-    if(hullEnabled)hulls.update(camera,clock,renderer)
+    if(hullEnabled)hulls.update(camera,clock,renderer,options?.resolution>=3840,reflectionPressure(options))
     material.uniforms.projection.value.copy(camera.projectionMatrix)
     const inverse=camera.projectionMatrixInverse.elements
     material.uniforms.inverseScreen.value.set(inverse[0],inverse[5],inverse[12],inverse[13])
     material.uniforms.inverseDepth.value.set(inverse[10],inverse[11],inverse[14],inverse[15])
     material.uniforms.toWorld.value.copy(camera.matrixWorld)
-    renderer.render(scene,screen)
+    if(wallEnabled){
+      // Only xyz is used for view-to-world transforms. Share the unused affine
+      // row with the fence bounds to keep the six-car fragment uniform budget.
+      const matrix=material.uniforms.toWorld.value.elements
+      matrix[3]=wallRanges.x;matrix[7]=wallRanges.y;matrix[11]=wallRanges.z;matrix[15]=wallRanges.w
+    }
+    if(!indirect){
+      if(cabinScene&&!previous)return cabinBackdrop(cabinScene)
+      material.depthTest=false
+      renderer.render(scene,screen)
+      return
+    }
+    try{
+      renderer.setRenderTarget(indirect)
+      renderer.render(scene,screen)
+    }finally{renderer.setRenderTarget(previous,face,level)}
+    plane.material=combine
+    try{renderer.render(scene,screen)}finally{plane.material=material}
   },dispose(){
     if(disposed)return
     disposed=true
@@ -2140,6 +3151,10 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
     material.uniforms.image.value=null
     material.uniforms.depth.value=null
     material.uniforms.localBefore.value=material.uniforms.localAfter.value=null
+    detachBackdrop()
+    backdrop=null
     scene.remove(plane);plane.geometry.dispose();material.dispose();target.dispose()
+    wetSky.dispose()
+    combine?.dispose();indirect?.dispose()
   }}
 }

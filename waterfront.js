@@ -1,9 +1,13 @@
+import {bindWindsock} from './race-windsock.js'
+import {mooringLoad,fountainMotion,fountainSpeeds,fountainRadii,fountainInflow,landingRadii,flightSteps} from './waterfront-wind.js'
+import {nativeFountainSpray,nativeFountainPool} from './waterfront-fountain.js'
+import {mooredSlope} from './harbor-wave.js'
 import * as T from 'three'
 import {texture} from './models.js'
 import {generator,spectators} from './materials.js'
 import {rainfallWind} from './weather-cover.js'
 import {roadHeight} from './surface.js'
-import {harborFlow,quayWave,quayStart,quayEnd,quaySpan,marinaStart,marinaEnd,flyerEnd,marinaWall,marinaBay,yasStart,yasEnd,yasWall,yasBasin} from './harbor-wave.js'
+import {harborFlow,quayStart,quayEnd,quaySpan,marinaStart,marinaEnd,flyerEnd,marinaWall,marinaBay,yasStart,yasEnd,yasWall,yasBasin} from './harbor-wave.js'
 
 const smooth=(start,end,value)=>T.MathUtils.smoothstep(value,start,end)
 export function siteSeed(east,south,zone=0){
@@ -441,6 +445,10 @@ export function waterfront(track,path,wet=false){
 }
 
 const facades=new Map()
+export function waterfrontMaps(){
+  return [...facades.values(),hullShade,rushes,visitors,limestone,pavingGrain,leaves,bayGlass]
+}
+
 function skin(warm){
   if(facades.has(warm))return facades.get(warm)
   const random=generator(34173),decor=generator(436824)
@@ -475,7 +483,21 @@ function skin(warm){
               ctx.beginPath();ctx.arc(left+4+decor()*width,top+21+decor()*3,1.3+decor()*2.55,0,Math.PI*2);ctx.fill()
             }
           }
-        }else ctx.fillRect(left+1,top+1,40,29)
+        }else{
+          ctx.fillRect(left+1,top+1,40,29)
+          // Bake the reveal, interior partitions and roller shades into the
+          // existing mipmapped facade so distant panes share a single sample.
+          ctx.fillStyle='#122e4666';ctx.fillRect(left+1,top+1,40,3)
+          if(decor()<.45){
+            const drop=4+Math.floor(decor()*16)
+            ctx.fillStyle=decor()<.34?'#f3e5c24e':'#b1d5e341'
+            ctx.fillRect(left+2,top+3,38,drop)
+            ctx.fillStyle='#1a384857';ctx.fillRect(left+2,top+3+drop,38,1)
+          }
+          ctx.fillStyle='#17354c7d';ctx.fillRect(left+20,top+2,2,27)
+          ctx.fillStyle='#d9eff765';ctx.fillRect(left+22,top+2,1,27)
+          ctx.fillRect(left+2,top+28,38,1)
+        }
       }
       ctx.fillStyle=warm?'#dce1ed91':'#8cb5d341';ctx.fillRect(0,top+22,512,9)
       ctx.fillStyle='#f3f3ee';ctx.fillRect(0,top+30,512,warm?2:1)
@@ -1032,7 +1054,12 @@ function rockGrove(scene,land,trees,{positions,colors,indices,sides,rows,radiusS
   scene.add(mesh)
 }
 
-function packHarborNormals(shape){
+function packHarborNormals(shape,scratch){
+  if(scratch){
+    const length=shape.attributes.position.array.length
+    if(!scratch.normals||scratch.normals.length<length)scratch.normals=new Float32Array(length)
+    shape.setAttribute('normal',new T.BufferAttribute(scratch.normals.subarray(0,length),3))
+  }
   shape.computeVertexNormals()
   const source=shape.attributes.normal.array,values=new Int16Array(source.length)
   for(let index=0;index<source.length;index++)values[index]=Math.round(source[index]*32767)
@@ -1632,8 +1659,226 @@ function retainingWall(scene,path,block,{shoreline:level,groundAt},settings){
   surface.receiveShadow=true;scene.add(surface)
 }
 
+// Hulls, handrails and ropes are ordered by vessel. Some details such as
+// flybridges form a second run at the end, switchable by distance.
+function vesselSections(mesh,margin,vesselId=mesh.geometry.attributes.vesselId){
+  const shape=mesh.geometry,{position}=shape.attributes
+  const index=shape.index?.array,stride=vesselId?.meshPerAttribute??1,parts=[]
+  const count=mesh.isInstancedMesh?mesh.count:index?.length??position.count
+  const point=new T.Vector3(),pose=new T.Matrix4(),box=new T.Box3()
+  if(mesh.isInstancedMesh&&!shape.boundingBox)shape.computeBoundingBox()
+  let previous=-1,part
+  for(let corner=0;corner<count;corner++){
+    const vertex=mesh.isInstancedMesh?Math.floor(corner/stride):index?index[corner]:corner
+    const boat=vesselId?vesselId.array[vertex]:vertex
+    if(previous!==boat){
+      part={start:corner,end:corner,bounds:new T.Box3()}
+      parts.push(part)
+      previous=boat
+    }
+    if(mesh.isInstancedMesh){
+      mesh.getMatrixAt(corner,pose)
+      part.bounds.union(box.copy(shape.boundingBox).applyMatrix4(pose))
+    }else part.bounds.expandByPoint(point.fromBufferAttribute(position,vertex))
+    part.end=corner+1
+  }
+  for(const part of parts)part.bounds.expandByScalar(margin)
+  return parts
+}
+
+// Three builds the render list before object.onBeforeRender. Reject empty
+// batches and long rows of boats whose bounding sphere overlaps the camera
+// but whose occupied space is outside the view.
+class HarborLayers extends T.Layers{
+  constructor(mesh,view,margin,strips,shiftInstances){
+    super()
+    this.mask=mesh.layers.mask
+    this.mesh=mesh
+    this.view=view
+    if(mesh.onBeforeRender!==T.Object3D.prototype.onBeforeRender)this.prepare=mesh.onBeforeRender
+    if(mesh.frustumCulled&&margin!==null){
+      const parts=strips??vesselSections(mesh,margin)
+      this.bounds=new T.Box3()
+      for(const part of parts)this.bounds.union(part.bounds)
+      if(strips||parts.length>1){
+        this.parts=parts
+        this.staticInstances=!!shiftInstances
+        this.limitRange(shiftInstances)
+      }
+    }
+  }
+  limitRange(shiftInstances){
+    const {mesh,view}=this,shape=mesh.geometry
+    const detail=mesh.onBeforeRender,range=mesh.isInstancedMesh?mesh:shape.drawRange
+    let originalCount,originalStart
+    mesh.onBeforeRender=(renderer,scene,camera)=>{
+      if(view.camera!==camera||this.pass!==view.pass){
+        detail.call(mesh,renderer,scene,camera)
+        return
+      }
+      if(!this.trim)return
+      originalCount=range.count
+      if(shiftInstances)shiftInstances(this.start)
+      else if(!mesh.isInstancedMesh){
+        originalStart=range.start
+        range.start=this.start
+      }
+      range.count=this.end-this.start
+    }
+    this.restore=mesh.onAfterRender=()=>{
+      if(originalCount===undefined)return
+      if(shiftInstances)shiftInstances(0)
+      else if(!mesh.isInstancedMesh)range.start=originalStart
+      range.count=originalCount
+      originalCount=undefined
+    }
+  }
+  instanceEnd(){
+    const {mesh,parts,view}=this,ids=mesh.geometry.attributes.vesselId
+    const stride=ids?.meshPerAttribute??1
+    // Nearby capstans keep one compacted vessel ID per three instances.
+    if(stride>1){
+      for(let slot=mesh.count/stride-1;slot>=0;slot--){
+        if(view.frustum.intersectsBox(parts[ids.array[slot]-1].bounds))return (slot+1)*stride
+      }
+    }else{
+      for(let index=parts.length-1;index>=0;index--){
+        if(view.frustum.intersectsBox(parts[index].bounds))return parts[index].end
+      }
+    }
+    return 0
+  }
+  visiblePart(part){
+    const {eye,frustum}=this.view
+    return (!part.reach||part.bounds.distanceToPoint(eye)<part.reach)&&frustum.intersectsBox(part.bounds)
+  }
+  test(layers){
+    if(!super.test(layers))return false
+    const {camera,pass}=this.view
+    if(!camera||camera.layers!==layers)return true
+    // WebGLRenderer checks the same layers when queueing and drawing.
+    if(this.pass!==pass){
+      this.visible=this.inView(camera)
+      this.pass=pass
+    }
+    return this.visible
+  }
+  inView(camera){
+    const {frustum,clipBounds,identity,box}=this.view
+    const mesh=this.mesh
+    // A context loss can skip the previous pass's onAfterRender callback.
+    this.restore?.()
+    this.trim=false
+    this.prepare?.(null,null,camera)
+    if(mesh.count===0||mesh.geometry.drawRange.count===0)return false
+    if(this.reflections&&clipBounds&&camera.isPerspectiveCamera)return this.reflections(this.view)
+    if(!clipBounds||!this.bounds||!mesh.frustumCulled)return true
+    const world=mesh.matrixWorld
+    if(!world.equals(identity))return frustum.intersectsBox(box.copy(this.bounds).applyMatrix4(world))
+    if(!frustum.intersectsBox(this.bounds))return false
+    if(!this.parts)return true
+    if(mesh.isInstancedMesh&&!this.staticInstances){
+      this.start=0
+      this.end=this.instanceEnd()
+      this.trim=this.end>0
+      return this.trim
+    }
+    // Trim only the invisible prefix and suffix to retain a single draw.
+    const parts=this.parts,range=mesh.geometry.drawRange
+    const start=this.staticInstances?0:range.start,count=this.staticInstances?mesh.count:start+range.count
+    let first=0,last=parts.length-1
+    while(last>=0&&parts[last].start>=count)last--
+    while(first<=last&&(parts[first].end<=start||!this.visiblePart(parts[first])))first++
+    if(first>last)return false
+    while(last>first&&!this.visiblePart(parts[last]))last--
+    this.start=Math.max(start,parts[first].start)
+    this.end=Math.min(count,parts[last].end)
+    this.trim=true
+    return true
+  }
+}
+
+const harborViews=new WeakMap()
+function harborView(scene){
+  if(harborViews.has(scene))return harborViews.get(scene)
+  const view={camera:null,pass:0,frustum:new T.Frustum(),identity:new T.Matrix4(),box:new T.Box3(),eye:new T.Vector3()}
+  harborViews.set(scene,view)
+  const projection=new T.Matrix4(),before=scene.onBeforeRender,after=scene.onAfterRender
+  scene.onBeforeRender=function(renderer,world,camera,target){
+    before.call(this,renderer,world,camera,target)
+    view.pass++
+    view.camera=camera.isArrayCamera||renderer?.xr?.isPresenting?null:camera
+    view.clipBounds=view.camera&&renderer?.isWebGLRenderer&&(camera.isPerspectiveCamera||camera.isOrthographicCamera)
+    if(view.clipBounds){
+      view.eye.setFromMatrixPosition(camera.matrixWorld)
+      view.frustum.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse))
+    }
+  }
+  scene.onAfterRender=function(renderer,world,camera){
+    view.camera=null
+    after.call(this,renderer,world,camera)
+  }
+  return view
+}
+
+function harborLimits(scene){
+  const view=harborView(scene)
+  return function limit(mesh,margin=1,parts){
+    mesh.layers=new HarborLayers(mesh,view,margin,parts)
+  }
+}
+
+// Each span is contiguous. WebGL has no base-instance draw, so bind views
+// into the same immutable buffers, with the first visible instance as origin.
+function coastalSpans(scene,mesh,ends){
+  const shape=mesh.geometry,parts=[],point=new T.Vector3(),pose=new T.Matrix4(),box=new T.Box3()
+  const instanced=mesh.isInstancedMesh
+  if(instanced&&!shape.boundingBox)shape.computeBoundingBox()
+  let start=0
+  for(const end of ends){
+    if(end===start)continue
+    const bounds=new T.Box3()
+    for(let index=start;index<end;index++){
+      if(instanced){
+        mesh.getMatrixAt(index,pose)
+        bounds.union(box.copy(shape.boundingBox).applyMatrix4(pose))
+      }else bounds.expandByPoint(point.fromBufferAttribute(shape.attributes.position,shape.index.array[index]))
+    }
+    parts.push({start,end,bounds:bounds.expandByScalar(.02)})
+    start=end
+  }
+  if(!instanced){
+    harborLimits(scene)(mesh,0,parts)
+    return
+  }
+  const buffers=[]
+  function bind(target,name){
+    const attribute=target[name],stride=attribute.itemSize
+    const data=new T.InstancedInterleavedBuffer(attribute.array,stride)
+    const views=new Map()
+    for(const {start} of parts)views.set(start,new T.InterleavedBufferAttribute(data,stride,start*stride,attribute.normalized))
+    target[name]=views.get(0)
+    buffers.push({target,name,views})
+  }
+  bind(mesh,'instanceMatrix')
+  if(mesh.instanceColor)bind(mesh,'instanceColor')
+  if(shape.attributes.litStation)bind(shape.attributes,'litStation')
+  mesh.layers=new HarborLayers(mesh,harborView(scene),0,parts,offset=>{
+    for(const {target,name,views} of buffers)target[name]=views.get(offset)
+  })
+}
+
+function coastalRows(scene,mesh,stride){
+  const count=mesh.isInstancedMesh?mesh.count:mesh.geometry.index.count
+  const ends=[]
+  for(let end=stride;end<count;end+=stride)ends.push(end)
+  ends.push(count)
+  coastalSpans(scene,mesh,ends)
+}
+
 function harborContact(scene,land,settings,name='hercules-water-contact'){
   const batches=new Map(),level=land.shoreline+.072,timer={value:0}
+  const limit=harborLimits(scene)
   const reach=settings.wet?137:205
   const material=new T.MeshBasicMaterial({transparent:true,depthWrite:false,side:T.DoubleSide,forceSinglePass:true})
   material.onBeforeCompile=shader=>{
@@ -1672,13 +1917,17 @@ function harborContact(scene,land,settings,name='hercules-water-contact'){
       diffuseColor.a=washFade*washProfile.y*(.26*shade+.24*edge+.41*froth)*(1.-smoothstep(.64,1.,band));`)
     shorelineClip(shader,land.coastMask,'washSite')
   }
+  const bankPoint=new T.Vector3()
   function strip(points,intensity,loop=false,boat=0){
     const [east,south]=points[0],zone=land.group(east,south)
-    if(!batches.has(zone))batches.set(zone,{positions:[],uv:[],indices:[],slides:[]})
-    const {positions,uv,indices,slides}=batches.get(zone),first=positions.length/3
+    if(!batches.has(zone))batches.set(zone,{positions:[],uv:[],indices:[],slides:[],strips:[]})
+    const {positions,uv,indices,slides,strips}=batches.get(zone),first=positions.length/3
+    const start=indices.length,bounds=new T.Box3()
     for(const [east,south,across,along,slopeEast=0,slopeSouth=0] of points){
       const site=positions.length/3
       positions.push(east,level,south,east+across,level,south+along)
+      bounds.expandByPoint(bankPoint.set(east,level,south))
+      bounds.expandByPoint(bankPoint.set(east+across,level,south+along))
       uv.push(0,intensity,255,intensity)
       if(boat){
         while(slides.length<site*3)slides.push(0)
@@ -1688,6 +1937,9 @@ function harborContact(scene,land,settings,name='hercules-water-contact'){
     }
     const last=positions.length/3-2
     if(loop)indices.push(last,last+1,first,first,last+1,first+1)
+    // Leave headroom for the hull intersection to slide and for float rounding.
+    bounds.expandByScalar(boat?1:.01)
+    strips.push({start,end:indices.length,bounds,reach:reach*(.71+.29*intensity/255)+.01})
   }
   function pier(east,south,length,angle,slips){
     const sine=Math.sin(angle),cosine=Math.cos(angle),half=slips?2.1:4.5,reach=slips?.68:1.14
@@ -1703,9 +1955,9 @@ function harborContact(scene,land,settings,name='hercules-water-contact'){
   function vessel(positions,base,sections,scale,boat){
     const rim=[]
     function intersection(low,high){
-      const ratio=(level-positions[low+1])/(positions[high+1]-positions[low+1])
       const depth=positions[high+1]-positions[low+1]
-      rim.push([T.MathUtils.lerp(positions[low],positions[high],ratio),T.MathUtils.lerp(positions[low+2],positions[high+2],ratio),
+      const ratio=(level-positions[low+1])/depth
+      rim.push([T.MathUtils.lerp(positions[low],positions[high],ratio),T.MathUtils.lerp(positions[low+2],positions[high+2],ratio),0,0,
         (positions[low]-positions[high])/depth,(positions[low+2]-positions[high+2])/depth])
     }
     for(let station=0;station<sections;station++){
@@ -1718,13 +1970,14 @@ function harborContact(scene,land,settings,name='hercules-water-contact'){
       const before=rim.at(station-1),after=rim[(station+1)%rim.length]
       const across=after[1]-before[1],along=before[0]-after[0]
       const width=reach/Math.hypot(across,along)
-      rim[station].splice(2,0,across*width,along*width)
+      rim[station][2]=across*width
+      rim[station][3]=along*width
     }
     strip(rim,143,true,boat)
   }
   function draw(){
     let floating
-    for(const [zone,{positions,uv,indices,slides}] of batches){
+    for(const [zone,{positions,uv,indices,slides,strips}] of batches){
       const shape=new T.BufferGeometry()
       shape.setAttribute('position',new T.Float32BufferAttribute(positions,3))
       shape.setAttribute('uv',new T.BufferAttribute(new Uint8Array(uv),2,true))
@@ -1758,12 +2011,14 @@ function harborContact(scene,land,settings,name='hercules-water-contact'){
         const squared=(view[12]-center.x)**2+(view[13]-center.y)**2+(view[14]-center.z)**2
         shape.setDrawRange(0,squared>(reach+radius)**2?0:shape.index.count)
       }
+      limit(mesh,0,strips)
       zone.add(mesh)
     }
+    batches.clear()
     const update=scene.userData.update
     scene.userData.update=sim=>{update?.(sim);timer.value=sim.clock??0}
   }
-  return {strip,pier,vessel,draw,timer}
+  return {strip,pier,vessel,draw,timer,limit}
 }
 
 function harborEnsign(anchor,timer,wet,boatScale=0){
@@ -1787,6 +2042,7 @@ function harborEnsign(anchor,timer,wet,boatScale=0){
   if(boatScale)mesh.scale.setScalar(boatScale*.62)
   mesh.position.fromArray(anchor);mesh.rotation.y=-Math.atan2(rainfallWind.south,rainfallWind.east)
   const phaseShift=boatScale?anchor[0]*.031+anchor[2]*.009:0
+  const gustSlope=new Float64Array(columns)
   let last=-1
   function wind(time){
     if(time>=last&&time-last<1/24)return
@@ -1794,12 +2050,18 @@ function harborEnsign(anchor,timer,wet,boatScale=0){
     time+=phaseShift
     const gust=.59+.22*Math.sin(time*1.75)+.19*Math.sin(time*.64)
     const travel=time*(wet?5.56:6.7)-.58*Math.cos(time*1.75),sag=(wet?.71:.57)-.5*gust
+    for(let step=1;step<=columns;step++)gustSlope[step-1]=.16*Math.sin(time*2.84-(step-.5)/columns*5.5)
     for(let first=0;first<cloth.count;first+=columns+1){
+      // Both colour bands share the same moving seam, with separate normals.
+      if(first===cloth.count/2){
+        cloth.array.copyWithin(3*first,3*(first-columns-1),3*first)
+        continue
+      }
       let along=0,up=positions[3*first+1],across=0
       for(let step=1;step<=columns;step++){
         const ratio=(step-.5)/columns,phase=ratio*11.75-travel+positions[3*first+1]*.61
         const ripple=(.25+.75*ratio)*(.48+.46*gust)*Math.cos(phase)
-        const slope=-sag*(.63+.74*ratio)+ratio*(.12*Math.sin(phase)+.16*Math.sin(time*2.84-ratio*5.5))
+        const slope=-sag*(.63+.74*ratio)+ratio*(.12*Math.sin(phase)+gustSlope[step-1])
         const advance=width/columns/Math.hypot(1,ripple,slope)
         along+=advance;up+=advance*slope;across+=advance*ripple
         cloth.setXYZ(first+step,along,up,across)
@@ -2658,42 +2920,81 @@ function floatMaterial(material,rise,mode='mesh',vessel=0){
 
 function vesselWaves(scene,shadows,rise,wet){
   const tilt=rise.tilt.value
+  // Factor the fixed mooring coordinates and response delay out of quayWave.
+  // Every probe then shares the same two time-dependent drift rotations.
+  const taps=5,probeCount=5,phases=new Float64Array(shadows.length*taps*probeCount*6)
+  let cursor=0
+  function probe(east,south,lag){
+    const lateral=south*.65+lag*.31,longitudinal=east*.28-lag*.14
+    phases[cursor++]=Math.sin(lateral)
+    phases[cursor++]=Math.cos(lateral)
+    phases[cursor++]=Math.sin(longitudinal)
+    phases[cursor++]=Math.cos(longitudinal)
+    phases[cursor++]=east*2.17+south*4.13-lag*1.1
+    phases[cursor++]=east*.74-south*.81+lag*.92
+  }
   const samples=shadows.map(([east,,south,angle,scale,,,beamFactor],index)=>{
     const cos=Math.cos(angle),sin=Math.sin(angle),beam=3.7*beamFactor*scale
     const bow=14.8*scale,stern=12.9*scale
     tilt[4*index+4]=east;tilt[4*index+5]=south
     const length=bow+stern
     const tau=T.MathUtils.clamp(.46+length*.018,.58,1.12)
-    const step=tau*.23,weights=[]
+    const step=tau*.23,weights=new Float64Array(taps)
     let total=0
-    for(let sample=1;sample<=5;sample++){
-      const lag=sample*step,weight=lag*Math.exp(-lag/tau)
-      weights.push([lag,weight]);total+=weight
+    for(let sample=0;sample<weights.length;sample++){
+      const lag=(sample+1)*step
+      weights[sample]=lag*Math.exp(-lag/tau)
+      total+=weights[sample]
+      probe(east,south,lag)
+      probe(east+beam*cos,south-beam*sin,lag)
+      probe(east-beam*cos,south+beam*sin,lag)
+      probe(east+stern*sin,south+stern*cos,lag)
+      probe(east-bow*sin,south-bow*cos,lag)
     }
-    for(const weight of weights)weight[1]/=total
-    return {east,south,cos,sin,beam,bow,stern,gain:(wet?1.16:.86)/(scale*.46+.59),floor:.072-.229*scale,weights}
+    for(let sample=0;sample<weights.length;sample++)weights[sample]/=total
+    return {cos,sin,beam,bow,stern,gain:(wet?1.16:.86)/(scale*.46+.59),floor:.072-.229*scale,weights}
   })
+  const heights=new Float64Array(taps*probeCount)
   const update=scene.userData.update
+  const savedRise=rise.value.slice(),savedTilt=tilt.slice()
+  const windLoad=mooringLoad()
   scene.userData.update=sim=>{
     update?.(sim)
-    const time=sim.clock??0
+    const time=Number.isFinite(sim.clock)?sim.clock:0
+    const load=windLoad(sim,time)
+    if(!load){
+      // Replay and reflection passes may have temporarily overridden the uniforms.
+      rise.value.set(savedRise)
+      tilt.set(savedTilt)
+      return
+    }
+    const acrossSin=Math.sin(time*.31),acrossCos=Math.cos(time*.31)
+    const alongSin=Math.sin(time*.14),alongCos=Math.cos(time*.14)
+    let phase=0
     for(let index=0;index<samples.length;index++){
-      const {east,south,cos,sin,beam,bow,stern,gain,floor,weights}=samples[index]
+      const {beam,bow,stern,gain,floor,weights}=samples[index]
+      for(let site=0;site<heights.length;site++,phase+=6){
+        const x=.38*(phases[phase]*acrossCos-phases[phase+1]*acrossSin)
+        const z=.38*(phases[phase+2]*alongCos+phases[phase+3]*alongSin)
+        const surge=Math.sin(phases[phase+4]+x*2.17+z*4.13+time*1.1)
+        const swell=Math.sin(phases[phase+5]+x*.74-z*.81-time*.92+surge*.62)
+        heights[site]=.034*surge+.066*swell
+      }
       let waveHeight=0,across=0,along=0
-      for(const [lag,weight] of weights){
-        const delayed=time-lag
-        waveHeight+=weight*quayWave(east,south,delayed)
-        across+=weight*(quayWave(east+beam*cos,south-beam*sin,delayed)-quayWave(east-beam*cos,south+beam*sin,delayed))
-        along+=weight*(quayWave(east+stern*sin,south+stern*cos,delayed)-quayWave(east-bow*sin,south-bow*cos,delayed))
+      for(let sample=0;sample<weights.length;sample++){
+        const base=sample*probeCount,weight=weights[sample]
+        waveHeight+=weight*heights[base]
+        across+=weight*(heights[base+1]-heights[base+2])
+        along+=weight*(heights[base+3]-heights[base+4])
       }
       const height=Math.max(floor,.48*gain*waveHeight)
-      const roll=T.MathUtils.clamp(.32*gain*across/(2*beam),-.01,.01)
-      const pitch=T.MathUtils.clamp(.29*gain*along/(bow+stern),-.003,.003)
-      const limit=Math.min(1,(height-floor)/Math.max(.00001,Math.abs(roll)*beam+Math.abs(pitch)*bow))
+      const roll=.32*gain*across/(2*beam)
+      const pitch=.29*gain*along/(bow+stern)
       rise.value[index+1]=height
-      tilt[4*index+6]=limit*(roll*cos+pitch*sin)
-      tilt[4*index+7]=limit*(pitch*cos-roll*sin)
+      mooredSlope(tilt,4*index+6,samples[index],load,roll,pitch,height)
     }
+    savedRise.set(rise.value)
+    savedTilt.set(tilt)
   }
 }
 
@@ -2708,6 +3009,8 @@ function yachtBasins(scene,land,berths,settings,contact){
     tilt:{value:new Float32Array(4*(berths.length+1))},level:{value:land.shoreline}}:null
   timer.boatRise=rise
   const finish=yachtFinish(settings,land.shoreline,timer)
+  const limit=contact?.limit??harborLimits(scene)
+  const fleet={finish,lines:{},fender,rise,limit,indices:new HullIndices(),stations:[]}
   if(rise){
     floatMaterial(finish,rise)
     floatMaterial(paint,rise,'instance')
@@ -2718,22 +3021,33 @@ function yachtBasins(scene,land,berths,settings,contact){
     if(!basins.has(region))basins.set(region,[])
     basins.get(region).push(berth)
   }
+  // Scratch storage is shared only while building the harbor. Each cell
+  // receives compact, independent attributes once its hulls are complete.
+  let largest=0
+  for(const boats of basins.values())largest=Math.max(largest,boats.length)
+  const vertices=largest*(rise?fineHull.sections*34:coarseHull.sections*32)
+  fleet.coordinates=new Float32Array(vertices*3)
+  fleet.colors=new Uint16Array(vertices*3)
+  fleet.coating=finish.isMeshStandardMaterial?new Uint8Array(vertices):null
   for(const [region,boats] of basins){
     const transforms=[]
     function fitting(east,up,south,width,height,depth,tint,angle,boat){
       transforms.push([east,up,south,width,height,depth,angle,tint,boat])
     }
-    const batch=yachts(region,boats,fitting,settings,land.coastMask,contact,fender,finish,rise,shadows.length)
+    const batch=yachts(region,boats,fitting,settings,land.coastMask,contact,fleet,shadows.length)
     shadows.push(...batch)
     const details=new T.InstancedMesh(rise?shape.clone():shape,paint,transforms.length)
-    if(rise)details.geometry.setAttribute('vesselId',new T.InstancedBufferAttribute(Uint8Array.from(transforms,row=>row[8]),1))
+    const vesselId=new T.InstancedBufferAttribute(Uint8Array.from(transforms,row=>row[8]),1)
+    if(rise)details.geometry.setAttribute('vesselId',vesselId)
     details.name='yacht-fittings'
     transforms.forEach(([east,up,south,width,height,depth,angle,tint],index)=>{
       matrix.position.set(east,up,south);matrix.rotation.y=angle;matrix.scale.set(width,height,depth);matrix.updateMatrix()
       details.setMatrixAt(index,matrix.matrix);details.setColorAt(index,color.setHex(tint))
     })
+    limit(details,1,vesselSections(details,rise?1:0,vesselId))
     region.add(details)
   }
+  if(fleet.helm)for(const shape of Object.values(fleet.helm))shape.dispose()
   const masts=shadows.map(shadow=>shadow[8]).filter(Boolean)
   if(rise)vesselWaves(scene,shadows,rise,settings.wet)
   if(masts.length&&settings.quality>.8){
@@ -2749,10 +3063,12 @@ function yachtBasins(scene,land,berths,settings,contact){
       matrix.rotation.y=angle;matrix.scale.set(.29*scale,tip-foot,.45*scale)
       matrix.updateMatrix();columns.setMatrixAt(index,matrix.matrix)
     })
-    columns.name='sailboat-masts';scene.add(columns)
+    columns.name='sailboat-masts'
+    limit(columns)
+    scene.add(columns)
   }
-  if(settings.quality>=2)bowHardware(scene,shadows,settings.wet,rise)
-  if(settings.quality>0.8&&settings.reflections!==false)waterReflection(scene,shadows,settings.wet,land.coastMask,timer,masts)
+  if(settings.quality>=2)bowHardware(scene,shadows,settings.wet,rise,limit)
+  if(settings.quality>0.8&&settings.reflections!==false)waterReflection(scene,shadows,settings.wet,land.coastMask,timer,masts,limit)
 }
 
 export function linerSite(docks,level,groundAt,waterAt,settings){
@@ -2952,9 +3268,12 @@ function furledMainsail(point,positions,indices,shade,top,seed){
   }
 }
 
-function sailingHelms(point,part,positions,indices,shade,beam,deck){
-  const wheel=new T.TorusGeometry(.51,.029,6,24),spoke=new T.CylinderGeometry(.013,.022,.445,6,1,true)
-  const hub=new T.CylinderGeometry(.086,.113,.217,12).rotateX(Math.PI*.5)
+function sailingHelms(point,part,positions,indices,shade,beam,deck,fleet){
+  const {wheel,spoke,hub}=fleet.helm??={
+    wheel:new T.TorusGeometry(.51,.029,6,24),
+    spoke:new T.CylinderGeometry(.013,.022,.445,6,1,true),
+    hub:new T.CylinderGeometry(.086,.113,.217,12).rotateX(Math.PI*.5)
+  }
   const vertex=new T.Vector3()
   for(const side of [-1,1]){
     const axis=side*1.23*beam
@@ -2969,7 +3288,10 @@ function sailingHelms(point,part,positions,indices,shade,beam,deck){
         const along=10.58+.16*up+.987*vertex.z
         point(positions,axis+across,2.73+.987*up-.16*vertex.z-sheer(along),along)
       }
-      for(const slot of shape.index.array)indices.push(start+slot)
+      const triangles=shape.index.array
+      for(let index=0;index<triangles.length;index+=3){
+        indices.push(start+triangles[index],start+triangles[index+1],start+triangles[index+2])
+      }
     }
     part(axis,2.24,10.24,.32,.86,.38,deck)
     part(axis,2.69,10.28,.44,.28,.45,0x334052)
@@ -2982,10 +3304,9 @@ function sailingHelms(point,part,positions,indices,shade,beam,deck){
     append(hub,0x8a969e)
     for(let arm=0;arm<6;arm++)append(spoke,0xc6cdd2,arm*Math.PI/3,.29)
   }
-  wheel.dispose();spoke.dispose();hub.dispose()
 }
 
-function bowHardware(scene,shadows,wet,rise){
+function bowHardware(scene,shadows,wet,rise,limit){
   const positions=[],colors=[],indices=[],shade=new T.Color()
   const profile=[[-.035,.275,0x39434b],[.036,.275,0x65727b],[.052,.236,0xe9edf1],
     [.096,.221,0xc3cbd2],[.12,.151,0x617583],[.273,.143,0x98a8ac],[.318,.193,0xbfc8cf],
@@ -3035,6 +3356,7 @@ function bowHardware(scene,shadows,wet,rise){
   }
   const near=(wet?29:43)**2
   mesh.name='yacht-capstans';mesh.receiveShadow=true
+  limit(mesh)
   nearbyInstances(scene,mesh,3,wet?72:112,distance=>{
     if(distance<near)shape.setDrawRange(0,full)
     else shape.setDrawRange(full,indices.length-full)
@@ -3045,32 +3367,82 @@ function nearbyInstances(scene,mesh,groupSize,radius,updateDetail){
   const range=radius*radius,stride=groupSize*16,center=12+16*Math.floor(groupSize/2)
   mesh.computeBoundingSphere()
   const original=mesh.instanceMatrix.array.slice(),lastEye=new T.Vector3(Infinity,0,0)
+  const selected=new Int32Array(original.length/stride).fill(-1)
+  const upload={start:0,count:0}
   const boat=mesh.geometry.attributes.vesselId
+  const pass=harborView(scene),nearby=new Int32Array(selected.length)
+  const sphere=new T.Sphere()
+  let nearbyCount=0
+  // The compacted slots change with the camera. Test their source poses
+  // instead of caching bounds on a slot that may hold a different fixture.
+  let bounds
+  if(!boat){
+    mesh.layers=new HarborLayers(mesh,pass,null)
+    // The source transforms are immutable. The visible subset changes for
+    // each mirror and main camera, but each fixture's world sphere is fixed.
+    const pose=new T.Matrix4()
+    bounds=new Float64Array(selected.length*4)
+    for(let index=0;index<selected.length;index++){
+      sphere.copy(mesh.geometry.boundingSphere).applyMatrix4(pose.fromArray(original,index*stride))
+      sphere.center.toArray(bounds,index*4)
+      bounds[index*4+3]=sphere.radius+.2 // wind displacement of flowers and hanging vines
+    }
+  }
   mesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
   const before=scene.onBeforeRender
   scene.onBeforeRender=function(renderer,world,camera,target){
     before.call(this,renderer,world,camera,target)
     const view=camera.matrixWorld.elements
-    if((view[12]-lastEye.x)**2+(view[13]-lastEye.y)**2+(view[14]-lastEye.z)**2<4)return
-    lastEye.set(view[12],view[13],view[14])
-    let distance=Infinity,active=0
+    const moved=(view[12]-lastEye.x)**2+(view[13]-lastEye.y)**2+(view[14]-lastEye.z)**2>=4
+    if(moved){
+      lastEye.set(view[12],view[13],view[14])
+      nearbyCount=0
+      let distance=Infinity
+      for(let start=0;start<original.length;start+=stride){
+        const slot=start+center
+        const squared=(view[12]-original[slot])**2+(view[13]-original[slot+1])**2+(view[14]-original[slot+2])**2
+        if(squared>=range)continue
+        distance=Math.min(distance,squared)
+        nearby[nearbyCount++]=start
+      }
+      updateDetail?.(distance)
+    }else if(boat||!nearbyCount)return
+    const clip=!boat&&pass.clipBounds&&mesh.matrixWorld.equals(pass.identity)
     const poses=mesh.instanceMatrix.array
-    for(let start=0;start<original.length;start+=stride){
-      const slot=start+center
-      const squared=(view[12]-original[slot])**2+(view[13]-original[slot+1])**2+(view[14]-original[slot+2])**2
-      if(squared>=range)continue
-      distance=Math.min(distance,squared)
-      if(boat)boat.setX(active/stride,start/stride+1)
-      for(let offset=0;offset<stride;offset++)poses[active++]=original[start+offset]
+    let active=0,firstChange=Infinity,lastChange=0
+    for(let index=0;index<nearbyCount;index++){
+      const start=nearby[index]
+      if(clip){
+        const slot=4*(start/stride)
+        sphere.center.fromArray(bounds,slot)
+        sphere.radius=bounds[slot+3]
+        if(!pass.frustum.intersectsSphere(sphere))continue
+      }
+      if(selected[active]!==start){
+        selected[active]=start
+        if(boat)boat.setX(active,start/stride+1)
+        const base=active*stride
+        for(let offset=0;offset<stride;offset++)poses[base+offset]=original[start+offset]
+        firstChange=Math.min(firstChange,base)
+        lastChange=base+stride
+      }
+      active++
     }
-    mesh.count=active/16
-    if(active){
+    const previous=mesh.count/groupSize
+    if(previous>active)selected.fill(-1,active,previous)
+    mesh.count=active*groupSize
+    if(lastChange){
       if(boat)boat.needsUpdate=true
-      mesh.instanceMatrix.clearUpdateRanges()
-      mesh.instanceMatrix.addUpdateRange(0,active)
+      // A culled pass may have left dirty slots pending on the CPU.
+      const pending=mesh.instanceMatrix.updateRanges
+      if(pending.length){
+        firstChange=Math.min(firstChange,upload.start)
+        lastChange=Math.max(lastChange,upload.start+upload.count)
+      }else pending.push(upload)
+      upload.start=firstChange
+      upload.count=lastChange-firstChange
       mesh.instanceMatrix.needsUpdate=true
     }
-    updateDetail?.(distance)
   }
   scene.add(mesh)
 }
@@ -3138,7 +3510,9 @@ function yachtFinish(settings,level,timer){
       float portTrim=0.;
       float glassCoverage=0.;
       vec3 harborReflection=vec3(0.);
-      if(yachtSurface.y>.5){
+      vec3 glassEye=vec3(0.),glassNormal=vec3(0.);
+      bool cabinView=false;
+      if(yachtSurface.y>.5&&max(boardWidth.x,boardWidth.y)<.94){
         vec2 board=teakBoards+vec2(0.,.31*mod(floor(teakBoards.x),3.));
         vec2 seam=abs(fract(board+.5)-.5);
         vec2 caulk=1.-smoothstep(vec2(.004,.001),vec2(.045,.004)+boardWidth*.63,seam);
@@ -3156,7 +3530,7 @@ function yachtFinish(settings,level,timer){
         glassCoverage=clarity*(1.-smoothstep(-.16,-.11+blur,rimDistance));
         diffuseColor.rgb*=1.-clarity*(.38*seal+.29*smoothstep(.63,.91,teakBoards.y));
         diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.48,.54,.56),portTrim);
-      }else if(yachtSurface.x>.5){
+      }else if(yachtSurface.x>.5&&boardWidth.y<.37){
         bool windscreen=teakBoards.y>1.5;
         float border=windscreen?.5:min(teakBoards.y,1.-teakBoards.y);
         float pixel=max(.003,boardWidth.y);
@@ -3168,9 +3542,12 @@ function yachtFinish(settings,level,timer){
         float cloud=smoothstep(.32,.83,teakBoards.x);
         vec3 exterior=mix(vec3(.011,.029,.041),vec3(.115,.198,.267),skyline);
         exterior+=cloud*vec3(.068,.104,.146);
-        if(!windscreen&&border>.022&&clarity>.02){
+        cabinView=!windscreen&&border>.022&&clarity>.02;
+        if(cabinView){
           vec3 cabinEye=inverseTransformDirection(vViewPosition,viewMatrix);
           vec3 cabinNormal=inverseTransformDirection(vNormal,viewMatrix);
+          glassEye=cabinEye;
+          glassNormal=cabinNormal;
           float incidence=abs(dot(cabinEye,cabinNormal));
           vec3 offset=-cabinEye*(.57/max(.32,incidence));
           vec2 along=normalize(vec2(-cabinNormal.z,cabinNormal.x));
@@ -3180,7 +3557,7 @@ function yachtFinish(settings,level,timer){
           float shadeHeight=teakBoards.y+offset.y;
           float curtain=.53+.17*cos((floor(station)+.5)*2.61799388);
           float blind=smoothstep(curtain,curtain+.04+pixel,shadeHeight);
-          float slat=sin(shadeHeight*64.)*(1.-smoothstep(.023,.076,pixel));
+          float slat=pixel<.076?sin(shadeHeight*64.)*(1.-smoothstep(.023,.076,pixel)):0.;
           vec3 cabin=mix(vec3(.019,.032,.038),vec3(.146,.111,.079),blind*(.69+.26*slat));
           cabin*=1.-.76*divider;
           float reveal=clarity*smoothstep(.23,.96,incidence)*smoothstep(.022,.13,border);
@@ -3192,21 +3569,23 @@ function yachtFinish(settings,level,timer){
         diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.231,.287,.321),portTrim);
       }
       if(glassCoverage>.01){
-        vec3 glassEye=inverseTransformDirection(vViewPosition,viewMatrix);
-        vec3 glassNormal=inverseTransformDirection(vNormal,viewMatrix);
+        if(!cabinView){
+          glassEye=inverseTransformDirection(vViewPosition,viewMatrix);
+          glassNormal=inverseTransformDirection(vNormal,viewMatrix);
+        }
         vec3 specularRay=reflect(-glassEye,glassNormal);
         float grazing=1.-abs(dot(glassEye,glassNormal));
         float fresnel=.044+.956*grazing*grazing*grazing*grazing*grazing;
         float sea=1.-smoothstep(-.28,-.036,specularRay.y);
         vec3 skyLight=mix(vec3(.35,.48,.56),vec3(.13,.28,.47),smoothstep(.08,.79,specularRay.y));
         vec3 seaLight=vec3(.041,.141,.174);
-        if(sea>.01){
-          float reach=splashSite.z/max(.045,-specularRay.y);
+        float reach=splashSite.z/max(.045,-specularRay.y);
+        float blur=length(hullPixel)+waterPixel;
+        if(sea>.01&&blur<.14&&reach<19.){
           vec2 samplePos=splashSite.xy+specularRay.xz*reach;
           ${harborFlow}
           float surge=sin(wavePhase);
           float swell=sin(crest+surge*.62);
-          float blur=length(hullPixel)+waterPixel;
           float sharpness=(1.-smoothstep(.032,.14,blur))*(1.-smoothstep(4.,19.,reach));
           float glitter=smoothstep(.57,1.19,swell+.31*surge);
           seaLight+=sharpness*(vec3(.24,.31,.32)*glitter+vec3(.021,.058,.067)*swell);
@@ -3229,24 +3608,60 @@ function yachtFinish(settings,level,timer){
   return finish
 }
 
-function yachts(scene,berths,block,settings,coastMask,contact,fender,finish,rise,firstBoat){
-  const indices=[]
+// Reuse construction storage across harbor cells. Each finished hull owns
+// only its populated index range, with 16-bit indices where possible.
+class HullIndices{
+  constructor(){
+    this.data=new Uint32Array(8192)
+    this.length=0
+  }
+  push(a,b,c,d,e,f){
+    const size=d===undefined?3:6
+    if(this.length+size>this.data.length){
+      const next=new Uint32Array(this.data.length*2)
+      next.set(this.data)
+      this.data=next
+    }
+    this.data[this.length++]=a
+    this.data[this.length++]=b
+    this.data[this.length++]=c
+    if(size===6){
+      this.data[this.length++]=d
+      this.data[this.length++]=e
+      this.data[this.length++]=f
+    }
+  }
+  finish(vertexCount,extra){
+    const IndexArray=vertexCount>65535?Uint32Array:Uint16Array
+    const result=new IndexArray(this.length+(extra?.length??0))
+    result.set(this.data.subarray(0,this.length))
+    if(extra)result.set(extra,this.length)
+    this.length=0
+    return new T.BufferAttribute(result,1)
+  }
+}
+
+function yachts(scene,berths,block,settings,coastMask,contact,fleet,firstBoat){
+  const {fender,finish,rise,indices,lines:lineMaterials,limit}=fleet
   const flybridge=coastMask?.monaco&&settings.quality>.8?[]:null
   const shadows=[],ropes=[],rails=[],lifelines=[],fenders=[],ties=[],shade=new T.Color()
   const cleat=new T.Vector3(),postAnchor=new T.Vector3(),knot=new T.Vector3()
   const {sections,standard,cruiser}=settings.quality>.8?fineHull:coarseHull
-  let coordinates=new Float32Array(berths.length*sections*96),colors=new Uint16Array(coordinates.length)
-  let coating=finish.isMeshStandardMaterial?new Uint8Array(coordinates.length/3):null,finishIndex=1
-  const stations=[],perimeter=new Float32Array(sections)
+  let {coordinates,colors,coating}=fleet
+  const {stations}=fleet,perimeter=new Float32Array(sections)
+  let finishIndex=1
+  stations.length=0
   const positions={length:0,push(east,up,south){
     const start=this.length
     if(start===coordinates.length){
       const larger=new Float32Array(start*2),tints=new Uint16Array(start*2)
       larger.set(coordinates);tints.set(colors)
-      coordinates=larger;colors=tints
+      fleet.coordinates=coordinates=larger
+      fleet.colors=colors=tints
       if(coating){
         const expanded=new Uint8Array(start*2/3)
-        expanded.set(coating);coating=expanded
+        expanded.set(coating)
+        fleet.coating=coating=expanded
       }
     }
     coordinates[start]=east;coordinates[start+1]=up;coordinates[start+2]=south
@@ -3259,6 +3674,7 @@ function yachts(scene,berths,block,settings,coastMask,contact,fender,finish,rise
   for(const [east,level,south,direction,size,postEast,postSouth,sailing,postHeight=2.43] of berths){
     const boat=firstBoat+shadows.length+1
     if(rise)ranges.push([positions.length/3,rails.length/3,lifelines.length/3,ropes.length/3,ties.length/3,fenders.length/4])
+    else ranges.push({start:indices.length,vertex:positions.length/3,bounds:new T.Box3()})
     const seed=siteSeed(east,south)
     const random=generator(1+seed%2147483646),styles=generator(1+(seed+924412)%2147483646)
     const angle=direction??(east>200?0.71:1.13)+(random()-0.5)*1.21,scale=size??0.53+random()*0.77
@@ -3430,7 +3846,7 @@ function yachts(scene,berths,block,settings,coastMask,contact,fender,finish,rise
       if(settings.quality<=.8)part(0,(top+height)*.5,mast,.29,height-top,.45,carbon)
       part(0,top+.79,3.23,.28,.38,11.14,0x88939a)
       if(settings.quality>=2){
-        sailingHelms(point,part,positions,indices,shade,beamFactor,deck)
+        sailingHelms(point,part,positions,indices,shade,beamFactor,deck,fleet)
         furledMainsail(point,positions,indices,shade,top,seed%37)
         for(const ratio of [.21,.48,.75,1]){
           const along=-1.94+10.62*ratio
@@ -3566,11 +3982,8 @@ function yachts(scene,berths,block,settings,coastMask,contact,fender,finish,rise
     hull.setAttribute('cabinStation',new T.BufferAttribute(cabinStation,1))
     hull.setAttribute('coating',new T.BufferAttribute(coating.slice(0,positions.length/3),1))
   }
-  if(flybridge?.length){
-    hull.userData.flybridgeStart=indices.length
-    indices.push(...flybridge)
-  }
-  hull.setIndex(indices);packHarborNormals(hull)
+  if(flybridge?.length)hull.userData.flybridgeStart=indices.length
+  hull.setIndex(indices.finish(positions.length/3,flybridge));packHarborNormals(hull,fleet)
   const vessels=new T.Mesh(hull,finish)
   vessels.name='yacht-hulls'
   if(flybridge?.length){
@@ -3581,6 +3994,17 @@ function yachts(scene,berths,block,settings,coastMask,contact,fender,finish,rise
       hull.setDrawRange(0,distance<range?hull.index.count:hull.userData.flybridgeStart)
     }
   }
+  if(!rise){
+    // Static hulls have no vesselId buffer. Their indices are already ordered by berth.
+    const point=new T.Vector3(),position=hull.attributes.position
+    for(let index=0;index<ranges.length;index++){
+      const part=ranges[index],next=ranges[index+1]
+      part.end=next?.start??hull.index.count
+      const end=next?.vertex??position.count
+      for(let vertex=part.vertex;vertex<end;vertex++)part.bounds.expandByPoint(point.fromBufferAttribute(position,vertex))
+    }
+  }
+  limit(vessels,1,rise?undefined:ranges)
   scene.add(vessels)
   let showFenders
   if(fenders.length){
@@ -3600,28 +4024,41 @@ function yachts(scene,berths,block,settings,coastMask,contact,fender,finish,rise
       return squared<=range*range
     }
     fixtures.onBeforeRender=(_renderer,_scene,camera)=>{fixtures.count=showFenders(camera)?amount:0}
+    limit(fixtures)
     scene.add(fixtures)
   }
   if(rails.length){
     const railings=new T.BufferGeometry()
-    railings.setAttribute('position',new T.Float32BufferAttribute(rails.concat(lifelines),3))
-    const mesh=new T.LineSegments(railings,new T.LineBasicMaterial({color:0xc6cbca,transparent:true,opacity:0.55,depthWrite:false}))
+    const vertices=new Float32Array(rails.length+lifelines.length)
+    vertices.set(rails);vertices.set(lifelines,rails.length)
+    railings.setAttribute('position',new T.BufferAttribute(vertices,3))
+    if(!lineMaterials.rails){
+      lineMaterials.rails=new T.LineBasicMaterial({color:0xc6cbca,transparent:true,opacity:0.55,depthWrite:false})
+      floatMaterial(lineMaterials.rails,rise)
+    }
+    const mesh=new T.LineSegments(railings,lineMaterials.rails)
     assignBoats(railings,1,rails.length/3,lifelines.length/3)
-    floatMaterial(mesh.material,rise)
     mesh.name='yacht-rails'
     railings.computeBoundingSphere()
     const {center,radius}=railings.boundingSphere,near=rails.length/3,all=railings.attributes.position.count
     mesh.onBeforeRender=(_renderer,_scene,camera)=>{
       const view=camera.matrixWorld.elements
-      const distance=Math.hypot(view[12]-center.x,view[13]-center.y,view[14]-center.z)-radius
-      railings.setDrawRange(0,distance>255?0:distance>94?near:all)
+      const squared=(view[12]-center.x)**2+(view[13]-center.y)**2+(view[14]-center.z)**2
+      railings.setDrawRange(0,squared>(radius+255)**2?0:squared>(radius+94)**2?near:all)
     }
+    limit(mesh)
     scene.add(mesh)
   }
   if(ropes.length){
     const lines=new T.BufferGeometry()
-    lines.setAttribute('position',new T.Float32BufferAttribute(ropes.concat(ties),3))
-    const rigging=new T.LineSegments(lines,new T.LineBasicMaterial({color:0x5f5a4a,transparent:true,opacity:0.48,depthWrite:false}))
+    const vertices=new Float32Array(ropes.length+ties.length)
+    vertices.set(ropes);vertices.set(ties,ropes.length)
+    lines.setAttribute('position',new T.BufferAttribute(vertices,3))
+    if(!lineMaterials.rigging){
+      lineMaterials.rigging=new T.LineBasicMaterial({color:0x5f5a4a,transparent:true,opacity:0.48,depthWrite:false})
+      floatMaterial(lineMaterials.rigging,rise,'rig')
+    }
+    const rigging=new T.LineSegments(lines,lineMaterials.rigging)
     assignBoats(lines,3,ropes.length/3,ties.length/3)
     const weights=new Uint8Array(lines.attributes.position.count).fill(255)
     const curve=new Float32Array(lines.attributes.position.count),axis=new Float32Array(lines.attributes.position.count*3)
@@ -3639,14 +4076,16 @@ function yachts(scene,berths,block,settings,coastMask,contact,fender,finish,rise
     lines.setAttribute('lineWeight',new T.BufferAttribute(weights,1,true))
     lines.setAttribute('tetherCurve',new T.BufferAttribute(curve,1))
     lines.setAttribute('tetherAxis',new T.BufferAttribute(axis,3))
-    floatMaterial(rigging.material,rise,'rig')
     if(showFenders){
       const permanent=ropes.length/3,all=lines.attributes.position.count
       rigging.onBeforeRender=(_renderer,_scene,camera)=>lines.setDrawRange(0,showFenders(camera)?all:permanent)
     }
-    rigging.name='yacht-rigging';scene.add(rigging)
+    rigging.name='yacht-rigging'
+    limit(rigging)
+    scene.add(rigging)
   }
-  waterShadows(scene,shadows,coastMask,rise,firstBoat)
+  const shadeMesh=waterShadows(scene,shadows,coastMask,rise,firstBoat)
+  limit(shadeMesh,2)
   return shadows
 }
 
@@ -3682,12 +4121,61 @@ const reflectionRipples=`
   float glint=sin(glintPhase)*(1.-smoothstep(1.2,4.3,fwidth(glintPhase)));
   float crossWave=sin(crossPhase)*(1.-smoothstep(1.1,4.3,fwidth(crossPhase)));`
 
-function mastReflections(scene,masts,timer,wet,coastMask){
+// A reflection and the corresponding point below the water project to the
+// same screen position. Ignore the far plane since the mirror point can be
+// beyond it while the projected water surface remains visible.
+function limitReflections(mesh,reach,limit,mast=false){
+  const poses=mesh.instanceMatrix.array,sources=[],mirror=new T.Frustum()
+  const radiusSquared=(reach+.01)**2
+  let west=Infinity,east=-Infinity,north=Infinity,south=-Infinity
+  for(let offset=12;offset<poses.length;offset+=16){
+    const x=poses[offset],y=poses[offset+1],z=poses[offset+2]
+    west=Math.min(west,x);east=Math.max(east,x)
+    north=Math.min(north,z);south=Math.max(south,z)
+    const beam=Math.hypot(poses[offset-12],poses[offset-10])
+    const scale=Math.hypot(poses[offset-4],poses[offset-2]),height=poses[offset-7]
+    // Half the shader's projected strip width, including roll and pitch.
+    const width=(mast?3.3*scale:1.275*1.02*Math.hypot(14.8*scale,3.7*beam))+1
+    const bounds=new T.Box3(new T.Vector3(x-width,y-height-2,z-width),new T.Vector3(x+width,y+1,z+width))
+    sources.push({x,y,z,bounds})
+  }
+  mesh.frustumCulled=false
+  const count=mesh.geometry.index.count
+  mesh.onBeforeRender=(_renderer,_scene,camera)=>{
+    const view=camera.matrixWorld.elements
+    const across=Math.max(0,west-view[12],view[12]-east)
+    const along=Math.max(0,north-view[14],view[14]-south)
+    mesh.geometry.setDrawRange(0,across*across+along*along>radiusSquared?0:count)
+  }
+  limit(mesh)
+  const layers=mesh.layers
+  layers.limitRange()
+  layers.reflections=({frustum,eye})=>{
+    mirror.copy(frustum)
+    mirror.planes[4].constant=Infinity
+    // Preserve the original instance indices used for boatTilt and boatRise.
+    // Skip the off-screen tail for this pass only, including in the mirrors.
+    for(let index=sources.length-1;index>=0;index--){
+      const source=sources[index]
+      if(eye.y-source.y<.119)continue
+      if((source.x-eye.x)**2+(source.z-eye.z)**2>radiusSquared)continue
+      if(!mirror.intersectsBox(source.bounds))continue
+      layers.start=0
+      layers.end=index+1
+      layers.trim=true
+      return true
+    }
+    return false
+  }
+}
+
+function mastReflections(scene,masts,timer,wet,coastMask,limit){
+  const reach=wet?218:329
   const material=new T.MeshBasicMaterial({color:0x283a48,transparent:true,depthWrite:false,side:T.DoubleSide,forceSinglePass:true})
   material.customProgramCacheKey=()=>`mast-reflection-${timer.boatRise.value.length}`
   material.onBeforeCompile=shader=>{
     shader.uniforms.waveTime=timer
-    shader.uniforms.mastReach={value:wet?218:329}
+    shader.uniforms.mastReach={value:reach}
     shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
       uniform float mastReach;
       ${vesselMotion(shader,timer.boatRise)}
@@ -3745,7 +4233,8 @@ function mastReflections(scene,masts,timer,wet,coastMask){
       diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.51,.55,.56),brace);
       diffuseColor.rgb=mix(diffuseColor.rgb,mix(vec3(.81,.83,.78),vec3(.54,.042,.028),smoothstep(-blur.y,blur.y,flagHeight)),pennant);
       stroke=max(stroke,max(brace,pennant));
-      diffuseColor.a=.51*mastFade*stroke*(.73+.21*glint)*(1.-smoothstep(mastView.z-.7,mastView.z,shape.y));`)
+      diffuseColor.a=.51*mastFade*stroke*(.73+.21*glint)*(1.-smoothstep(mastView.z-.7,mastView.z,shape.y));
+      if(diffuseColor.a==0.)discard;`)
     shorelineClip(shader,coastMask,'mastPoint')
   }
   const mesh=new T.InstancedMesh(new T.PlaneGeometry(),material,masts.length)
@@ -3775,7 +4264,8 @@ function mastReflections(scene,masts,timer,wet,coastMask){
     matrix.makeRotationY(angle).scale(size.set(foot,tip,scale)).setPosition(east,up,south)
     mesh.setMatrixAt(index,matrix)
   })
-  mesh.name='sailboat-mast-reflections';mesh.frustumCulled=false;mesh.renderOrder=-2;scene.add(mesh)
+  limitReflections(mesh,reach,limit,true)
+  mesh.name='sailboat-mast-reflections';mesh.renderOrder=-2;scene.add(mesh)
 }
 
 function reflectionSections(outline){
@@ -3786,12 +4276,13 @@ function reflectionSections(outline){
   })
 }
 
-function waterReflection(scene,shadows,wet,coastMask,timer,masts){
+function waterReflection(scene,shadows,wet,coastMask,timer,masts,limit){
+  const reach=wet?218:329
   const material=new T.MeshBasicMaterial({color:0xc4d9db,transparent:true,depthWrite:false,side:T.DoubleSide,forceSinglePass:true,polygonOffset:true,polygonOffsetFactor:-1})
   material.customProgramCacheKey=()=>`yacht-reflection-${timer.boatRise.value.length}`
   material.onBeforeCompile=shader=>{
     shader.uniforms.waveTime=timer
-    shader.uniforms.harborReach={value:wet?218:329}
+    shader.uniforms.harborReach={value:reach}
     shader.uniforms.yachtStations={value:reflectionSections(fineHull.standard)}
     shader.uniforms.cruiserStations={value:reflectionSections(fineHull.cruiser)}
     shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
@@ -3901,7 +4392,7 @@ function waterReflection(scene,shadows,wet,coastMask,timer,masts){
       float body=smoothstep(-.018-penumbra,.028+penumbra,inset);
       float phase=(level-1.83)*3.08;
       float contrast=1.-smoothstep(1.1,4.6,pixelHeight*vesselHeight*3.08);
-      if(body<.001)discard;
+      if(body<.001||shape.y>=.92)discard;
       float decks=mix(.51,smoothstep(-.46,.4,cos(phase-.54)),contrast);
       vec3 cabin=mix(vec3(0.017,0.045,0.075),vec3(.71,.76,.82),decks);
       diffuseColor.rgb=mix(diffuseColor.rgb,cabin,smoothstep(1.25,1.84,level));
@@ -3913,7 +4404,7 @@ function waterReflection(scene,shadows,wet,coastMask,timer,masts){
     shorelineClip(shader,coastMask,'harborPosition.xz')
   }
   const mesh=new T.InstancedMesh(new T.PlaneGeometry(),material,shadows.length),matrix=new T.Object3D()
-  const profiles=new T.InstancedBufferAttribute(new Float32Array(shadows.length*4),4)
+  const profiles=new T.InstancedBufferAttribute(new Float32Array(shadows.length*4),4),shade=new T.Color()
   const reductions=new T.InstancedBufferAttribute(new Float32Array(shadows.length*4),4)
   mesh.geometry.setAttribute('cabinProfile',profiles)
   mesh.geometry.setAttribute('cabinReduction',reductions)
@@ -3921,11 +4412,12 @@ function waterReflection(scene,shadows,wet,coastMask,timer,masts){
     profiles.setXYZW(index,...profile)
     reductions.setXYZW(index,...reduction)
     matrix.position.set(east,up+0.023,south);matrix.rotation.y=angle;matrix.scale.set(scale*beamFactor,scale*(profile[3]?4.415:2.04*layers+2.5),scale)
-    matrix.updateMatrix();mesh.setMatrixAt(index,matrix.matrix);mesh.setColorAt(index,new T.Color(trim))
+    matrix.updateMatrix();mesh.setMatrixAt(index,matrix.matrix);mesh.setColorAt(index,shade.setHex(trim))
   })
   mesh.name='yacht-reflections'
-  mesh.renderOrder=-2;mesh.frustumCulled=false;scene.add(mesh)
-  if(masts.length)mastReflections(scene,masts,timer,wet,coastMask)
+  limitReflections(mesh,reach,limit)
+  mesh.renderOrder=-2;scene.add(mesh)
+  if(masts.length)mastReflections(scene,masts,timer,wet,coastMask,limit)
 }
 
 function unmaskedShadow(matrix,{mask,bounds}){
@@ -3999,6 +4491,7 @@ export function waterShadows(scene,shadows,coastMask,rise,firstBoat=0){
   }
   mesh.name='boat-shadows'
   mesh.renderOrder=-3;scene.add(mesh)
+  return mesh
 }
 
 const fittingRange=settings=>settings.quality>=2?135:95
@@ -4220,6 +4713,7 @@ function promenadeReflection(scene,land,wall,settings,clock){
       varying float fixtureFade;
       uniform sampler2D foamGrain;
       uniform float waveTime;`).replace('#include <color_fragment>',`
+      if(mooringSite.w<=0.)discard;
       float scale=max(.0001,mooringSite.z);
       vec4 tile=pavingSite/scale;
       vec2 fitting=mooringSite.xy/scale;
@@ -4254,6 +4748,51 @@ function promenadeReflection(scene,land,wall,settings,clock){
     shorelineClip(shader,land.coastMask,'reflectionPoint')
   }
   const mesh=new T.Mesh(shape,material)
+  // The shader projects the reflected wall onto the water. Test its virtual
+  // vertices below the surface, including the sloped base of the Flyer plaza.
+  const spans=[],mirror=new T.Frustum(),point=new T.Vector3()
+  const {position:base,quayTile:tile,quayPlane:plane}=shape.attributes
+  for(let start=0;start<indices.length;start+=48){
+    const bounds=new T.Box3(),end=Math.min(start+48,indices.length)
+    for(let vertex=start/6*4;vertex<end/6*4;vertex++){
+      point.fromBufferAttribute(base,vertex)
+      point.y-=tile.getZ(vertex)
+      bounds.expandByPoint(point)
+    }
+    spans.push({start,end,bounds:bounds.expandByScalar(.02)})
+  }
+  function facesEye(span,eye){
+    for(let vertex=span.start/6*4;vertex<span.end/6*4;vertex++){
+      const dx=eye.x-base.getX(vertex),dz=eye.z-base.getZ(vertex)
+      if(dx*plane.getX(vertex)+dz*plane.getY(vertex)>.099&&dx*dx+dz*dz<174.01**2)return true
+    }
+    return false
+  }
+  mesh.frustumCulled=false
+  harborLimits(scene)(mesh)
+  const layers=mesh.layers
+  layers.limitRange()
+  layers.reflections=({frustum,eye})=>{
+    if(eye.y<=shoreline+.149)return false
+    mirror.copy(frustum)
+    mirror.planes[4].constant=Infinity
+    const {start,count}=shape.drawRange
+    let first=Infinity,last=0
+    for(const span of spans){
+      if(span.start>=start+count)break
+      if(span.end<=start)continue
+      const {min,max}=span.bounds
+      const dx=Math.max(0,min.x-eye.x,eye.x-max.x),dz=Math.max(0,min.z-eye.z,eye.z-max.z)
+      if(dx*dx+dz*dz>174.01**2||!mirror.intersectsBox(span.bounds)||!facesEye(span,eye))continue
+      first=Math.min(first,span.start)
+      last=span.end
+    }
+    if(!last)return false
+    layers.start=Math.max(start,first)
+    layers.end=Math.min(start+count,last)
+    layers.trim=true
+    return true
+  }
   mesh.name='promenade-reflection';mesh.renderOrder=-4;scene.add(mesh)
 }
 
@@ -4262,6 +4801,7 @@ function marinaMasonry(scene,land,wall,settings,paving,fixtures,lamps=[],service
   const material=settings.quality>.8?new T.MeshStandardMaterial({...surfaceOptions,bumpMap:quayAggregate(),bumpScale:.038,roughness:.86}):new T.MeshLambertMaterial(surfaceOptions)
   const surface=new T.Mesh(wall,material)
   surface.name='marina-promenade'
+  coastalRows(scene,surface,384)
   scene.add(surface)
   if(settings.quality<=.8)return surface
   wall.setAttribute('uv',new T.Float32BufferAttribute(paving,2))
@@ -4705,70 +5245,91 @@ function albertBoathouse(scene,land,block,settings){
   }
 }
 
-function plazaFountain(scene,land,settings){
+export function plazaFountain(scene,land,settings){
   const {east,south,base,angle}=land.site,cosine=Math.cos(angle),sine=Math.sin(angle)
-  const random=generator(134350),high=settings.quality>.8,positions=[],flow=[],spread=[]
+  const random=generator(134350),high=settings.quality>.8
   const nozzles=high?[6,58,82,106]:[6,26,34,46]
+  const drops=high?[58,24,24,24]:[26,12,12,12]
+  const count=nozzles.reduce((sum,jets,ring)=>sum+jets*drops[ring],0)
+  const positions=new Float32Array(count*3),flow=new Float32Array(count*3),spread=new Float32Array(count*2)
+  let slot=0
   nozzles.forEach((count,ring)=>{
-    const radius=[6.3,12.6,21.2,30.3][ring],samples=ring?high?24:12:high?58:26
+    const radius=fountainRadii[ring],samples=drops[ring]
     for(let jet=0;jet<count;jet++){
       const bearing=(jet/(count-1)-.5)*(ring<2?Math.PI*1.9:Math.PI*1.45)
-      const speed=[18.8,11.7,9.6,7.3][ring]*(.97+.07*random())
+      const speed=fountainSpeeds[ring]*(.97+.07*random())
       const across=radius*Math.cos(bearing),depth=radius*Math.sin(bearing)
+      const siteX=east+across*cosine+depth*sine,siteZ=south+depth*cosine-across*sine
+      const radial=-fountainInflow(ring),driftX=radial*Math.cos(bearing-angle),driftZ=radial*Math.sin(bearing-angle)
       for(let drop=0;drop<samples;drop++){
-        const rise=(drop+random())/samples,radial=-.6-ring*.29
+        const rise=(drop+random())/samples
         const scatter=.63+1.25*random()
-        positions.push(east+across*cosine+depth*sine,base+.24,south+depth*cosine-across*sine)
-        flow.push(speed,bearing*3+ring*1.53,rise)
-        spread.push(radial*Math.cos(bearing-angle)+(random()-.5)*scatter,radial*Math.sin(bearing-angle)+(random()-.5)*scatter)
+        positions[slot*3]=siteX;positions[slot*3+1]=base+.24;positions[slot*3+2]=siteZ
+        flow[slot*3]=speed;flow[slot*3+1]=bearing*3+ring*1.53;flow[slot*3+2]=rise
+        spread[slot*2]=driftX+(random()-.5)*scatter
+        spread[slot*2+1]=driftZ+(random()-.5)*scatter
+        slot++
       }
     }
   })
   const spray=new T.BufferGeometry()
-  spray.setAttribute('position',new T.Float32BufferAttribute(positions,3))
-  spray.setAttribute('fountainFlow',new T.Float32BufferAttribute(flow,3))
-  spray.setAttribute('fountainSpread',new T.Float32BufferAttribute(spread,2))
+  spray.setAttribute('position',new T.BufferAttribute(positions,3))
+  spray.setAttribute('fountainFlow',new T.BufferAttribute(flow,3))
+  spray.setAttribute('fountainSpread',new T.BufferAttribute(spread,2))
   spray.boundingSphere=new T.Sphere(new T.Vector3(east,base+9,south),47)
   const mist=new T.PointsMaterial({color:0xdbe9ee,size:high?.45:.65,opacity:high?.69:.78,transparent:true,depthWrite:false})
-  const clock={value:0},wind={value:new T.Vector2(rainfallWind.east,rainfallWind.south)}
+  const motion=fountainMotion(angle,rainfallWind)
+  const clock={value:0},wind={value:motion.history}
+  mist.createNativeMaterial=params=>nativeFountainSpray(params,clock,motion.history)
   mist.onBeforeCompile=shader=>{
     shader.uniforms.jetTime=clock;shader.uniforms.jetWind=wind
     shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
       attribute vec3 fountainFlow;
       attribute vec2 fountainSpread;
       uniform float jetTime;
-      uniform vec2 jetWind;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+      uniform vec2 jetWind[${flightSteps+1}];`).replace('#include <begin_vertex>',`#include <begin_vertex>
       float fraction=fract(fountainFlow.z+jetTime*4.905/fountainFlow.x);
       float age=fraction*fountainFlow.x/4.905;
       float pulse=.72+.27*sin((jetTime-age)*1.31-fountainFlow.y);
       transformed.y+=age*(fountainFlow.x-4.905*age)*pulse;
-      transformed.xz+=age*(fountainSpread+.11*age*jetWind);`)
+      float sampleAge=min(age*2.,${flightSteps}.);
+      int slice=min(int(sampleAge),${flightSteps-1});
+      vec2 drift=mix(jetWind[slice],jetWind[slice+1],sampleAge-float(slice));
+      transformed.xz+=age*(fountainSpread+.11*age*drift);`)
     shader.fragmentShader=shader.fragmentShader.replace('#include <alphatest_fragment>',`
       vec2 radius=gl_PointCoord-.5;
       diffuseColor.a*=1.-smoothstep(.045,.25,dot(radius,radius));
       #include <alphatest_fragment>`)
   }
   const previous=scene.userData.update
-  scene.userData.update=sim=>{previous?.(sim);clock.value=sim.clock??0}
+  scene.userData.update=sim=>{
+    previous?.(sim)
+    clock.value=Number.isFinite(sim.clock)?sim.clock:0
+    motion.update(sim,clock.value)
+  }
   land.group(east,south).add(new T.Points(spray,mist))
   if(!high)return
   const water=new T.MeshStandardMaterial({color:0x498896,roughness:.29,metalness:.16})
   water.customProgramCacheKey=()=>'plaza-fountain'
+  water.createNativeMaterial=params=>nativeFountainPool(params,clock,motion.landings)
   water.onBeforeCompile=shader=>{
     shader.uniforms.jetTime=clock
-    shader.uniforms.poolWind={value:new T.Vector2(rainfallWind.east*cosine-rainfallWind.south*sine,rainfallWind.south*cosine+rainfallWind.east*sine)}
+    shader.uniforms.poolDrift={value:motion.landings}
     shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
       varying vec2 poolSite;`).replace('#include <begin_vertex>',`#include <begin_vertex>
       poolSite=vec2(position.x,-position.y);`)
     shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
       varying vec2 poolSite;
-      uniform vec2 poolWind;
+      uniform vec2 poolDrift[4];
       uniform float jetTime;`).replace('#include <map_fragment>',`#include <map_fragment>
       float circle=length(poolSite);
-      float lateral=smoothstep(-.74,-.52,poolSite.x/max(.1,circle));
-      float crest=min(abs(length(poolSite-poolWind*1.61)-4.),abs(length(poolSite-poolWind*.62)-10.46));
-      float spray=min(abs(length(poolSite-poolWind*.42)-18.71),abs(length(poolSite-poolWind*.24)-28.09));
-      float ripple=min(crest,spray+7.*(1.-lateral));
+      float ripple=100.;
+      ${landingRadii.map((radius,i)=>`{
+        vec2 local=poolSite-poolDrift[${i}];
+        float range=length(local);
+        float coverage=smoothstep(${i<2?'-1.,-.973':'-.74,-.52'},local.x/max(.1,range));
+        ripple=min(ripple,abs(range-${radius.toFixed(5)})+7.*(1.-coverage));
+      }`).join('\n')}
       float capillary=sin(dot(poolSite,vec2(5.7,3.9))+jetTime*3.1)*cos(dot(poolSite,vec2(-7.2,2.1))-jetTime*4.6);
       float wave=sin(ripple*5.7-jetTime*4.36+capillary*.47);
       float detail=1.-smoothstep(.18,1.4,fwidth(ripple));
@@ -5785,6 +6346,7 @@ function bayWalk(scene,land,path,block,settings){
       block(east,5.89,595.5,10,0.57,1.74,0xa7b7ba)
     }
   }
+  coastalRows(scene,trees,12)
   scene.add(trees)
 }
 
@@ -5812,7 +6374,7 @@ export const bayPower=wet=>wet?.94:.53
 
 function bayPavilions(scene,block,settings){
   const dome=-678,prism=-531,south=532,positions=[],colors=[],indices=[],shade=new T.Color()
-  const surfaces=[]
+  const surfaces=[],ends=[]
   function panel(points,tone,kind=0){
     const start=positions.length/3
     shade.setHex(tone)
@@ -5833,6 +6395,7 @@ function bayPavilions(scene,block,settings){
       border.push(point(direction,0.06))
     }
     panel(border,0xbbb6a4)
+    ends.push(indices.length)
     const start=south+radius-0.5,span=566-start
     block(center,-0.26,start+span/2,5.71,0.51,span,0xc6bfab)
     for(const sign of [-1,1]){
@@ -5859,6 +6422,7 @@ function bayPavilions(scene,block,settings){
     for(let step=0;step<=parts*2.5;step++)cap.push(globe(quadrant*Math.PI/2+step*Math.PI/(5*parts),1.426))
     panel(cap,quadrant%2?0xc8e4e6:0xa9cfd5,1)
   }
+  ends.push(indices.length)
   const frame=[[-16.7,-5.3,16.6],[-6.8,-16.4,18.8],[10.9,-11.7,21.4],[16.4,2.9,14.5],[8.1,14.7,11.1],[-11.4,12.8,13.6]]
   const point=([across,along,up],ratio)=>[prism+across*(0.85+ratio*.15)-ratio*.8,.04+up*ratio,south+along*(0.85+ratio*.15)]
   const ridge=[prism-1.4,23.72,south-1.95]
@@ -5912,6 +6476,7 @@ function bayPavilions(scene,block,settings){
     }
   }
   const buildings=new T.Mesh(geometry,finish)
+  coastalSpans(scene,buildings,[...ends,indices.length])
   buildings.name='marina-crystal-pavilions';scene.add(buildings)
 }
 
@@ -5989,14 +6554,43 @@ function helixPiers(scene,land,settings,sites){
     }
     contact.strip(ring,245,true)
   })
+  coastalSpans(scene,columns,[1,2,3,4])
   scene.add(columns);contact.draw()
+}
+
+// The tube has no UV seam. Keep the cap normals separate, but triangulate
+// each flat end from its rim instead of duplicating one centre per face.
+function bridgeTube(sides){
+  const positions=[],normals=[],indices=[]
+  for(const end of [1,-1]){
+    const first=positions.length/3
+    for(let edge=0;edge<sides;edge++){
+      const phase=edge*Math.PI*2/sides,x=Math.sin(phase),z=Math.cos(phase)
+      positions.push(x,end*.5,z,x,end*.5,z)
+      normals.push(x,0,z,0,end,0)
+      const here=first+edge*2,next=first+(edge+1)%sides*2
+      if(end===1){
+        const bottom=here+sides*2
+        indices.push(here,bottom,next,bottom,next+sides*2,next)
+      }
+      if(edge>0&&edge<sides-1){
+        if(end===1)indices.push(first+1,here+1,next+1)
+        else indices.push(first+1,next+1,here+1)
+      }
+    }
+  }
+  const shape=new T.BufferGeometry()
+  shape.setAttribute('position',new T.Float32BufferAttribute(positions,3))
+  shape.setAttribute('normal',new T.Float32BufferAttribute(normals,3))
+  shape.setIndex(indices)
+  return shape
 }
 
 function helixBridge(scene,land,path,settings){
   const detailed=settings.quality>.8,curve=helixRoute(path)
   const members=[],piers=[],matrix=new T.Object3D(),up=new T.Vector3(0,1,0),delta=new T.Vector3()
   const positions=[],colors=[],indices=[],paint=new T.Color(),circle=Math.PI*2
-  const deckCoords=[]
+  const deckCoords=[],deckEnds=[],trussEnds=[]
   function rod(start,end,radius,tint,station=-1){
     delta.subVectors(end,start)
     matrix.position.lerpVectors(start,end,.5);matrix.scale.set(radius,delta.length()+.036,radius)
@@ -6025,7 +6619,7 @@ function helixBridge(scene,land,path,settings){
     return {offset,rim,point}
   }
   const count=detailed?280:140,step=280/count
-  let previous=frame(0)
+  let previous=frame(0),pier=0
   for(let index=1;index<=count;index++){
     const station=index*step,current=frame(station),start=previous.offset,end=current.offset
     face(start(-3.03,0),start(3.03,0),end(-3.03,0),end(3.03,0),station%12<6?0xbebdb2:0xc6c6bf,1,station)
@@ -6059,17 +6653,22 @@ function helixBridge(scene,land,path,settings){
         rod(ring.offset(2.7*side,4.62),ring.rim(side===1?Math.PI/4:3*Math.PI/4),.071,0x99afb7)
       }
     }
+    if(station<224&&station%56===28)lookout(station)
+    if(pier<helixPierRatios.length&&station>=helixPierRatios[pier]*280){
+      const {offset,point}=frame(helixPierRatios[pier++]*280)
+      const foot=offset(0,land.shoreline-point.y-1),junction=offset(0,-2.6)
+      if(detailed)piers.push([foot,junction])
+      else rod(foot,junction,1.29,0x929997)
+      for(const side of [-1,1])rod(junction,offset(side*3,-.42),.52,0x9ea8aa)
+    }
+    if(station%8===0){
+      trussEnds.push(members.length)
+      deckEnds.push(indices.length)
+    }
     previous=current
   }
-  for(const ratio of helixPierRatios){
-    const {offset,point}=frame(ratio*280)
-    const foot=offset(0,land.shoreline-point.y-1),junction=offset(0,-2.6)
-    if(detailed)piers.push([foot,junction])
-    else rod(foot,junction,1.29,0x929997)
-    for(const side of [-1,1])rod(junction,offset(side*3,-.42),.52,0x9ea8aa)
-  }
   if(detailed)helixPiers(scene,land,settings,piers)
-  for(const station of [28,84,140,196]){
+  function lookout(station){
     const {offset}=frame(station)
     const rim=(angle,height)=>frame(station+4.3*Math.cos(angle)).offset(2.96+7.6*Math.sin(angle),height)
     const toe=(angle,height)=>frame(station+4.3*Math.cos(angle)).offset(2.94,height)
@@ -6208,8 +6807,9 @@ function helixBridge(scene,land,path,settings){
     }
   }
   const surface=new T.Mesh(deck,finish)
+  coastalSpans(scene,surface,deckEnds)
   surface.name='helix-walkway';surface.receiveShadow=true;scene.add(surface)
-  const tubes=new T.InstancedMesh(new T.CylinderGeometry(1,1,1,detailed?8:5),new T.MeshStandardMaterial({roughness:settings.wet?.24:.38,metalness:.49}),members.length)
+  const tubes=new T.InstancedMesh(bridgeTube(detailed?8:5),new T.MeshStandardMaterial({roughness:settings.wet?.24:.38,metalness:.49}),members.length)
   tubes.name='helix-truss';tubes.receiveShadow=true
   if(detailed){
     tubes.geometry.setAttribute('litStation',new T.InstancedBufferAttribute(Int16Array.from(members,member=>member[2]),1))
@@ -6230,6 +6830,7 @@ function helixBridge(scene,land,path,settings){
     }
   }
   members.forEach(([transform,tint],index)=>{tubes.setMatrixAt(index,transform);tubes.setColorAt(index,paint.setHex(tint))})
+  coastalSpans(scene,tubes,trussEnds)
   scene.add(tubes)
 }
 
@@ -6341,7 +6942,7 @@ function artScience(scene,block,settings){
 let bayGlass
 function hotelGlazing(){
   if(bayGlass)return bayGlass
-  const random=generator(60319),width=768,height=1100
+  const random=generator(60319),decor=generator(93418),width=768,height=1100
   bayGlass=texture(width,height,ctx=>{
     const sky=ctx.createLinearGradient(0,0,0,height)
     sky.addColorStop(0,'#deedf5');sky.addColorStop(0.48,'#94b2c6');sky.addColorStop(1,'#537688')
@@ -6359,6 +6960,15 @@ function hotelGlazing(){
           ctx.fillStyle=random()<0.54?'#95abb55c':'#f1e9d353'
           ctx.fillRect(start+1,top+4,1+Math.round(random()*21),14)
         }
+        if(decor()<.21){
+          const offset=start+(decor()<.5?2:17)
+          ctx.fillStyle='#ffe4ac49';ctx.fillRect(offset,top+4,13,13)
+          ctx.fillStyle='#ffeab899';ctx.fillRect(offset+2,top+5,9,1)
+          ctx.fillStyle='#182f434a';ctx.fillRect(offset,top+13,8,4)
+        }
+        ctx.fillStyle='#edf7fc6b';ctx.fillRect(start+16,top+2,1,16)
+        ctx.fillStyle='#243d4d7a';ctx.fillRect(start+1,top+17,30,2)
+        ctx.fillStyle='#f0f6f958';ctx.fillRect(start+2,top+16,28,1)
       }
     }
   })
@@ -6367,7 +6977,7 @@ function hotelGlazing(){
 }
 
 function bayGardens(scene,block,settings){
-  const positions=[],colors=[],indices=[],uv=[]
+  const positions=[],colors=[],indices=[],uv=[],towerEnds=[]
   const center=-510,south=638,deck=200
   function strip(count,profile,columns,rows,tone,offset=0){
     const first=positions.length/3
@@ -6411,11 +7021,14 @@ function bayGardens(scene,block,settings){
     if(settings.quality>0.8){
       for(let bay=-10;bay<=10;bay+=2)block(center+tower+bay*2.625,93.5,south-19.14,0.34,193,0.53,0xd3dada)
     }
+    towerEnds.push(indices.length)
   }
   const towers=new T.BufferGeometry()
   towers.setAttribute('position',new T.Float32BufferAttribute(positions,3));towers.setAttribute('color',new T.Float32BufferAttribute(colors,3))
   towers.setAttribute('uv',new T.Float32BufferAttribute(uv,2));towers.setIndex(indices);towers.computeVertexNormals()
-  scene.add(new T.Mesh(towers,new T.MeshStandardMaterial({map:hotelGlazing(),vertexColors:true,side:T.DoubleSide,roughness:0.24,metalness:0.39})))
+  const hotel=new T.Mesh(towers,new T.MeshStandardMaterial({map:hotelGlazing(),vertexColors:true,side:T.DoubleSide,roughness:0.24,metalness:0.39}))
+  coastalSpans(scene,hotel,towerEnds)
+  scene.add(hotel)
   const shell=[],shades=[],triangles=[],paint=new T.Color()
   const steps=80
   for(let step=0;step<=steps;step++){
@@ -6438,7 +7051,9 @@ function bayGardens(scene,block,settings){
   const garden=new T.BufferGeometry()
   garden.setAttribute('position',new T.Float32BufferAttribute(shell,3));garden.setAttribute('color',new T.Float32BufferAttribute(shades,3))
   garden.setIndex(triangles);garden.computeVertexNormals()
-  scene.add(new T.Mesh(garden,new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide})))
+  const roof=new T.Mesh(garden,new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide}))
+  coastalRows(scene,roof,360)
+  scene.add(roof)
   block(center-39,deck+0.12,south-13,151,0.28,11,0x61b5be)
   block(center-39,deck+0.29,south-18.49,151,0.16,0.21,0xb7dce3)
   block(center-39,deck+0.36,south-7.35,151,0.48,0.72,0xc8bdab)
@@ -6454,6 +7069,7 @@ function bayGardens(scene,block,settings){
     tree.rotation.y=grove()*Math.PI;tree.updateMatrix()
     trees.setMatrixAt(index,tree.matrix);trees.setColorAt(index,paint.setHex(0x55744e).multiplyScalar(0.59+grove()*0.78))
   }
+  coastalRows(scene,trees,8)
   scene.add(trees)
 }
 
@@ -6561,24 +7177,63 @@ function airfieldWindsocks(scene,land,block,settings,locations){
   for(const [east,south] of locations){
     const ground=land.groundAt(east,south)
     for(let section=0;section<6;section++)block(east,ground+1.12*section+.54,south,.15,1.13,.15,section%2?0xe5e2d9:0xd4482c)
+    block(east,ground+6.775,south,.11,.25,.11,0x777e83)
     const sock=new T.Group()
     sock.position.set(east,ground+6.84,south)
-    const curve=new T.CylinderGeometry(.16,.49,3.8,12,10,true).rotateZ(-Math.PI/2).translate(1.9,0,0)
+    // A swivel bridle carries the open mouth clear of the pole even when
+    // the cloth hangs vertically. Bake the four stays into the same draw.
+    const mouth=.64
+    const curve=new T.CylinderGeometry(.16,.49,3.8,12,10,true).rotateZ(-Math.PI/2).translate(1.9+mouth,0,0)
     const vertices=curve.attributes.position,colors=[],tone=new T.Color()
     for(let index=0;index<vertices.count;index++){
-      const offset=vertices.getX(index)/3.8
+      const offset=(vertices.getX(index)-mouth)/3.8
       vertices.setY(index,vertices.getY(index)-offset*offset*.47)
       tone.setHex(Math.round(offset*10)%4<2?0xea5626:0xfffbe7)
       colors.push(tone.r,tone.g,tone.b)
     }
+    const xyz=Array.from(vertices.array),indices=Array.from(curve.index.array)
+    const point=j=>[mouth,.49*Math.cos(j*Math.PI/6),.49*Math.sin(j*Math.PI/6)]
+    const support=(a,b,radius)=>{
+      const axis=new T.Vector3().fromArray(b).sub(new T.Vector3().fromArray(a)).normalize()
+      const side=new T.Vector3(Math.abs(axis.x)<.8?1:0,Math.abs(axis.x)<.8?0:1,0).cross(axis).normalize().multiplyScalar(radius)
+      const up=axis.clone().cross(side)
+      const start=xyz.length/3
+      for(const end of [a,b])for(let k=0;k<4;k++){
+        const direction=[side,up,side,up][k],sign=k<2?1:-1
+        xyz.push(end[0]+direction.x*sign,end[1]+direction.y*sign,end[2]+direction.z*sign)
+        colors.push(.22,.255,.27)
+      }
+      for(let k=0;k<4;k++){
+        const p=start+k,q=start+(k+1)%4
+        indices.push(p,q,p+4,q,q+4,p+4)
+      }
+    }
+    for(let i=0;i<12;i++){
+      support(point(i),point(i+1),.018)
+      if(i%3===0)support([0,0,0],point(i),.014)
+    }
+    curve.deleteAttribute('uv');curve.deleteAttribute('normal')
+    curve.setAttribute('position',new T.Float32BufferAttribute(xyz,3))
+    curve.setIndex(indices)
+    curve.clearGroups()
     curve.setAttribute('color',new T.Float32BufferAttribute(colors,3));curve.computeVertexNormals()
     sock.add(new T.Mesh(curve,new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide})))
-    land.group(east,south).add(sock);socks.push(sock)
+    const animate=bindWindsock(sock.children[0],{clothEnd:vertices.count,mouth,length:3.8,droop:t=>.47*t*t,phase:south*.07,rate:settings.quality>.8?20:10})
+    land.group(east,south).add(sock);socks.push({sock,animate})
   }
   const angle=-Math.atan2(rainfallWind.south,rainfallWind.east),update=scene.userData.update
   scene.userData.update=sim=>{
     update?.(sim)
-    for(const sock of socks){
+    for(const {sock,animate} of socks){
+      if(sim.settings?.race){
+        sock.rotation.set(0,0,0)
+        const range=(sim.x-sock.position.x)**2+(sim.z-sock.position.z)**2
+        sock.visible=range<680*680
+        if(sock.visible)animate(sim,range)
+        continue
+      }
+      sock.visible=true
+      animate(sim)
       const delay=(sim.clock??0)-sock.position.z*.07
       const sway=.16*Math.sin(delay*1.3)+.037*Math.sin(delay*4.61)
       sock.rotation.set(0,angle+sway,(settings.wet?-.08:-.22)+.091*Math.cos(delay*2.14),'YXZ')

@@ -1,4 +1,10 @@
 import * as T from 'three'
+import {formulaRainLamp,wingRainLamp} from './formula-rain-lamp.js'
+import {formulaSensors} from './formula-sensors.js'
+import {wingPin,wingSleeve,wingReturnLine} from './formula-wing-joints.js'
+import {frontEndplates,rearWingSections,rearWingSupports,w11Endplate} from './formula-wing-packages.js'
+import {cameraSaddle,cameraLens} from './formula-camera.js'
+import {formulaEngineCover} from './formula-engine-cover.js'
 import {beginSteering,coachTools,honeycomb,mirrorMount,revStrip,steel,wave} from './coachkit.js'
 
 export function driverHead(body,center,low,key='helmet'){
@@ -214,12 +220,39 @@ export function drivingSuit(body,{shoulder,reach,tilt,fabric,stitch,low,road=fal
   body.userData.driver=driver
 }
 
+function driveSleeves(material){
+  const boot=0x29292c,clamp=0xa8a9a4,shaft=0x56575a,hub=0x73716f
+  const profile=[
+    [-.5,1.45,hub],[-.466,1.78,hub],[-.397,1.78,hub],[-.39,1.73,boot],
+    [-.382,1.76,clamp],[-.372,1.76,clamp],[-.369,1.68,boot],
+    [-.352,1.42,boot],[-.341,1.68,boot],[-.327,1.36,boot],[-.315,1.56,boot],
+    [-.301,1.24,boot],[-.29,1.44,boot],[-.275,1.13,boot],[-.268,1.14,clamp],
+    [-.256,1.14,clamp],[-.248,1,shaft]
+  ]
+  const sections=profile.concat(profile.slice().reverse().map(([station,radius,tint])=>[-station,radius,tint]))
+  const geometry=new T.LatheGeometry(sections.map(([station,radius])=>new T.Vector2(radius,station)),16)
+  const colors=new T.BufferAttribute(new Uint8Array(geometry.attributes.position.count*3),3,true)
+  const palette=sections.map(section=>new T.Color(section[2]))
+  for(let index=0;index<colors.count;index++){
+    const color=palette[index%palette.length]
+    colors.setXYZ(index,color.r,color.g,color.b)
+  }
+  geometry.deleteAttribute('uv')
+  geometry.setAttribute('color',colors)
+  const finish=material.clone()
+  finish.color.setHex(0xffffff)
+  finish.roughness=.41
+  finish.vertexColors=true
+  return new T.InstancedMesh(geometry,finish,2)
+}
+
 export function articulatedSuspension(body,car,metal){
   const frame=new T.Group(),uprights=[],links=[],followers=[]
+  const wheels=body.parent?.children.filter(node=>node.userData.brakeFit)
   const geometry=new T.CylinderGeometry(1,1,1,16)
   const carbon=new T.InstancedMesh(geometry,metal.carbon,16)
   const struts=new T.InstancedMesh(geometry,metal.black,8)
-  const drives=new T.InstancedMesh(geometry,metal.titanium,car.drive==='AWD'?4:2)
+  const drives=[1,2,4].includes(car.id)?driveSleeves(metal.titanium):new T.InstancedMesh(geometry,metal.titanium,car.drive==='AWD'?4:2)
   for(const instance of [carbon,struts,drives]){
     instance.instanceMatrix.setUsage(T.DynamicDrawUsage)
     instance.frustumCulled=false
@@ -272,6 +305,23 @@ export function articulatedSuspension(body,car,metal){
       if(end<0&&body.userData.bonnet)body.userData.bonnet.frontSuspension[index].push({start:link.start,relative:link.relative,thickness,chord,rod:material===metal.black})
     }
     const first=body.children.length
+    function bearing(edge,classic=false){
+      const wheel=wheels?.find(node=>Math.abs(node.position.x-center.x)<.001&&Math.abs(node.position.z-center.z)<.001)
+      const brake=wheel?.userData.brakeFit
+      const back=brake?brake.plane-brake.thickness-(classic?.018:.052):classic?-.037:0
+      const span=track*.5+back-edge
+      const section=[
+        [classic?.023:.026,-.011],[.039,-.011],[.045,-.005],[.045,.012],
+        [.052,.016],[.052,.022],[.045,.024],[.037,.036],[.032,span-.013],
+        [.035,span-.009],[.035,span-.001],[.03,span+.001],[.018,span+.001]
+      ]
+      const profile=section.map(([radius,distance])=>new T.Vector2(radius,distance))
+      const casing=new T.Mesh(new T.LatheGeometry(profile,20),metal.titanium)
+      casing.rotation.z=-side*Math.PI/2
+      casing.position.set(side*edge,radius,center.z)
+      casing.name='upright-bearing'
+      body.add(casing)
+    }
     function finish(){
       for(const mesh of body.children.slice(first)){
         mesh.position.sub(center)
@@ -305,7 +355,7 @@ export function articulatedSuspension(body,car,metal){
         assembly.matrixWorldNeedsUpdate=true
       })
     }
-    return {attach,finish,flex}
+    return {attach,finish,flex,bearing}
   }
   body.userData.suspension={uprights,update,frame}
   if(body.userData.bonnet){
@@ -332,6 +382,38 @@ export function formulaNumber(id,monocoque,grid,ink,frontOnly=false){
       })
     }
   }
+}
+
+// A copied rival needs its own motion state. The two pivots are stored in
+// chassis space on the template, so another car opening DRS cannot alter them.
+export function bindRivalFormulaWing(body){
+  const hinge=body.getObjectByName('formula-drs-hinge')
+  const actuator=body.getObjectByName('formula-drs-actuator')
+  const {mount,eye,legacy}=hinge.userData
+  bindWingMotion(body,hinge,actuator,new T.Vector3(...mount),new T.Vector3(...eye),legacy)
+}
+
+function bindWingMotion(body,hinge,movingParts,wingMount,eye,legacy,moveReturnLine){
+  const [ram,socket]=movingParts.children
+  const localEye=eye.clone().sub(hinge.position),axis=new T.Vector3(),vertical=new T.Vector3(0,1,0)
+  const restLength=eye.distanceTo(wingMount)
+  let lastTrim=NaN
+  const update=trim=>{
+    trim=T.MathUtils.clamp(trim,0,1)
+    if(trim===lastTrim)return
+    lastTrim=trim
+    hinge.rotation.x=trim*(legacy?0.316:0.309)
+    axis.copy(localEye).applyQuaternion(hinge.quaternion).add(hinge.position).sub(wingMount)
+    ram.position.copy(wingMount).addScaledVector(axis,0.5)
+    ram.scale.y=axis.length()/restLength
+    ram.quaternion.setFromUnitVectors(vertical,axis.normalize())
+    socket.position.copy(wingMount).addScaledVector(axis,0.039)
+    socket.scale.y=0.078/restLength
+    socket.quaternion.copy(ram.quaternion)
+    moveReturnLine?.(axis)
+  }
+  body.userData.formulaWing={hinge,ram,socket,update}
+  update(0)
 }
 
 export function formulaCar(body,car,paint,black,glass,stripe,red,low){
@@ -363,32 +445,44 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
     return mesh
   }
   function grid(material,across,along,sample,wrap=false){
-    const vertices=[],indices=[],columns=across+(wrap?0:1)
+    const columns=across+(wrap?0:1),count=columns*(along+1)
+    const vertices=new Float32Array(count*3)
+    const indices=count>65535?new Uint32Array(across*along*6):new Uint16Array(across*along*6)
+    let face=0
     for(let row=0;row<=along;row++)for(let column=0;column<columns;column++){
-      vertices.push(...sample(column/across,row/along))
+      const left=row*columns+column,point=sample(column/across,row/along)
+      vertices[3*left]=point[0]
+      vertices[3*left+1]=point[1]
+      vertices[3*left+2]=point[2]
       if(row<along&&column<across){
-        const left=row*columns+column,right=row*columns+(column+1)%columns
-        indices.push(left,right,left+columns,right,right+columns,left+columns)
+        const right=row*columns+(column+1)%columns
+        indices[face++]=left;indices[face++]=right;indices[face++]=left+columns
+        indices[face++]=right;indices[face++]=right+columns;indices[face++]=left+columns
       }
     }
     const geometry=new T.BufferGeometry()
     geometry.userData.gridColumns=columns
-    geometry.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
-    geometry.setIndex(indices)
+    geometry.setAttribute('position',new T.BufferAttribute(vertices,3))
+    geometry.setIndex(new T.BufferAttribute(indices,1))
     geometry.computeVertexNormals()
     return place(geometry,material)
   }
+  // A loft reuses the same immutable cross-section for every column in a
+  // row. Keep only the last interpolation, local to this car.
+  let lastRows,lastStation,lastSection
   function section(rows,progress){
+    if(rows===lastRows&&progress===lastStation)return lastSection
+    lastRows=rows;lastStation=progress
     const position=progress*(rows.length-1),index=Math.min(Math.floor(position),rows.length-2),weight=position-index
     const before=rows[Math.max(0,index-1)],start=rows[index],end=rows[index+1],after=rows[Math.min(index+2,rows.length-1)]
-    return start.map((value,key)=>{
+    return lastSection=start.map((value,key)=>{
       const span=end[key]-value
       const first=(end[key]-before[key])*0.5,last=(after[key]-value)*0.5
       const offset=weight*(first+weight*(3*span-2*first-last+weight*(first+last-2*span)))
       return value+T.MathUtils.clamp(offset,Math.min(0,span),Math.max(0,span))
     })
   }
-  function loft(material,rows,power=0.7,side=1,name='',first=0,sections=low?12:40){
+  function loft(material,rows,power=0.7,side=1,name='',first=0,sections=low?12:40,draw){
     const signed=value=>Math.sign(value)*Math.abs(value)**power
     const profile=(fraction,progress)=>{
       const [south,width,bottom,top,center=0,undercut=0]=section(rows,progress)
@@ -396,7 +490,8 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
       return [side*(center+width*signed(Math.cos(angle))*(1+vertical*undercut)),bottom+(top-bottom)*(vertical+1)*0.5,south]
     }
     const steps=rows.length-1
-    grid(material,sections,(steps-first)*(low?1:4),(around,along)=>profile(around,T.MathUtils.lerp(first/steps,1,along)),true).name=name
+    if(draw)draw(profile,sections,(steps-first)*4)
+    else grid(material,sections,(steps-first)*(low?1:4),(around,along)=>profile(around,T.MathUtils.lerp(first/steps,1,along)),true).name=name
     return profile
   }
   function panel(material,east,contour,thickness=0.012){
@@ -410,22 +505,25 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
     return [south+chord*fraction,up+rise*fraction-camber*Math.sin(Math.PI*fraction)+skin]
   }
   function wing(material,span,curve,stations=low?12:52){
+    let profile
     return grid(material,low?10:28,stations,(angle,station)=>{
       const lateral=station*2-1,fraction=(1-Math.cos(angle*2*Math.PI))*0.5
-      const [south,up]=wingSkin(curve(Math.abs(lateral)),fraction,angle<0.5?1:-1)
+      if(angle===0)profile=curve(Math.abs(lateral))
+      const [south,up]=wingSkin(profile,fraction,angle<0.5?1:-1)
       return [lateral*span,up,south]
     },true)
   }
   const nose=car.length/2,axle=car.base/2
   const noseWidth=legacy?0.062:italia?0.085:0.096
-  const monocoque=loft(shell,[
+  const chassisSections=[
     [-nose+0.028,0.007,0.14,0.151],[-nose+0.055,noseWidth*0.71,0.105,0.194],[-nose+0.122,noseWidth,0.096,0.23],
     [-2.393,noseWidth+0.023,0.139,0.279],[-2.07,0.149,0.196,0.367],[-axle,0.173,0.208,0.45],
     [-1.46,0.202,0.195,0.51],[-1.175,0.243,0.137,0.561],[-0.86,0.273,0.068,0.602],
     [-0.52,0.292,0.057,0.607],[-0.235,0.313,0.055,0.527],[0.18,0.316,0.055,0.547],
     [0.413,0.318,0.063,0.64],[0.821,0.29,0.066,0.551],[1.212,0.225,0.08,0.436],
     [1.697,0.149,0.147,0.412],[2.18,0.119,0.179,0.392],[2.338,0.065,0.212,0.335],[2.37,0.001,0.25,0.29]
-  ],0.63)
+  ]
+  const monocoque=loft(shell,chassisSections,0.63)
   if(!low)body.userData.bonnet={monocoque,coaming:{}}
   if(bull)grid(accent,24,18,(arc,progress)=>{
     const [east,up,south]=monocoque(arc,progress*0.146)
@@ -446,7 +544,9 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
     const profile=extent=>{
       const crest=Math.sin(extent*Math.PI),shoulder=Math.exp(-(((extent-(legacy?0.71:italia?0.62:0.57))/0.13)**2))
       const sweep=0.118*extent**1.8+(italia?0.054:legacy?0.027:0.038)*crest
-      const lift=(bull?0.026:0.041)*crest+0.019*extent
+      // Keep SF-24's HD tape on its original sections. W11 carries more
+      // height inboard of the tip, while RB19 flattens near the endplate.
+      const lift=(bull?.026:.041)*crest+.019*extent+(legacy?.022:bull?-.009:0)*Math.sin(Math.PI*extent**2)**2
       const twist=1-extent**3*(italia?0.46:legacy?0.31:0.39)+(bull?0.12:legacy?0.08:0.04)*shoulder
       const tip=extent**6,cutback=level*tip*(italia?0.032:legacy?0.004:0.016)
       const chord=chords[layer]+level*(0.007*shoulder-0.004*tip)
@@ -457,10 +557,8 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
     foil.name='front-foil'
     return profile
   })
-  const tipPoint=(along,height)=>[along-nose,height]
-  const topEdge=legacy?[[0.556,0.291],[0.34,0.286],[0.235,0.222]]:italia?[[0.529,0.246],[0.429,0.242],[0.247,0.195]]:[[0.543,0.265],[0.469,0.266],[0.303,0.224]]
-  const endWidth=topEdge[0][0],endHeight=topEdge[0][1]
-  const plateContour=[[0.102,0.102],[0.119,0.074],[0.162,0.07],[endWidth-0.013,0.071],[endWidth,0.086],...topEdge,[0.131,0.153],[0.11,0.132]].map(([along,height])=>tipPoint(along,height))
+  const wingTools={grid,panel,tube,wingSkin,low,carbon,black,shell,accent}
+  frontEndplates(car.id,nose,wingTools)
   function gapBrackets(side,extent){
     const east=side*extent*frontSpan
     for(let layer=1;layer<frontSections.length;layer++){
@@ -476,10 +574,6 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
     }
   }
   for(const side of [-1,1]){
-    panel(shell,side*0.981,plateContour).name='front-endplate'
-    const stripePath=[...topEdge,[0.14,0.155]]
-    panel(accent,side*0.988,[...stripePath.map(([along,height])=>tipPoint(along-0.005,height-0.009)),...stripePath.reverse().map(([along,height])=>tipPoint(along-0.005,height-0.023))],0.003)
-    tube(carbon,0.009,[[side*0.991,0.083,0.124-nose],[side*0.989,0.074,0.289-nose],[side*0.987,0.076,endWidth-0.012-nose]])
     if(!low){
       for(const extent of [0.25,0.5,0.75])gapBrackets(side,extent)
       for(const profile of frontSections){
@@ -487,10 +581,6 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
         rod(carbon,[side*0.986,up,south],[side*0.99,up,south],0.0075)
         rod(titanium,[side*0.99,up,south],[side*0.992,up,south],0.0035)
       }
-      grid(carbon,8,16,(across,along)=>{
-        const flare=Math.sin(Math.PI*along)**0.55
-        return [side*(0.985+0.014*across*flare),0.123+(endHeight-0.198)*along+0.017*flare*across,0.165+(endWidth-0.2)*along-nose]
-      })
       const lip=frontSections.at(-1)
       tube(accent,0.0028,Array.from({length:22},(_,index)=>{
         const extent=0.125+index/24
@@ -501,23 +591,48 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
     for(const end of [-1,1]){
       const hub=end*axle,[track,width,radius]=car.wheels[end<0?0:1],edge=(track-width)*0.5+0.017
       const upright=corner?.(side,end),attach=upright?.attach??rod
-      const drop=radius-0.36
+      const drop=radius-0.36,front=end<0,mounts=[]
+      function mount(material,station,arc,joint,thickness,chord){
+        const [east,up,south]=monocoque(arc,station/(chassisSections.length-1))
+        const start=[side*(east-(low?.024:.01)),up,south]
+        if(!low)mounts.push({start,joint,thickness,chord})
+        attach(material,start,joint,thickness,chord)
+      }
       for(const layer of [0,1]){
         const height=(layer?0.451:0.218)+drop
         for(const shift of [-1,1]){
-          const start=[side*(end<0?0.147:0.113),height+(layer?-0.047:0.008),hub+shift*(layer?0.262:0.339)]
           const joint=[side*edge,height,hub+shift*0.031]
-          attach(carbon,start,joint,0.013,0.039)
+          const station=front?5+shift*(layer?.79:1.04):15.18+shift*(layer?.54:.7)
+          const arc=layer?(front&&shift>0?(bull?.026:.057):.112):-.102
+          mount(carbon,station,arc,joint,.013,.039)
           if(!low)bulb(titanium,joint,[0.023,0.019,0.023])
         }
       }
-      const pull=(end<0)===bull
-      attach(black,[side*0.138,pull?0.237:0.429,hub+0.155],[side*edge,(pull?0.48:0.212)+drop,hub],0.014,0.027)
-      attach(black,[side*0.115,0.351,hub-0.134],[side*edge,0.327+drop,hub-0.116],0.011,0.022)
-      if(end>0)attach(titanium,[side*0.11,0.333,hub],[side*edge,radius,hub],0.023)
+      const pull=front===bull,rockerReach=low?.024:front?.051:.075
+      const rockerEnd=[side*(edge-rockerReach),(pull?.373:.29)+drop,hub+(pull?.133:.059)]
+      mount(black,front?5.47:15.52,pull?-.105:.129,rockerEnd,.014,.027)
+      const trackEnd=low?[side*edge,radius-.033,hub-.116]:[side*(edge-.038),radius-.061,hub-.116]
+      mount(black,front?4.54:14.91,front?.012:.051,trackEnd,.011,.022)
+      if(end>0)attach(titanium,[side*0.096,0.333,hub],[side*edge,radius,hub],0.023)
       bulb(black,[side*edge,radius,hub],[0.057,0.151,0.142])
       if(!low){
+        upright.bearing(edge)
         panel(carbon,side*(edge-0.026),[[hub-0.185,0.249],[hub-0.155,0.446],[hub-0.065,0.519],[hub+0.097,0.469],[hub+0.181,0.308],[hub+0.129,0.198],[hub-0.097,0.185]].map(([depth,level])=>[depth,level+drop]))
+        const eye=offset=>[rockerEnd[0],rockerEnd[1],rockerEnd[2]+offset]
+        for(const offset of [-.027,.027]){
+          const base=[side*(edge-.026),rockerEnd[1]+(pull?-.018:.018),rockerEnd[2]+offset-.01]
+          rod(carbon,base,eye(offset),.012,.005).name='rocker-fork'
+        }
+        rod(titanium,eye(-.035),eye(.035),.008).name='rocker-pin'
+        rod(titanium,eye(.033),eye(.039),.011).name='rocker-cap'
+        for(const offset of [-.016,.016]){
+          const seat=[side*(edge-.025),trackEnd[1]+offset,trackEnd[2]+.019]
+          const fork=[trackEnd[0],trackEnd[1]+offset,trackEnd[2]]
+          rod(carbon,seat,fork,.005,.011).name='track-rod-fork'
+        }
+        const pin=offset=>[trackEnd[0],trackEnd[1]+offset,trackEnd[2]]
+        rod(titanium,pin(-.023),pin(.023),.006).name='track-rod-pin'
+        rod(titanium,pin(-.026),pin(-.021),.009).name='track-rod-cap'
         const scoop=(around,along,offset=0)=>{
           const angle=around*Math.PI*2
           const across=Math.sign(Math.cos(angle))*Math.abs(Math.cos(angle))**0.64
@@ -526,20 +641,31 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
           return [side*(edge-0.072+0.034*along**2+(span+offset)*across),radius+0.026+0.021*along+(0.051+0.013*along+offset)*vertical,hub-0.183+0.121*along+0.011*vertical**2]
         }
         grid(carbon,36,14,scoop,true)
-        grid(black,36,9,(around,along)=>scoop(around,along*0.51,-0.005),true)
+        const throat=(around,along)=>scoop(around,along*.51,-.005)
+        grid(black,36,9,throat,true).name='brake-duct-liner'
         grid(carbon,36,4,(around,across)=>scoop(around,0,-0.005*across),true)
         grid(black,36,7,(around,scale)=>{
           const point=scoop(around,0.51,-0.005)
           return [T.MathUtils.lerp(side*(edge-0.063),point[0],scale),T.MathUtils.lerp(radius+0.037,point[1],scale),point[2]]
         },true)
-        for(let divider=-1;divider<=1;divider++)grid(carbon,2,8,(across,along)=>[side*(edge-0.071+0.031*along**2+0.029*(across*2-1)),radius+0.027+divider*0.021+0.012*along,hub-0.179+0.062*along])
+        for(const marker of [-2,0,2]){
+          const divider=(across,along)=>{
+            const station=(1+along*8)/9
+            const left=throat((18-marker)/36,station)
+            const right=throat((36+marker)%36/36,station)
+            return [T.MathUtils.lerp(left[0],right[0],across),left[1],left[2]]
+          }
+          grid(carbon,1,8,divider).name='brake-duct-divider'
+          rod(carbon,divider(0,0),divider(1,0),.0011).name='brake-duct-lip'
+        }
         for(const height of [-0.068,0.068]){
           const bolt=[side*(edge-0.032),radius+height,hub+0.064]
           rod(titanium,bolt,[bolt[0]-side*0.008,bolt[1],bolt[2]],0.009)
           rod(black,[bolt[0]-side*0.008,bolt[1],bolt[2]],[bolt[0]-side*0.01,bolt[1],bolt[2]],0.004)
         }
         for(let vane=0;vane<(end<0?2:4);vane++){
-          grid(carbon,11,17,(across,along)=>[side*(edge-0.023-(0.032+0.041*Math.sin(Math.PI*along))*across),radius-0.153+vane*0.021+0.036*along**2+0.014*across**3,hub-0.041+along*0.172+0.035*across])
+          const spacing=front||pull?.021:.015
+          grid(carbon,11,17,(across,along)=>[side*(edge-0.023-(0.032+0.041*Math.sin(Math.PI*along))*across),radius-0.153+vane*spacing+0.036*along**2+0.014*across**3,hub-0.041+along*0.172+0.035*across])
         }
         if(end<0&&!legacy){
           const inside=(track-width)*.5
@@ -573,6 +699,11 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
           }
         }
         upright.finish()
+        for(const {start,joint,thickness,chord} of mounts){
+          const seat=distance=>start.map((value,index)=>T.MathUtils.lerp(value,joint[index],distance/Math.abs(joint[0]-start[0])))
+          rod(carbon,seat(-.012),seat(.027),thickness+.007,chord+.006).name='suspension-socket'
+          rod(titanium,seat(.027),seat(.03),thickness+.005,chord+.004).name='suspension-collar'
+        }
       }
     }
   }
@@ -581,6 +712,7 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
   const peak=legacy?0.582:italia?0.563:0.525
   const netting=low?black:honeycomb(129)
   const rearThroat=(car.wheels[1][0]-car.wheels[1][1])/2-0.038
+  const floorSections=[[-1.047,0.286,0.099],[-0.846,0.713,0.143],[-0.684,0.832,0.103],[-0.38,0.859,0.068],[0.429,0.884,0.061],[1.203,0.879,0.069],[1.396,rearThroat+0.024,0.085],[1.821,rearThroat,0.149],[2.257,rearThroat+0.01,0.247]]
   for(const side of [-1,1]){
     const firstPod=body.children.length
     const sections=low?16:64
@@ -644,7 +776,7 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
     for(const mesh of body.children.slice(firstPod))mesh.name||='formula-pod'
     const firstFloor=body.children.length
     grid(carbon,low?5:16,low?14:46,(fraction,progress)=>{
-      const [south,width,height]=section([[-1.047,0.286,0.099],[-0.846,0.713,0.143],[-0.684,0.832,0.103],[-0.38,0.859,0.068],[0.429,0.884,0.061],[1.203,0.879,0.069],[1.396,rearThroat+0.024,0.085],[1.821,rearThroat,0.149],[2.257,rearThroat+0.01,0.247]],progress)
+      const [south,width,height]=section(floorSections,progress)
       return [side*width*fraction,height+0.014*fraction**7-0.027*Math.sin(fraction*Math.PI)**2,south]
     })
     block(black,[side*0.398,0.051,0.312],[0.795,0.023,2.054])
@@ -672,7 +804,8 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
     grid(black,low?16:42,3,(angle,ratio)=>outer(angle,edge+(0.848-edge)*ratio,0.061-0.008*ratio),true).name='pod-seal'
     grid(titanium,low?16:42,low?3:8,(angle,ratio)=>outer(angle,0.848*ratio,0.059-0.006*ratio**2,lens[1]+(mirror[1]-lens[1])*ratio**2),true).name='pod-pane'
   }
-  loft(shell,[[0.199,0.138,0.485,0.629],[0.288,0.202,0.41,0.742],[0.39,0.177,0.422,0.938],[0.507,0.169,0.41,0.943],[0.871,0.176,0.391,0.857],[1.23,0.158,0.337,0.73],[1.572,0.127,0.322,0.614],[1.957,0.095,0.323,0.518],[2.176,0.066,0.359,0.489],[2.21,0.004,0.378,0.445]],0.79,1,'engine-cowl')
+  loft(shell,[[0.199,0.138,0.485,0.629],[0.288,0.202,0.41,0.742],[0.39,0.177,0.422,0.938],[0.507,0.169,0.41,0.943],[0.871,0.176,0.391,0.857],[1.23,0.158,0.337,0.73],[1.572,0.127,0.322,0.614],[1.957,0.095,0.323,0.518],[2.176,0.066,0.359,0.489],[2.21,0.004,0.378,0.445]],0.79,1,'engine-cowl',0,low?12:40,
+    low?null:(profile,columns,rows)=>formulaEngineCover(body,car.id,profile,{shell,black,carbon,titanium},columns,rows))
   panel(shell,0,[[0.357,0.809],[0.501,0.96],[0.862,0.92],[1.694,legacy?0.833:0.751],[1.818,0.541],[1.689,0.429],[0.762,0.494]],0.024)
   tube(bull?graphic:accent,0.012,[[0,0.961,0.499],[0,0.922,0.862],[0,legacy?0.835:0.754,1.694]])
   const intakeWidth=italia?.092:legacy?.123:.111,intakeRise=italia?.086:legacy?.071:.079
@@ -688,10 +821,11 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
   const ringCount=low?20:64
   const inletTone=bull?accent:shell
   grid(inletTone,ringCount,low?3:12,(around,ratio)=>airbox(around,1+.197*ratio,-.008*Math.sin(Math.PI*ratio)),true).name='airbox-rim'
-  grid(inletTone,ringCount,low?5:21,(around,ratio)=>{
+  const cowlSurface=(around,ratio)=>{
     const [east,up,south]=airbox(around,1.197+.053*Math.sin(Math.PI*ratio))
     return [east*(1-.274*ratio**2),up-.123*ratio**2-.061*ratio*(intakeLevel-up),T.MathUtils.lerp(south,.551,ratio)]
-  },true).name='airbox-cowl'
+  }
+  grid(inletTone,ringCount,low?5:21,cowlSurface,true).name='airbox-cowl'
   const passage=(around,ratio)=>airbox(around,1-.089*ratio,.083*ratio)
   grid(carbon,ringCount,low?3:12,passage,true).name='airbox-throat'
   grid(netting,ringCount,low?2:8,(around,ratio)=>airbox(around,.911*ratio,.083),true).name='airbox-screen'
@@ -710,7 +844,7 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
     }
     tube(carbon,.0022,Array.from({length:65},(_,index)=>airbox(index/64,.996,.002)))
   }
-  block(carbon,[0,.944,.421],[.092,.034,.062])
+  cameraSaddle(body,{carbon,titanium},cowlSurface,low)
   for(const side of [-1,1]){
     const housing=(around,ratio,offset=0)=>{
       const angle=2*Math.PI*around
@@ -722,10 +856,7 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
     const cap=housing(0,1)
     bulb(carbon,[cap[0],.955,.439],[.003,.009,.018])
     if(!low){
-      const lens=[side*.107,.955,.389]
-      rod(black,[lens[0],lens[1],.408],lens,.0125)
-      bulb(glass,lens,[.0088,.0088,.0037])
-      bulb(titanium,[lens[0]-.002,lens[1]+.003,.3857],[.0019,.0012,.0008])
+      cameraLens(body,{black,glass,titanium},side)
       tube(black,.0014,Array.from({length:33},(_,index)=>housing(index/32,.819,.0007)))
     }
   }
@@ -871,42 +1002,35 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
     }
     revStrip(body,car.id,index=>rotor(index*0.007,0.056,0.019),0.0025)
     finishWheel()
-    rod(black,[0,0.584,-1.066],[0,0.724,-1.043],0.003)
-    rod(titanium,[0,0.714,-1.088],[0,0.724,-1.043],0.004)
-    rod(black,[0,0.526,-1.346],[0,0.627,-1.333],0.003)
+    formulaSensors(body,{black,carbon,titanium},monocoque)
   }
   drivingSuit(body,{shoulder:[0.534,0.019],reach:italia?0.137:legacy?0.129:0.133,tilt:0.19,fabric:italia?0xb31a21:bull?0x1c2542:0x282931,stitch:graphic,low})
-  const rearSpan=legacy?0.523:0.607,rearHeight=legacy?0.747:0.73
-  const flapSpan=rearSpan-(legacy?.01:.007)
-  const shoulder=extent=>legacy?0.012*extent:0.065*extent**3-0.023*Math.cos(extent*2*Math.PI)
-  const flap=extent=>[2.522+0.019*extent,rearHeight+0.126+shoulder(extent)*0.44,0.224-0.025*extent+(car.length/2-2.746)*(1-extent**2),0.102-0.028*extent**3,0.014,0.025]
-  const mainFoil=extent=>[2.243+0.081*extent**2,rearHeight+shoulder(extent),0.321-0.045*extent,0.098-0.56*shoulder(extent),0.024,0.042]
+  const {rearSpan,rearHeight,flapSpan,mainFoil,flap,outline}=rearWingSections(car)
   wing(shell,rearSpan,mainFoil).name='rear-foil'
+  rearWingSupports(car.id,mainFoil(0),wingTools)
+  // Beam tips land on mirrored endplates. Cast only the left-hand rays
+  // and reuse the distances for corresponding points on the right.
+  const beamColumns=low?10:28
+  const tipWidths=legacy?null:new Float64Array(2*beamColumns)
   for(const side of [-1,1]){
     if(legacy){
-      panel(carbon,side*rearSpan,[[2.145,0.321],[2.341,0.321],[2.555,0.653],[2.747,0.678],[2.747,0.979],[2.279,0.979],[2.219,0.769]]).name='rear-endplate'
-      for(let slot=0;slot<4;slot++)panel(titanium,side*(rearSpan+0.008),[[2.251,0.792+0.036*slot],[2.479,0.821+0.036*slot],[2.404,0.827+0.036*slot]],0.003)
+      w11Endplate(side,rearSpan,wingTools)
     }else{
-      const contour=[
-        [2.108,2.357,.493,.273],[2.142,2.414,.517,.441],[2.214,2.512,.577,.621],
-        [2.272,2.612,rearSpan,.717],[2.302,2.663,rearSpan,.789],
-        [italia?2.375:2.401,2.722,rearSpan,.856],[italia?2.447:2.486,2.749,rearSpan,.932],
-        [italia?2.509:2.534,2.745,rearSpan,.962]
-      ]
+      const intervals=outline.length-1
       const edge=(fraction,progress)=>{
-        const [start,end,east,up]=section(contour,progress)
-        const camber=.006*Math.sin(fraction*Math.PI)*Math.max(0,1-progress*7/3)
+        const [start,end,east,up]=section(outline,progress)
+        const camber=.006*Math.sin(fraction*Math.PI)*Math.max(0,1-progress*intervals/3)
         return [side*(east+camber),up,start+fraction*(end-start)]
       }
-      const plate=grid(shell,low?4:16,low?7:28,edge)
+      const plate=grid(shell,low?4:16,intervals*(low?1:4),edge)
       plate.name='rear-endplate'
-      const ray=new T.Raycaster(new T.Vector3(),new T.Vector3(side,0,0))
-      const beamColumns=low?10:28
-      const tipWidth=(up,depth)=>{
+      const ray=side<0?new T.Raycaster(new T.Vector3(),new T.Vector3(side,0,0)):null
+      const tipWidth=(up,depth,key)=>{
+        if(!ray)return tipWidths[key]
         ray.ray.origin.set(0,up,depth)
         const hit=ray.intersectObject(plate,false)[0]
         if(!hit)throw Error(`${car.name} beam tip outside plate at ${up} ${depth}`)
-        return hit.distance
+        return tipWidths[key]=hit.distance
       }
       const beam=(level,around,span)=>{
         const angle=around*Math.PI*2,fraction=.5-.5*Math.cos(angle)
@@ -914,7 +1038,7 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
         const height=.278+.109*level+.026*extent+.015*(1-level)*extent**2
         const profile=[2.134+.079*level,height,.213,.062+.014*level,.012,.019]
         const [depth,up]=wingSkin(profile,fraction,angle<Math.PI?1:0)
-        const width=span===1?tipWidth(up,depth):T.MathUtils.lerp(level?.105:0,level?.52:.5,span)
+        const width=span===1?tipWidth(up,depth,level*beamColumns+Math.round(around*beamColumns)):T.MathUtils.lerp(level?.105:0,level?.52:.5,span)
         return [side*width,up,depth]
       }
       for(const level of [0,1]){
@@ -939,36 +1063,28 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
           rod(carbon,start,end,.003,.008).name='formula-beam-strut'
         }
       }
-      tube(accent,.007,Array.from({length:15},(_,index)=>edge(1,index/14)))
+      const rail=side=>Array.from({length:2*intervals+1},(_,index)=>edge(side,index/(2*intervals)))
+      tube(accent,.007,rail(1))
       if(!low){
-        tube(carbon,.0038,Array.from({length:15},(_,index)=>edge(0,index/14)))
+        tube(carbon,.0038,rail(0))
         tube(carbon,.0032,Array.from({length:9},(_,index)=>edge(index/8,1)))
       }
     }
-    panel(black,side*0.113,[[1.973,0.36],[2.11,0.351],[2.43,0.615],[2.496,0.802],[2.394,0.776],[2.335,0.648]],0.022)
     const light=(along,push=0)=>legacy
       ?[side*rearSpan,0.351+0.159*along,2.361+0.103*along+push]
       :[side*(0.506+0.024*along),0.353+0.157*along,2.376+0.064*along+push]
     rod(black,light(0),light(1),0.014,0.019)
     const face=legacy?0.023:0.021
-    if(low)rod(red,light(0.053,face),light(0.947,face),0.009)
-    else{
-      for(let lens=0;lens<9;lens++){
-        const along=0.108+0.098*lens
-        rod(carbon,light(along,face-0.01),light(along,face+0.002),0.0094,0.0076)
-        bulb(red,light(along,face+0.003),[0.0084,0.0074,0.0062])
-      }
-      for(const edge of [0.024,0.976]){
-        const [east,up,south]=light(edge,face)
-        bulb(titanium,[east,up,south],[0.004,0.004,0.003])
-        rod(black,[east-0.0021,up,south+0.0026],[east+0.0021,up,south+0.0026],0.0006)
-      }
-    }
+    wingRainLamp(body,{carbon,red,titanium,black},light,face,low)
   }
   const exhaust=(around,along,radius)=>{
     const angle=around*2*Math.PI,vertical=radius*Math.sin(angle)
     return [radius*Math.cos(angle),0.418+0.052*along+vertical,2.108+0.281*along-0.185*vertical]
   }
+  // The draw-call merge discards part names. Keep the outlet and its
+  // centreline on the moving chassis for the driving heat effect.
+  const exhaustTip=new T.Vector3(...exhaust(0,1,0))
+  body.userData.exhaustOutlet={point:exhaustTip,axis:exhaustTip.clone().sub(new T.Vector3(...exhaust(0,0,0))).normalize()}
   grid(titanium,low?18:56,low?3:18,(around,along)=>exhaust(around,along,0.069+0.002*along),true).name='formula-tailpipe'
   grid(black,low?18:56,low?3:13,(around,along)=>exhaust(around,0.48+along*0.52,0.065),true).name='formula-exhaust-liner'
   grid(titanium,low?18:56,3,(around,along)=>exhaust(around,1,0.065+along*0.006),true).name='formula-exhaust-rim'
@@ -976,7 +1092,32 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
   if(!low){
     const annealed=color(0x936244,0.818,0.291),oxidized=color(0x47415e,0.79,0.328)
     for(const [station,width,finish] of [[0.558,0.019,annealed],[0.827,0.018,annealed],[0.845,0.03,oxidized],[0.971,0.018,oxidized]]){
-      grid(finish,52,5,(around,along)=>exhaust(around,station+width*along,0.0716+0.0008*Math.sin(along*Math.PI)),true)
+      grid(finish,56,5,(around,along)=>{
+        const run=station+width*along
+        return exhaust(around,run,.069+.002*run+.0012*Math.sin(along*Math.PI))
+      },true).name='exhaust-bead'
+    }
+    const band=legacy?.648:italia?.701:.675
+    grid(titanium,56,6,(around,along)=>{
+      const run=band+.048*(along-.5)
+      return exhaust(around,run,.069+.002*run+.0027*Math.min(1,along*6,(1-along)*6))
+    },true).name='exhaust-clamp'
+    const [center,level,depth]=exhaust(.25,band,.069+.002*band+.0027)
+    for(const side of [-1,1]){
+      block(titanium,[center+side*.007,level+.004,depth],[.004,.01,.011]).name='exhaust-clamp-ear'
+      rod(oxidized,[side*.009,level+.005,depth],[side*.012,level+.005,depth],.0039).name='exhaust-clamp-nut'
+    }
+    rod(annealed,[-.013,level+.005,depth],[.013,level+.005,depth],.0022).name='exhaust-clamp-pin'
+    if(legacy)for(const side of [-1,1]){
+      const bypass=(around,along,radius)=>{
+        const angle=around*2*Math.PI,up=Math.sin(angle)*radius
+        return [side*(.079+Math.cos(angle)*radius),.346+.052*along+up,2.096+.268*along-.194*up]
+      }
+      grid(annealed,24,5,(around,along)=>bypass(around,along,.017),true).name='wastegate-pipe'
+      grid(black,24,3,(around,along)=>bypass(around,.63+.37*along,.015),true).name='wastegate-liner'
+      grid(titanium,24,1,(around,across)=>bypass(around,1,.015+.002*across),true).name='wastegate-rim'
+      grid(black,24,1,(around,across)=>bypass(around,.63,.015*across),true).name='wastegate-bore'
+      grid(oxidized,24,4,(around,along)=>bypass(around,.904+.035*along,.017+.001*Math.sin(Math.PI*along)),true).name='wastegate-bead'
     }
   }
   const hinge=new T.Group()
@@ -1001,20 +1142,13 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
   const movingParts=new T.Group()
   body.add(hinge,movingParts)
   movingParts.add(ram,socket)
-  const localEye=eye.clone().sub(hinge.position),axis=new T.Vector3(),vertical=new T.Vector3(0,1,0)
-  const restLength=eye.distanceTo(wingMount)
-  const update=trim=>{
-    hinge.rotation.x=T.MathUtils.clamp(trim,0,1)*(legacy?0.316:0.309)
-    axis.copy(localEye).applyQuaternion(hinge.quaternion).add(hinge.position).sub(wingMount)
-    ram.position.copy(wingMount).addScaledVector(axis,0.5)
-    ram.scale.y=axis.length()/restLength
-    ram.quaternion.setFromUnitVectors(vertical,axis.normalize())
-    socket.position.copy(wingMount).addScaledVector(axis,0.039)
-    socket.scale.y=0.078/restLength
-    socket.quaternion.copy(ram.quaternion)
-  }
-  body.userData.formulaWing={hinge,ram,socket,update}
-  update(0)
+  if(low){
+    hinge.name='formula-drs-hinge'
+    movingParts.name='formula-drs-actuator'
+    hinge.userData={mount:wingMount.toArray(),eye:eye.toArray(),legacy}
+  }else wingSleeve(socket,eye.distanceTo(wingMount))
+  const moveReturnLine=low?null:wingReturnLine(body,movingParts,wingMount,{titanium,black})
+  bindWingMotion(body,hinge,movingParts,wingMount,eye,legacy,moveReturnLine)
   for(const side of [-1,1]){
     const east=side*rearSpan
     rod(titanium,[east-side*0.019,hinge.position.y,hinge.position.z],[east+side*0.009,hinge.position.y,hinge.position.z],0.009).name='rear-axle'
@@ -1029,20 +1163,7 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
     }
   }
   block(black,[0,0.237,2.386],[0.117,0.187,0.067])
-  if(low)block(red,[0,0.237,2.421],[0.087,0.154,0.012])
-  else{
-    block(carbon,[0,0.237,2.421],[0.104,0.172,0.006])
-    for(let row=0;row<6;row++)for(let column=-1;column<=1;column++){
-      const east=column*0.029,up=0.177+row*0.024
-      rod(black,[east,up,2.423],[east,up,2.428],0.0118)
-      bulb(red,[east,up,2.429],[0.01,0.009,0.006])
-    }
-    for(const side of [-1,1])for(const edge of [-1,1]){
-      const east=side*0.045,up=0.237+edge*0.079
-      bulb(titanium,[east,up,2.425],[0.0039,0.0039,0.0024])
-      rod(black,[east-0.002,up,2.427],[east+0.002,up,2.427],0.0007)
-    }
-  }
+  formulaRainLamp(body,{black,carbon,titanium,red},low)
   if(!low){
     formulaNumber(car.id,monocoque,grid,bull?graphic:white)
   }
@@ -1057,9 +1178,9 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
     }).name='rear-cap'
   }
   if(!low){
+    wingPin(body,eye,{titanium,carbon})
     for(const side of [-1,1]){
       panel(carbon,side*0.013,[[2.573,rearHeight+0.115],[2.634,rearHeight+0.15],[2.653,rearHeight+0.192],[2.636,rearHeight+0.21],[2.617,rearHeight+0.193]],0.006)
-      bulb(titanium,[side*0.016,eye.y,eye.z],[0.006,0.007,0.007])
     }
     const letters={R:'04003041322302 2234',E:'40000444 0232',D:'04003041433404',B:'040030413202 32433404',U:'000314344340',L:'000444',F:'040040 0232',A:'04103044 1333',I:'0040 2024 0444',M:'0400224044',C:'4010031444',S:'4010011232433404'}
     const label=bull?'RED BULL':italia?'FERRARI':'MERCEDES'

@@ -1,4 +1,5 @@
 import {clamp} from './catalog.js'
+import {advanceEnergyTemperature} from './energy-thermal-step.js'
 
 const packs={
   32:[120,452/1352,4,0.326,300,1.13,1.109],
@@ -82,7 +83,7 @@ function motorBaseSpeed(sim,front){
   return rated*sim.setup.gears[sim.gear-1]*car.limit/(car.rpm*3.6)
 }
 
-function roadDemand(sim,dt,force,motorInput){
+function roadDemand(sim,dt,force,motorInput,shiftFactor){
   const {energy,car}=sim,{road}=energy
   const speed=Math.abs(sim.speed)
   const front=road.front*frontCoupling(road,speed)
@@ -94,7 +95,9 @@ function roadDemand(sim,dt,force,motorInput){
   energy.motorBudget=budget*0.947
   energy.motorAvailability=budget/(front+road.rear)
   if(road.shared){
-    if(sim.shift>0){energy.motorAvailability*=sim.setup.shiftTorque;energy.motorBudget*=sim.setup.shiftTorque}
+    // Match the torque request, including the fraction of a step after
+    // the clutch closes. A fixed cut here undercounts the last shift step.
+    if(sim.shift>0){energy.motorAvailability*=shiftFactor;energy.motorBudget*=shiftFactor}
     const boost=motorInput*budget*0.947/Math.max(energy.baseSpeed,speed)
     energy.frontSplit=0.5
     energy.share=boost/(force+boost||1)
@@ -102,7 +105,7 @@ function roadDemand(sim,dt,force,motorInput){
   }
   energy.frontBudget=energy.motorBudget*front/(front+road.rear)
   const assist=motorInput*energy.motorAvailability*0.947
-  const frontAssist=road.frontShiftFill&&sim.shift>0?assist/sim.setup.shiftTorque:assist
+  const frontAssist=road.frontShiftFill&&sim.shift>0&&shiftFactor>0?assist/shiftFactor:assist
   const frontForce=frontAssist*front/Math.max(speed,motorBaseSpeed(sim,true))
   const weakening=road.weakenRpm?1-0.24*clamp((sim.rev*car.rpm-road.weakenRpm)/(car.rpm-road.weakenRpm)):1
   let rearForce=assist*road.rear*weakening/Math.max(speed,motorBaseSpeed(sim,false))
@@ -131,7 +134,7 @@ export function motorWheelPower(sim,wheel,axleShare=0.5){
   return budget/share
 }
 
-export function hybridDemand(sim,dt,throttle,force,frontFraction,driveInput,reverse=false,intake=1){
+export function hybridDemand(sim,dt,throttle,force,frontFraction,driveInput,reverse=false,intake=1,engineScale=1,shiftFactor=sim.shift>0?sim.setup.shiftTorque:1){
   const {energy,car,speed}=sim
   const thermal=1-0.83*clamp((energy.temperature-64)/19)
   energy.derate=thermal
@@ -152,7 +155,7 @@ export function hybridDemand(sim,dt,throttle,force,frontFraction,driveInput,reve
   if(enginePeak&&speed>0)force=Math.min(force,enginePeak*sim.setup.efficiency/speed)
   const uncorrected=force
   force*=intake
-  if(energy.road)return roadDemand(sim,dt,force,driveInput*throttle**2)
+  if(energy.road)return roadDemand(sim,dt,force*engineScale,driveInput*throttle**2,shiftFactor)
   const deployment=clamp((speed-14)/15)*clamp((throttle-0.36)/0.53)*(sim.shift?0:1)
   const available=Math.min(energy.capacity*energy.soc,Math.max(0,energy.lapUseLimit-energy.lapUsed))
   const torquePower=energy.crankTorque?energy.peak*Math.abs(speed)/motorBaseSpeed(sim,false):Infinity
@@ -164,12 +167,16 @@ export function hybridDemand(sim,dt,throttle,force,frontFraction,driveInput,reve
     const frontDemand=energy.enginePeak?frontFraction/(1-frontFraction):frontFraction
     const request=force*(energy.frontMotor?frontDemand:energy.peak/energy.raceLimit)
     const boost=Math.min(request,limit)*clamp(energy.soc/0.07)
-    if(energy.enginePeak)force+=boost
+    // The R18 adds electric assist to diesel output. The other prototypes
+    // already include it in their race power limit. Only derate combustion.
+    if(energy.enginePeak)force=force*engineScale+boost
+    else if(engineScale!==1)force=boost+(force-boost)*engineScale
     energy.share=force>0?boost/force:0
     energy.frontSplit=energy.frontMotor?energy.share:0
     return force
   }
   const boost=Math.min(uncorrected*energy.peak/energy.enginePeak*0.947/sim.setup.efficiency,limit)
+  force*=engineScale
   energy.share=boost/(force+boost||1)
   return force+boost
 }
@@ -328,8 +335,10 @@ export function accountPower(sim,dt,rearEngagement=1,driveSpeed=sim.speed){
   energy.driveKW=traction*0.001;energy.regenKW=recovered*0.001
   energy.soc=clamp(energy.soc+dt*(recovered-traction)/energy.capacity)
   const losses=traction*(0.012+0.047*traction/energy.peak)+recovered*0.041
-  const cooling=(energy.temperature-26)*(285+speed*3.9*sim.setup.densityRatio+clamp((energy.temperature-40)/5)*620)
-  energy.temperature+=dt*(losses-cooling*(hybrid?0.17:1))/(hybrid?33700:energy.grossCapacity*0.00152)
+  const baseCooling=285+speed*3.9*(sim.setup.densityRatio??1)
+  const thermalCapacity=hybrid?33700:energy.grossCapacity*0.00152
+  energy.temperature=advanceEnergyTemperature(energy.temperature,losses,baseCooling,620,
+    thermalCapacity,dt,hybrid?0.17:1)
   if(hybrid){
     energy.lapUsed+=traction*dt
     energy.lapRecovered+=recovered*dt

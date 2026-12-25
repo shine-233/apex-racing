@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,blend,roadHandle,roadInterior,honeycomb,marking,roadDuct,lampHousing,lampGlass,wrappedTail,roofSpoiler,serviceCover} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,blend,roadHandle,roadInterior,honeycomb,marking,roadDuct,lampHousing,lampGlass,roundGrid,wrappedTail,roofSpoiler,serviceCover} from './coachkit.js'
 
 const miniBody=[
   [-1.929,0.721,0.788,0.807,0.112],[-1.851,0.793,0.843,0.879,0.098],[-1.672,0.839,0.892,0.907,0.077],
@@ -23,6 +23,23 @@ const golfRoof=[
   [0.54,1.478,0.619],[1.074,1.464,0.623],[1.544,1.423,0.631],[1.713,1.382,0.634],[1.882,1.182,0.654],[2.023,0.996,0.683]
 ]
 
+function bonnetScoop(kit,paint){
+  const {grid,cap,trim,carbon,inlet,grate}=kit
+  const shape=(along,depth,rise)=>{
+    const across=along*2-1
+    const edge=.298+.054*depth-.069*depth**2
+    const profile=(.037-.014*across**6)*(1-depth)**1.26
+    return cap(Math.sign(across),-1.799+.212*depth+.018*across**4,edge*Math.abs(across),mix(-.004,profile,rise))
+  }
+  grid(paint,40,16,(along,depth)=>shape(along,depth,1)).name='mini-scoop-crown'
+  for(const edge of [0,1])grid(paint,16,5,(depth,up)=>shape(edge,depth,up)).name='mini-scoop-side'
+  const opening=(along,up)=>shape(along,.069*(1-up),up)
+  grid(inlet,40,6,opening).name='mini-scoop-mouth'
+  trim(carbon,.0037,along=>opening(along,1),40)
+  for(let index=1;index<16;index++)trim(grate,.0015,up=>opening(index/16,up),5)
+  trim(grate,.0018,along=>opening(along,.537),40)
+}
+
 function golfMatrix(kit,config,mouth,clear){
   const {grid,carbon,grate,trim}=kit
   const {white,silver,low}=config
@@ -39,17 +56,17 @@ function golfMatrix(kit,config,mouth,clear){
       return mouth(across,up,reach)
     }
     if(!low){
-      grid(carbon,12,3,(around,reach)=>hex(around,.842+.045*reach,.061+.621*reach)).name='golf-hex-wall'
-      grid(grate,12,4,(around,radius)=>hex(around,.887+.113*radius,.682+.085*wave(radius))).name='golf-hex-lip'
+      roundGrid(grid,carbon,12,3,(around,reach)=>hex(around,.842+.045*reach,.061+.621*reach)).name='golf-hex-wall'
+      roundGrid(grid,grate,12,4,(around,radius)=>hex(around,.887+.113*radius,.682+.085*wave(radius))).name='golf-hex-lip'
     }
     if(!lamp)continue
     const light=(around,radius)=>hex(around,.674*radius,.539+.119*(1-radius**2))
-    grid(white,low?34:24,7,light).name='golf-fog-emitter'
+    roundGrid(grid,white,low?34:24,7,light,true).name='golf-fog-emitter'
     if(low)continue
-    grid(silver,24,4,(around,reach)=>hex(around,.674+.193*reach,.539+.088*reach)).name='golf-fog-cup'
+    roundGrid(grid,silver,24,4,(around,reach)=>hex(around,mix(.674,.856,reach),mix(.539,.627,reach))).name='golf-fog-cup'
     const lens=(around,radius)=>hex(around,.856*radius,.801+.136*(1-radius**2))
-    grid(clear,24,8,lens).name='golf-fog-lens'
-    grid(grate,24,2,(around,reach)=>hex(around,.856,.612+.189*reach))
+    roundGrid(grid,clear,24,8,lens,true).name='golf-fog-lens'
+    roundGrid(grid,grate,24,2,(around,reach)=>hex(around,.856,mix(.627,.801,reach))).name='golf-fog-rim'
     for(const radius of [.28,.57,.806])trim(silver,.00051,around=>light(around,radius),24)
   }
 }
@@ -64,7 +81,7 @@ export function hatch(config){
   const interior=roadInterior(config,windowUV,77,24)
   if(mini)interior.glazing.frame=black
   const kit=coachkit(config,{body:mini?miniBody:golfBody,floor:0.134,front:mini?0.196:0.139,back:mini?0.164:0.117,
-    ...interior,tailRoll:mini?0:.014,
+    ...interior,tailRoll:mini?0:.014,joinCorners:true,wrapLip:true,
     crease:(depth,ratio)=>0.009*hump((ratio-0.571-0.209*(depth+1.766))*31)*hump((depth+1.375)/0.49),
     scallop:(depth,level)=>(mini?0.005:0.012)*hump((level-0.832-depth*0.043)*36)-0.027*hump((level-0.401)*6.662)*hump(depth/0.926),
     fascia:(end,level)=>end<0?0.02*hump((level-0.396)*7)-0.033*hump((level-0.271)*7):0.043*hump((level-0.497)*6),
@@ -106,8 +123,10 @@ export function hatch(config){
     }
     const lower=(along,ratio,push=0)=>face(-1,(along*2-1)*(0.661+0.031*ratio),0.163+0.079*ratio,0.011+push)
     roadDuct(kit,mesh,lower,39,6,.014,.018,.115,carbon,grate)
-    const slit=(along,ratio)=>cap(along<0.5?-1:1,-1.789+0.077*ratio,Math.abs(along*2-1)*0.258,0.007)
-    grid(inlet,26,6,slit);border(carbon,0.008,slit,24,6)
+    if(low){
+      const slit=(along,ratio)=>cap(along<0.5?-1:1,-1.789+0.077*ratio,Math.abs(along*2-1)*0.258,0.007)
+      grid(inlet,26,6,slit);border(carbon,0.008,slit,24,6)
+    }else bonnetScoop(kit,paint)
     for(const end of [-1,1]){
       const point=face(end,0,end<0?0.739:0.861,0.029)
       for(const side of [-1,1])for(let row=0;row<4;row++){
@@ -130,15 +149,16 @@ export function hatch(config){
       grid(carbon,9,31,wing).name='golf-air-guide'
       border(grate,.003,wing,9,31)
     }
-    const strip=(along,ratio,push=0)=>face(-1,(along*2-1)*0.536,0.562+ratio*0.143,0.016+push)
-    grid(inlet,44,11,strip);trim(stripe,0.008,along=>strip(along,0.832,0.012),38)
-    for(const side of [-1,1])trim(white,0.005,along=>strip(0.5+side*(0.087+0.337*along),0.471,0.009),21)
+    const strip=(along,ratio,push=0)=>face(-1,(along*2-1)*(.431-.018*ratio),.559+.111*ratio,.019+push)
+    grid(inlet,44,16,strip).name='golf-grille-band'
+    trim(stripe,.007,along=>strip(along,.814,.011),44)
+    for(const side of [-1,1])trim(white,.005,along=>strip(.5+side*mix(.103,.5,along),.471,.012),24)
     if(!low){
-      marking(grid,stripe,'GTI',(along,ratio)=>strip(0.288-0.171*along+0.012*ratio,0.408-0.236*ratio,0.013),1.178)
-      marking(grid,stripe,'GTI',(along,ratio)=>face(1,-0.109+0.218*along-0.01*ratio,0.731-0.043*ratio,0.015),1.192)
+      marking(grid,stripe,'GTI',(along,ratio)=>strip(.306-.185*along+.012*ratio,.364-.278*ratio,.013),1.178)
+      marking(grid,grate,'GTI',(along,ratio)=>face(1,-.088+.176*along-.009*ratio,.728-.033*ratio,.015),1.192)
     }
     for(const end of [-1,1]){
-      const badge=face(end,0,end<0?0.64:0.808,0.044)
+      const badge=face(end,0,end<0?.622:.808,.044)
       oval(black,badge,[0.072,0.072,0.012])
       const mark=(east,up)=>[east,badge[1]+up,badge[2]+end*0.012]
       trim(silver,0.004,around=>mark(0.066*Math.cos(Math.PI*2*around),0.066*Math.sin(Math.PI*2*around)),38)
@@ -176,7 +196,7 @@ export function hatch(config){
         const turn=around*2*Math.PI,east=side*(0.574+0.137*Math.cos(turn)*ratio),height=0.745+0.139*Math.sin(turn)*ratio
         return [east,height,-1.867+0.338*(height-0.745)+0.316*(Math.abs(east)-0.574)-push-0.037*(1-ratio**2)]
       }
-      grid(lens,72,12,head).name='mini-head-bed'
+      roundGrid(grid,lens,72,12,head,true).name='mini-head-bed'
       const shoulder=(around,reach)=>{
         const lip=head(around,1),phase=around*2*Math.PI
         const across=.782+.171*Math.cos(phase),level=kit.deck(nose,across)
@@ -189,25 +209,40 @@ export function hatch(config){
         point[1]+=.009*Math.sin(phase)*wave(reach)
         return point
       }
-      grid(paint,72,12,shoulder).name='mini-head-fairing'
-      for(const [material,size,gauge] of [[silver,1,0.012],[black,0.894,0.013],[white,0.764,0.011],[silver,0.423,0.006]])trim(material,gauge,around=>head(around,size,0.011),51)
+      roundGrid(grid,paint,72,12,shoulder).name='mini-head-fairing'
+      for(const [material,size,gauge] of [[silver,1,0.012],[black,0.894,0.013],[white,0.764,0.011],[silver,0.423,0.006]]){
+        if(low)trim(material,gauge,around=>head(around,size,.011),51)
+        else roundGrid(grid,material,72,10,(around,section)=>{
+          const phase=section*Math.PI*2
+          return head(around,size+gauge*Math.cos(phase)/.138,.011+gauge*Math.sin(phase))
+        }).name='mini-head-ring'
+      }
       kit.headlamp((around,ratio,push=0)=>head(around,0.384*ratio,0.014+push),white,false,low?0:.018)
       if(!low){
         const cover=(around,ratio)=>head(around,ratio,.027+.014*(1-ratio**2))
         lampHousing(kit,'mini-head',72,21,clear,cover,head,{round:true,bead:.0037,frame:silver})
-        for(let segment=0;segment<36;segment++)trim(grate,0.0014,ratio=>head(segment/36,0.792+0.086*ratio,0.017),4)
+        for(let segment=0;segment<36;segment++)trim(grate,.0014,ratio=>head(segment/36,.854+.078*ratio,.023),4)
         const scuttle=(along,ratio,push=0)=>wall(side,-0.911+0.191*along,0.707+0.053*ratio+0.021*along,0.013+push)
         grid(black,19,6,scuttle);border(silver,0.005,scuttle,17,5)
         trim(white,0.006,along=>scuttle(0.441+0.492*along,0.493,0.007),13)
         marking(grid,stripe,'S',(along,ratio)=>scuttle(0.192+side*(0.219*along-0.109),0.776-0.529*ratio,0.007))
       }
       const fog=(around,ratio,push=0)=>face(-1,side*(0.811+0.089*ratio*Math.cos(around*Math.PI*2)),0.335+0.067*ratio*Math.sin(around*Math.PI*2),0.013+push)
-      grid(inlet,31,5,fog);trim(silver,0.006,around=>fog(around,1),31);trim(white,0.006,around=>fog(around,0.619,0.008),28)
+      roundGrid(grid,inlet,31,5,fog,true).name='mini-fog-bed'
+      trim(silver,0.006,around=>fog(around,1),31);trim(white,0.006,around=>fog(around,0.619,0.008),28)
+      if(!low){
+        const barrel=(around,radius,lift=0)=>fog(around,.437*radius,.004+lift)
+        kit.headlamp(barrel,white)
+        roundGrid(grid,carbon,38,4,(angle,reach)=>barrel(angle,1+.13*reach,-.004*reach)).name='mini-fog-collar'
+        const cover=(around,radius)=>fog(around,radius,.014+.017*(1-radius**2))
+        lampHousing(kit,'mini-fog',40,11,clear,cover,(angle,radius)=>fog(angle,radius,-.021),{round:true,bead:.0024,frame:grate})
+      }
       const tail=(around,ratio,push=0)=>{
         const form=value=>Math.sign(value)*Math.abs(value)**0.59
         return face(1,side*(0.804+0.151*ratio*form(Math.cos(around*Math.PI*2))),0.766+0.16*ratio*form(Math.sin(around*Math.PI*2)),0.014+push)
       }
-      grid(ruby,47,9,tail);trim(black,0.011,around=>tail(around,1),46)
+      roundGrid(grid,ruby,48,9,tail,true).name='mini-tail-bed'
+      trim(black,0.011,around=>tail(around,1),48)
       if(!low){
         const cover=(around,ratio)=>tail(around,ratio,.032+.025*(1-ratio**3))
         lampHousing(kit,'mini-tail',96,19,garnet,cover,(around,ratio)=>tail(around,ratio,-.027),{round:true,bead:.0032,frame:grate})
@@ -230,16 +265,25 @@ export function hatch(config){
         const level=.559+.066*along+.111*ratio
         return face(-1,side*across,Math.min(level,kit.deck(nose,across)-.009),.019+push)
       }
-      grid(lens,34,13,head);border(black,0.007,head,29,12)
+      grid(lens,52,16,head).name='golf-lamp-bed'
+      for(const edge of [0,1])trim(black,.005,along=>head(along,edge),52)
+      trim(black,.005,up=>head(1,up),16)
       if(!low){
         const cover=(along,ratio)=>head(along,ratio,.026+.009*wave(along)+.006*wave(ratio))
         lampHousing(kit,'compact-head',52,16,clear,cover,(along,ratio)=>head(along,ratio,-.032),{bead:.0028,frame:grate})
       }
-      trim(stripe,0.007,along=>head(along,0.814,0.011),33)
-      trim(white,0.008,along=>head(along,0.173+0.404*along**6,0.014),32)
-      for(const offset of [0.282,0.669]){
-        kit.headlamp((angle,radius,push=0)=>head(offset+0.091*radius*Math.cos(2*Math.PI*angle),0.492+0.253*radius*Math.sin(2*Math.PI*angle),0.013+push),white,false,low?0:.017)
-        trim(white,0.005,ratio=>head(offset+0.139+0.063*ratio,0.181+0.448*ratio,0.012),12)
+      trim(stripe,.007,along=>head(.967*along,.814,.011),44)
+      trim(white,.005,along=>head(.127*along,.471-.308*ease(along),.012),14)
+      for(const offset of [.279,.668]){
+        const cup=(angle,radius,push=0)=>head(offset+.098*radius*Math.cos(2*Math.PI*angle),.486+.232*radius*Math.sin(2*Math.PI*angle),.011+push)
+        kit.headlamp(cup,white,false,low?0:.017)
+        const guide=(along,up=0,push=.012)=>head(offset-.156+.383*along,.163+.422*ease((along-.749)/.251)+up,push)
+        if(!low){
+          grid(grate,28,5,(along,ratio)=>guide(along,.163*(ratio-.5),.005)).name='golf-guide-seat'
+          roundGrid(grid,carbon,42,6,(angle,ratio)=>cup(angle,1+.29*ratio,-.01*ratio)).name='golf-projector-shroud'
+          for(const edge of [0,1])oval(white,guide(edge),[.0065,.0065,.0065])
+        }
+        trim(white,.0065,along=>guide(along),28)
       }
       const tail=(along,ratio,push=0)=>face(1,side*(0.216+0.722*along),0.716+0.054*along+ratio*0.126,0.014+push)
       border(black,0.007,tail,29,11)

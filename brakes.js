@@ -1,12 +1,21 @@
 import {clamp} from './catalog.js'
+import {advanceDryingCycle,dryingCycleOverlap} from './brake-drying-step.js'
+import {wheelTravelSpeed,windy} from './race-cooling-air.js'
 
 export const rallyDiscs={40:[370,330],41:[368,310],42:[310,290],43:[355,313]}
 const rallyReference={disc:[370,330],thick:[35,29]}
-const modernFormula={disc:[328,280],thick:[32,32]}
-const enduranceCarbon={disc:[380,380],thick:[38,38]}
+const formulaWarmup={minimum:350,maximum:1000,initial:400,coldLoss:0.18,duct:0.18}
+const prototypeWarmup={minimum:250,maximum:850,initial:300,coldLoss:0.12,duct:0.14}
+const formulaDuctScale={CA:1.25,AE:1.25,MX:1.25,SG:1.25,GB:0.75,JP:0.75,BR:0.75}
+const modernFormula={disc:[328,280],thick:[32,32],warmup:formulaWarmup,
+  vents:[{columns:210,rows:5,diameter:3},{columns:180,rows:5,diameter:3}]}
+const legacyFormula={disc:[278,266],thick:[32,28],warmup:formulaWarmup,
+  vents:[{columns:210,rows:7,diameter:2.5},{columns:180,rows:5,diameter:2.5}]}
+const enduranceVent={columns:144,rows:3,diameter:5.6}
+const enduranceCarbon={disc:[380,380],thick:[38,38],warmup:prototypeWarmup,vents:[enduranceVent,enduranceVent]}
 export const racingCarbon={
-  1:modernFormula,2:modernFormula,4:{disc:[278,266],thick:[32,28]},
-  6:enduranceCarbon,7:enduranceCarbon,8:enduranceCarbon,9:enduranceCarbon,10:{disc:[380,355],thick:[36,32]}
+  1:modernFormula,2:modernFormula,4:legacyFormula,
+  6:enduranceCarbon,7:enduranceCarbon,8:enduranceCarbon,9:enduranceCarbon,10:{disc:[380,355],thick:[32,32]}
 }
 export const classicDiscs={
   12:{disc:[300,300],thick:[25,24]},13:{disc:[298,291],thick:[26,24]},
@@ -118,9 +127,12 @@ const ceramicCurve=capacityCurve(ceramicMolarCapacity,[[298,26.74],[300,26.93],[
   [700,44.02],[800,45.77],[900,47.16],[1000,48.32],[1100,49.29],[1200,50.12],[1300,50.83],[1400,51.45],[1500,52.01]])
 
 const discLimit=1190
-function discEnthalpy(curve,temperature){
+function temperatureIndex(curve,temperature){
   let index=0
   while(index+1<curve.length&&curve[index+1].temperature<=temperature)index++
+  return index
+}
+function discEnthalpy(curve,temperature,index=temperatureIndex(curve,temperature)){
   const entry=curve[index],rise=temperature-entry.temperature
   return entry.energy+rise*(entry.ratio+0.5*entry.slope*Math.max(0,rise))
 }
@@ -133,14 +145,15 @@ function discTemperature(curve,wheel,input,capacity){
   const increment=input/capacity
   const start=curve[0].temperature,baseline=curve[0].ratio
   if(initial<=start&&initial+increment/baseline<=start)return initial+increment/baseline
-  const energy=discEnthalpy(curve,initial)+increment
+  let index=temperatureIndex(curve,initial)
+  const energy=discEnthalpy(curve,initial,index)+increment
   if(energy<=0)return start+energy/baseline
   const limit=limitEnthalpy.get(curve)
   if(energy>=limit){
     wheel.brakeExcess=(energy-limit)*capacity
     return discLimit
   }
-  let index=0
+  while(index>0&&curve[index].energy>energy)index--
   while(index+1<curve.length&&curve[index+1].energy<=energy)index++
   const exit=curve[index],remaining=energy-exit.energy
   return exit.temperature+2*remaining/(exit.ratio+Math.sqrt(exit.ratio**2+2*exit.slope*remaining))
@@ -155,12 +168,30 @@ const rotor={
   compact:{material:'compact',capacity:3930,fade:415,range:228,loss:0.492,cooling:1.16,emissivity:0.70,fadeLag:0.15}
 }
 
-function sizedBrakes({disc,thick,solidRear,drumRear,mass},base,material){
+function openFraction(spec,axle){
+  const {columns,rows,diameter}=spec.vents[axle]
+  return columns*rows*diameter**2/(4*spec.disc[axle]*spec.thick[axle])
+}
+
+const referenceFraction=openFraction(modernFormula,0)
+
+function rotorPump(spec,axle){
+  const radius=spec.disc[axle]/2000
+  if(axle&&spec.drumRear)return radius*0.15
+  if(axle&&spec.solidRear)return radius*0.24
+  const ventilation=spec.vents?openFraction(spec,axle)/referenceFraction:1
+  return radius*0.55*ventilation
+}
+
+function sizedBrakes(spec,base,material){
+  const {disc,thick,mass,warmup}=spec
   const frontScale=(disc[0]/base.disc[0])**2,rearScale=(disc[1]/base.disc[1])**2
   const frontVolume=frontScale*thick[0]/base.thick[0],rearVolume=rearScale*thick[1]/base.thick[1]
   const measuredCapacity=mass&&material===rotor.ceramic?mass.map(kg=>kg*ceramicSpecificHeat):null
-  return {...material,discs:disc,thickness:thick,frontScale,rearScale,frontVolume,rearVolume,measuredCapacity,
-    frontPump:disc[0]/2000*0.55,rearPump:disc[1]/2000*(drumRear?0.15:solidRear?0.24:0.55),
+  const fade=warmup?.maximum??material.fade
+  const range=Math.min(material.range,discLimit-fade)
+  return {...material,fade,range,discs:disc,thickness:thick,frontScale,rearScale,frontVolume,rearVolume,measuredCapacity,warmup,
+    frontPump:rotorPump(spec,0),rearPump:rotorPump(spec,1),
     frontArea:discArea(disc[0]),rearArea:discArea(disc[1])}
 }
 
@@ -192,7 +223,7 @@ function compactSystem(spec){
   return system
 }
 
-export function brakeSystem(car){
+export function brakeSystem(car,trackId){
   const classic=classicDiscs[car.id],hyper=hyperDiscs[car.id],historic=historicDiscs[car.id]
   const road=roadDiscs[car.id]
   if(road===gt3Iron)return gt3Brakes
@@ -203,7 +234,17 @@ export function brakeSystem(car){
   if(hyper||road)return sizedBrakes(hyper??road,hyperReference,rotor.ceramic)
   if(classic||car.id===5)return sizedBrakes(classic??historic,classicReference,rotor.vintage)
   if(historic)return sizedBrakes(historic,carbonReference,rotor.carbon)
-  if(racingCarbon[car.id])return sizedBrakes(racingCarbon[car.id],carbonReference,rotor.carbon)
+  if(racingCarbon[car.id]){
+    const system=sizedBrakes(racingCarbon[car.id],carbonReference,rotor.carbon)
+    if(system.warmup){
+      const frontRecovery=[6,8,9].includes(car.id)
+      const venue=system.warmup===formulaWarmup?formulaDuctScale[trackId]??1:1
+      const standard=system.warmup.duct*venue,restricted=standard*0.3
+      system.frontDuct=frontRecovery?restricted:standard
+      system.rearDuct=frontRecovery?standard:restricted
+    }
+    return system
+  }
   if(gtDiscs[car.id])return sizedBrakes(gtDiscs[car.id],gtReference,rotor.ironRace)
   const discs=rallyDiscs[car.id]
   if(discs)return sizedBrakes({disc:discs,thick:rallyReference.thick},rallyReference,rotor.ironRace)
@@ -224,13 +265,48 @@ function fadeFraction(system,temperature){
 }
 
 export function brakeCapacity(system,wheel){
+  const warmup=system.warmup
+  const filmLoss=0.16*(wheel.rotorFilm??0)
+  if(wheel.brakeTemp<=system.fade&&(!warmup||wheel.brakeTemp>=warmup.minimum)&&
+    (wheel.retainedFade??0)===0&&!system.pressureReserve)return 1-filmLoss
   const fade=Math.max(fadeFraction(system,wheel.brakeTemp),wheel.retainedFade??0)
-  const thermal=1-system.loss*fade
-  const filmLoss=0.16*(wheel.rotorFilm??0),capacity=thermal*(1-filmLoss)
+  let thermal=1-system.loss*fade
+  if(warmup&&wheel.brakeTemp<warmup.minimum){
+    const cold=clamp(1-wheel.brakeTemp/warmup.minimum)
+    thermal*=1-warmup.coldLoss*cold*cold*(3-2*cold)
+  }
+  const capacity=thermal*(1-filmLoss)
   if(!system.pressureReserve)return capacity
   const wetFade=(system.wetRecovery??0)*waterRetention(wheel.brakeTemp)
   const target=system.fadeRecovery*(1-thermal)*(1-filmLoss)+wetFade*filmLoss
   return capacity+Math.min(system.pressureReserve*capacity,target)
+}
+
+// Allocate service braking around a front bias while respecting each axle's
+// live tyre support. Spare demand is transferred before any force is lost.
+export function brakeAxleDemand(demand,bias,frontSupport,rearSupport,longitudinalGrip,result=[0,0]){
+  const total=Math.max(0,demand),frontLimit=Math.max(0,frontSupport*longitudinalGrip),rearLimit=Math.max(0,rearSupport*longitudinalGrip)
+  const front=Math.min(total*clamp(bias,0,1),frontLimit)
+  const rear=Math.min(total-front,rearLimit)
+  // If demand is still unmet, the rear axle has already reached its limit.
+  result[0]=front+Math.min(Math.max(0,total-front-rear),frontLimit-front)
+  result[1]=rear
+  return result
+}
+
+export function dynamicBrakeBias(frontLoad,rearLoad,staticFront,offset=0){
+  const front=Math.max(0,frontLoad),total=front+Math.max(0,rearLoad)
+  const share=total?front/total:staticFront
+  return clamp(share+0.015+offset,0.362,0.782)
+}
+
+// Reserve the friction-circle capacity already used by cornering, then account
+// for gravity along the road. Positive grade points uphill in the road frame.
+export function availableBrakeDeceleration(brake,surface,corner,grade,gravity=9.81){
+  const demand=Math.max(0,brake)*Math.max(0,surface)
+  const lateral=clamp(Math.abs(corner))
+  const reserve=Math.sqrt(Math.max(0.09,1-lateral*lateral))
+  return Math.max(0.1,demand*reserve+grade*gravity)
 }
 
 export function brakingEfficiency(system,wheels){
@@ -261,9 +337,9 @@ export function discDrying(driver,dt,braking){
   }
   if(dt<=0)return 0
   const {period,duration,deceleration}=control
-  const previous=driver.discDryTime??0,next=previous+dt
-  driver.discDryTime=next%period
-  const overlap=Math.max(0,Math.min(period,next)-Math.max(previous,period-duration))
+   const previous=driver.discDryTime??0
+   driver.discDryTime=advanceDryingCycle(previous,dt,period)
+   const overlap=dryingCycleOverlap(previous,dt,period,duration)
   if(overlap<=1e-10||!driver.wheels.some(wheel=>wheel.rotorFilm>0.01))return 0
   driver.dryingForce=driver.car.mass*deceleration*overlap/dt
   return driver.dryingForce
@@ -284,19 +360,28 @@ export function storedBrakeHeat(brakes,wheel,baseline){
   return change*thermalCapacity(brakes,wheel.front)+(wheel.brakeExcess??0)
 }
 
-function wheelTravelSpeed(sim,wheel){
-  if(!sim.lat&&!sim.sideSpeed&&!sim.yawRate)return sim.speed?Math.abs(sim.speed):wheel.rollingSpeed
-  const yawRate=sim.yawRate??0
-  let forward=sim.speed,sideways=sim.lat??0
-  if(sim.sideSpeed!==undefined){
-    const cosine=Math.cos(sim.heading),sine=Math.sin(sim.heading)
-    forward=sim.speed*cosine+sim.sideSpeed*sine
-    sideways=sim.sideSpeed*cosine-sim.speed*sine
-  }
-  return Math.hypot(forward-yawRate*wheel.offset,sideways+yawRate*wheel.arm)
+let ambientTemperature=NaN,ambientRadiation
+function caliperHeatTransfer(wheel,dt,ambient,airSpeed,areaScale,frictionPower){
+  if(dt<=0)return 0
+  const current=wheel.caliperTemp??ambient
+  const capacity=1650*areaScale
+  const padContact=clamp(frictionPower/Math.max(1,(wheel.staticLoad??0)*10))
+  const fromDisc=areaScale*(2.2+3.6*padContact)
+  const toAir=areaScale*(3.5+0.75*airSpeed**0.65)
+  const total=fromDisc+toAir
+  const equilibrium=ambient+(wheel.brakeTemp-ambient)*fromDisc/total
+  const interval=dt*total/capacity
+  const response=-Math.expm1(-interval)
+  const change=(equilibrium-current)*response
+  wheel.caliperTemp=current+change
+  // Use the same interval-average temperature for both thermal reservoirs.
+  const meanResponse=interval<1e-4?interval*(0.5-interval/6):1-response/interval
+  const mean=current+(equilibrium-current)*meanResponse
+  return dt*fromDisc*(wheel.brakeTemp-mean)
 }
 
-export function brakeCooling(sim,dt,wheel,spray=0){
+export function brakeCooling(sim,dt,wheel,spray=0,hubSpeed=wheelTravelSpeed(sim,wheel),
+  travelAir=windy(sim.windLoad)?wheelTravelSpeed(sim,wheel,sim.windLoad):hubSpeed,meanRimSpeed=null){
   const {brakes,roadTemperature}=sim.setup
   const areaScale=(wheel.front?brakes.frontScale:brakes.rearScale)??1
   const radiatingArea=(wheel.front?brakes.frontArea:brakes.rearArea)??defaultArea
@@ -305,10 +390,11 @@ export function brakeCooling(sim,dt,wheel,spray=0){
   const frictionPower=Math.max(0,wheel.brakeHeat)
   const heat=frictionPower*0.75
   const speed=wheel.rollingSpeed
-  const rimSpeed=Math.abs(wheel.rimSpeed??speed)
+  // A free wheel can stop during this step. Touchdown can also reverse its
+  // spin. Wiping, shedding and pumping then follow the unsigned arc length.
+  const rimSpeed=Math.abs(meanRimSpeed??wheel.rimSpeed??speed)
   const spinRate=rimSpeed/(wheel.rollingRadius??wheel.radius??0.33)
-  const hubSpeed=wheelTravelSpeed(sim,wheel)
-  const airSpeed=sim.draft>0?hubSpeed*Math.sqrt(1-0.28*clamp(sim.draft)):hubSpeed
+  const airSpeed=sim.draft>0?travelAir*Math.sqrt(1-0.28*clamp(sim.draft)):travelAir
   const deposit=drum?0:frictionPower/(brakes.material==='ceramic'?8.8e6:brakes.material==='carbon'?5.7e6:4.2e6)
   const rinse=sim.settings.wet?clamp(wheel.load/wheel.staticLoad)*clamp(wheel.water/1.2)*hubSpeed/580:0
   const rate=deposit+rinse
@@ -316,7 +402,7 @@ export function brakeCooling(sim,dt,wheel,spray=0){
   wheel.brakeDust=rate>0?clamp(dust+(deposit/rate-dust)*-Math.expm1(-rate*dt)):dust
   const film=wheel.rotorFilm??0
   let waterCooling=0
-  if(film||spray){
+  if(film||spray&&wheel.brakeTemp<145){
     const pickup=spray*clamp(hubSpeed/28)*waterRetention(wheel.brakeTemp)*(drum?0.058:0.58)
     const wetArea=drum?brakes.liningArea:radiatingArea
     const sweep=drum?1.05:brakes.material==='carbon'?1.4:brakes.material==='ceramic'?1.5:1.6
@@ -329,19 +415,28 @@ export function brakeCooling(sim,dt,wheel,spray=0){
     wheel.rotorFilm=clamp(film+(equilibrium-film)*response)
     const filmSeconds=equilibrium*dt+(film-equilibrium)*response/exchange
     const filmTemperature=Math.min(wheel.brakeTemp,seaBoiling-shift-273.15)
-    const incoming=pickup*Math.max(0,dt-filmSeconds)*wetArea*filmMassPerArea
-    waterCooling=incoming*waterSpecificHeat*Math.max(0,filmTemperature-roadTemperature)
+    if(pickup){
+      const incoming=pickup*Math.max(0,dt-filmSeconds)*wetArea*filmMassPerArea
+      waterCooling=incoming*waterSpecificHeat*Math.max(0,filmTemperature-roadTemperature)
+    }
     if(vaporRate)waterCooling+=vaporRate*filmSeconds*wetArea*filmLatentHeat(filmTemperature)
-  }
+  }else if(spray)wheel.rotorFilm=0
   const flow=(1-0.3*wheel.suspensionDamage)*(sim.setup.densityRatio??1)*(drum?0.62:1)
   const rotorPumping=(wheel.front?brakes.frontPump:brakes.rearPump)??0.09625
   const airflow=Math.hypot(airSpeed,spinRate*rotorPumping)
   const forcedFlow=airflow>0?45*(airflow/45)**0.8:0
-  const conductance=areaScale*(16+brakes.cooling*forcedFlow*flow*(1+0.18*spray))
+  const duct=wheel.front?brakes.frontDuct:brakes.rearDuct
+  const ventilation=duct===undefined?1:duct*(sim.settings.wet?0.32:1)
+  const conductance=areaScale*(16+brakes.cooling*forcedFlow*flow*ventilation*(1+0.18*spray))
   const cooling=conductance*(wheel.brakeTemp-roadTemperature)
-  const radiation=stefanBoltzmann*brakes.emissivity*radiatingArea*((wheel.brakeTemp+273.15)**4-(roadTemperature+273.15)**4)
+  if(ambientTemperature!==roadTemperature){
+    ambientTemperature=roadTemperature
+    ambientRadiation=(roadTemperature+273.15)**4
+  }
+  const radiation=stefanBoltzmann*brakes.emissivity*radiatingArea*((wheel.brakeTemp+273.15)**4-ambientRadiation)
   const conduction=(wheel.brakeTemp-wheel.temperature)*1.04
-  wheel.brakeHeatLoss=dt*(cooling+radiation+conduction)+waterCooling
+  const caliperTransfer=drum?0:caliperHeatTransfer(wheel,dt,roadTemperature,airSpeed,areaScale,frictionPower)
+  wheel.brakeHeatLoss=dt*(cooling+radiation+conduction)+waterCooling+caliperTransfer
   const input=dt*heat-wheel.brakeHeatLoss+(wheel.brakeExcess??0)
   const curve=thermalCurve(brakes)
   const next=Math.max(roadTemperature,discTemperature(curve,wheel,input,capacity))

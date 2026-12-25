@@ -158,7 +158,7 @@ async function check(){
       }
       assert.equal(edges.length,frames.length)
       assert.equal(edges.length-1,sills.length)
-      const handles=skins('door-handle')
+      const handles=skins(car.id===34?'ferrari458-door-pull':'door-handle')
       assert.equal(handles.length,[38,50].includes(car.id)?0:sills.length,car.name+' door handles')
       const borders=edges.map((edge,index)=>[...edge,...shoulders[index].slice(1),...frames[index].slice(1)])
       const edgeAt=(edge,height)=>{
@@ -588,7 +588,11 @@ async function check(){
     const {hinge,ram,socket,update}=body.userData.formulaWing
     const tip=(rod,edge)=>{
       rod.updateMatrix()
-      return new Vector3(0,edge*rod.geometry.parameters.height,0).applyMatrix4(rod.matrix)
+      // The detailed sleeve is a lathed profile. Read the physical ends
+      // of both meshes before their individual axial scales are applied.
+      if(!rod.geometry.boundingBox)rod.geometry.computeBoundingBox()
+      const {min,max}=rod.geometry.boundingBox
+      return new Vector3(0,edge<0?min.y:max.y,0).applyMatrix4(rod.matrix)
     }
     const base=tip(ram,-0.5),local=tip(ram,0.5).sub(hinge.position)
     for(const trim of [0.5,1,0]){
@@ -597,6 +601,7 @@ async function check(){
       assert.ok(Math.abs(hinge.rotation.x-trim*0.312)<0.01,`${car.name} rear wing angle`)
       assert.ok(base.distanceTo(tip(ram,-0.5))<1e-6,`${car.name} ram base`)
       assert.ok(base.distanceTo(tip(socket,-0.5))<1e-6,`${car.name} cylinder base`)
+      assert.ok(Math.abs(base.distanceTo(tip(socket,0.5))-.078)<1e-6,`${car.name} sleeve length`)
       assert.ok(local.clone().applyMatrix4(hinge.matrix).distanceTo(tip(ram,0.5))<1e-6,`${car.name} ram eye`)
     }
     summary.formulaWings++

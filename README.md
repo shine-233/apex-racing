@@ -1,42 +1,41 @@
-# APEX 极点赛车
+# APEX / 极点赛车
 
-APEX 是为自制手柄开发的 WebGL 2 赛车游戏。62 种车辆配置、49 条路线，支持计时、弯道练习与六车竞速。车身、座舱、道路和音效由代码生成。
+APEX 是一款可在浏览器中运行的赛车游戏。你可以在车库选择赛车与赛道，参加多车比赛、挑战计时圈，或单独练习一个弯道。驾驶模拟以每秒 120 次的频率计算四轮接地力。
 
-## 直接游玩
+[下载游戏](https://github.com/shine-233/apex-racing/releases/latest) · [从源码开始](docs/getting-started.md) · [数据来源](DATA-NOTICES.md)
 
-在 [Releases](../../releases) 下载 `APEX.html`，用开启硬件加速的 Edge 或 Chrome 打开。游戏可离线运行。按手柄任意键唤醒，进入手柄设置确认轴、按钮与振动。键盘使用 W、S 和 A、D 驾驶，C 切换视角。
+## 打开游戏
 
-建议先试计时挑战。在「路况与驾驶辅助」中选择「弯道练习」，到沃特金斯格伦练习 Inner Loop 或到拉古纳塞卡练习 T8 螺旋弯。首个残圈不记录为最佳成绩。
+- **单文件离线版**　用新版浏览器打开 `APEX.html` 即可游玩。分享时只需复制这个文件，车辆和场景使用内置模型。
+- **高清版**　完整解压资源包。Windows 用户双击 `启动高清版.cmd`，游戏期间保留启动窗口。macOS 和 Linux 用户在解压目录用 Node.js 18 或更新版本执行 `node hd-serve.cjs`，打开终端显示的本机网址。退出时按 Ctrl+C。直接打开高清包中的 HTML 也能游玩，但只会使用内置模型。
 
-## 构建与测试
+浏览器按来源分别保存设置和圈速。离线文件和本机网页的存档分开保存。使用高清版时，建议沿用相同浏览器、用户配置和端口。详见[高清版说明](hd-guide.md)。
 
-使用 Node.js 24 和 npm。在仓库根目录运行以下命令。
+## 画面与光照
+
+比赛中，湿地路面会反射画面中的景物，车漆反射探针补充视野外的环境。局部光线求交用于车辆和附近场景的光照。暂停后进入绕车拍照，开启摄影光追并让镜头停稳，车漆反射会逐步细化。驾驶与摄影使用的光照算法不同，浏览器不要求硬件光追支持。
+
+## 从源码构建
+
+仓库公开提供游戏和生成工具的源码。package.json 中的 private 字段用于避免误发到 npm。高清模型、解码器和启动器随高清发行包提供。
+
+准备 Node.js 18 或更新版本，在项目根目录执行以下命令即可生成单文件离线版。
 
 ```sh
 npm ci
 npm run build
 ```
 
-打开 `dist/APEX.html`。修改源码后重新构建。运行 `npm test` 检查模型、车辆和路面，`node route_check.mjs all` 检查路线。安装 Microsoft Edge 后可以运行 `npm run browser` 和 `node practice-check.cjs dist/APEX.html`。手柄自动化测试模拟浏览器输入，实体设备的校准、振动和延迟需另行测量。
+| 命令 | 产物 | 适用场景 |
+| --- | --- | --- |
+| `npm run build` 或 `npm run build:offline` | `dist-offline/APEX.html` | 默认压缩单文件，可直接打开，构建无需高清模型 |
+| `npm run build:hd` | `dist/` 下的游戏页面、`hd/` 资源与启动器 | 使用源码目录 `hd/` 中的 GLB，分发时保留完整输出目录 |
+| `npm run build:raw` | `dist-raw/APEX.html` | 跳过外层压缩，适合排查浏览器解压问题 |
 
-## 小体积离线版
+`index.html` 是包含 `STYLES` 和 `SCRIPT` 占位符的构建模板。请打开相应输出目录中的成品。构建高清版后，可在项目根目录执行 `node dist/hd-serve.cjs`。
 
-在 `npm run build` 后运行 `node compact-build.cjs`，生成 `dist/APEX-compact.html`。也可以下载 Release 中的 `compact-build.cjs`，用 `node compact-build.cjs APEX.html` 直接压缩已发布的标准版，无需安装 npm 依赖。
+## 驾驶与画面
 
-压缩版保留全部车型、赛道和许可说明，打开时用浏览器的 `DecompressionStream` 解压内嵌脚本。它节省下载和磁盘空间，启动时会额外使用临时内存，游戏中的模型精度及内存需求与标准版相同。如果浏览器无法解压，请使用标准版。两个文件路径可能使用不同的本地存档，切换前可导出手柄配置。
+用 W / S 加速和刹车，A / D 转向，也可以使用方向键。空格键拉手刹，C 切换视角，R 复位，Esc 或 P 暂停。触屏设备可用屏幕驾驶键。连接手柄后，在车库的「手柄设置」中配置控制器。
 
-运行 `node offline-drive.cjs dist/APEX-compact.html` 和 `node practice-check.cjs dist/APEX-compact.html` 验证离线驾驶与弯道练习。
-
-## 协作
-
-建议每项改动单独提交拉取请求，附车型、赛道、干湿路况、复现步骤及测试结果。画面改动可附同位置前后截图。生成的单文件游戏作为 Release 附件发布。
-
-| 模块 | 入口 |
-| --- | --- |
-| 车库与比赛 | `main.js`、`design.css` |
-| 手柄 | `controls.js`、[校准说明](controller-notes.md) |
-| 车辆与物理 | `models.js`、`drive.js`、[动力学说明](physics-notes.md) |
-| 路线与场景 | `layouts.js`、`mapped-course.js`、`terrain.js`、[路线说明](track-notes.md) |
-| 光照与车损 | `reflections.js`、`crumple.js`、[反射说明](reflection-notes.md)、[车损说明](damage-notes.md) |
-
-车辆尺寸和场地细节含估算值。反射使用屏幕空间光线追踪及局部几何求交。详见[数据与许可](CREDITS.md)、[参考资料](reference-notes.md)和[地图许可](circuits.LICENSE)。
+图形后端选「自动」时优先使用 WebGPU，初始化失败时回退到 WebGL 2。若无法创建画布，请确认浏览器已启用硬件加速。驾驶中开启[动态画质](docs/notes/adaptive-quality.md)可按实际负载调整分辨率、反射、阴影和模型细节，拍照时临时恢复到所选画质上限。

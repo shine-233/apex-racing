@@ -146,7 +146,7 @@ export function historicFormula(config){
   const firstPod=parent.children.length
   sidePods(shared)
   for(const mesh of parent.children.slice(firstPod))mesh.name||='formula-pod'
-  runningGear(shared)
+  runningGear(shared,flank)
   const firstWing=parent.children.length
   aerofoils(shared)
   for(const mesh of parent.children.slice(firstWing))mesh.name||='formula-wing'
@@ -387,7 +387,52 @@ function rainLamp({tools,groundEffect,silver,black,red,low},axle){
   path(black,.004,[[.034,level-.007,axle+.313],[.065,.28,axle+.294],[.093,.262,axle+.222],[.089,.289,axle+.151]],15)
 }
 
-function runningGear(config){
+function coilover(parent,tools,from,to,first,last,radius,gauge,turns,coil,collar,bore){
+  const start=new T.Vector3(...from),end=new T.Vector3(...to)
+  const axis=end.clone().sub(start).normalize()
+  const orientation=new T.Quaternion().setFromUnitVectors(new T.Vector3(0,1,0),axis)
+  const center=new T.Vector3(),offset=new T.Vector3()
+  const spring=tools.trim(coil,gauge,ratio=>{
+    const angle=ratio*turns*2*Math.PI
+    offset.set(radius*Math.sin(angle),0,radius*Math.cos(angle)).applyQuaternion(orientation)
+    return center.lerpVectors(start,end,mix(first,last,ratio)).add(offset).toArray()
+  },Math.ceil(turns*13))
+  spring.name='damper-spring'
+  for(const [station,sign] of [[first,-1],[last,1]]){
+    const profile=[
+      [bore,0],[radius+gauge,0],[radius+gauge+.001,.002],
+      [radius+gauge,.006],[radius*.86,.008],[radius*.86,.013],[bore,.013]
+    ]
+    const seat=new T.Mesh(new T.LatheGeometry(profile.map(([size,level])=>new T.Vector2(size,level)),18),collar)
+    seat.position.lerpVectors(start,end,station)
+    seat.quaternion.copy(orientation)
+    if(sign<0)seat.rotateX(Math.PI)
+    seat.name='damper-spring-seat'
+    parent.add(seat)
+  }
+}
+
+function axleBoot(parent,center,axis,rubber,clamp){
+  const orientation=new T.Quaternion().setFromUnitVectors(new T.Vector3(0,1,0),axis)
+  function turn(material,section,name){
+    const profile=section.map(([distance,radius])=>new T.Vector2(radius,distance))
+    const part=new T.Mesh(new T.LatheGeometry(profile,16),material)
+    part.position.set(...center)
+    part.quaternion.copy(orientation)
+    part.name=name
+    parent.add(part)
+  }
+  turn(rubber,[
+    [-.059,.022],[-.056,.039],[-.049,.043],[-.034,.043],[-.03,.036],
+    [-.023,.045],[-.018,.045],[-.012,.035],[-.005,.042],[0,.042],
+    [.006,.032],[.013,.039],[.018,.039],[.025,.029],[.032,.035],
+    [.036,.035],[.043,.027],[.055,.027],[.058,.022]
+  ],'driveshaft-boot')
+  turn(clamp,[[-.047,.043],[-.046,.044],[-.038,.044],[-.037,.043]],'driveshaft-band')
+  turn(clamp,[[.045,.027],[.046,.028],[.052,.028],[.053,.027]],'driveshaft-band')
+}
+
+function runningGear(config,flank){
   const {parent,car,tools,groundEffect,silver,black,low}=config
   const {block,grid,oval,line,path,trim,outlet,grate,carbon}=tools
   const axle=car.base/2,alloy=steel(0x78726c,.699,.362),pipe=steel(0x887565,.721,.241)
@@ -399,7 +444,7 @@ function runningGear(config){
     const section=value=>Math.sign(value)*Math.abs(value)**.694
     return [(at(casting,depth,1)+rib)*section(Math.cos(angle)),.289+(at(casting,depth,2)+rib)*section(Math.sin(angle)),axle+depth]
   }
-  grid(groundEffect?alloy:grate,46,44,casePoint)
+  grid(groundEffect?alloy:grate,46,44,casePoint).name='gearbox-casing'
   if(!low){
     for(const station of [.421,.568,.747,.882,.948])trim(grate,.005,around=>casePoint(station,around,.002),49)
     for(let edge=0;edge<12;edge++){
@@ -408,31 +453,55 @@ function runningGear(config){
     }
   }
   rainLamp(config,axle)
+  const outlets=[]
   for(const side of [-1,1]){
-    let rearUpright
+    let rearUpright,armStart
     for(const end of [-1,1]){
       const front=end<0,depth=end*axle
       const [track,width,radius]=car.wheels[front?0:1]
       const rim=side*((track-width)*.5+.029)
       const joint=[rim,radius,depth]
-      if(!low)for(const upper of [false,true])for(const arm of [-1,1]){
-        oval(silver,[side*(front?.16:.096),front?(upper?.311:.141):(upper?.371:.181),depth+arm*(front?.281:.23)],[.019,.014,.019])
+      const mounts=[]
+      function hardpoint(offset,ratio,joint){
+        const surface=front?flank(side,depth+offset,ratio):casePoint((offset-casting[0][0])/(casting.at(-1)[0]-casting[0][0]),ratio)
+        const start=[side*(Math.abs(surface[0])-.009),surface[1],surface[2]]
+        if(!low)mounts.push(blend(start,joint,.024/Math.abs(joint[0]-start[0])))
+        return start
       }
       const upright=corner?.(side,end)
+      upright?.bearing(Math.abs(rim),true)
       const attach=upright?.attach??((material,from,to,gauge)=>line(material,gauge,from,to))
       for(const upper of [false,true]){
         const knuckle=[rim-side*.019,radius+(upper?.093:-.106),depth]
         for(const arm of [-1,1]){
-          const inside=[side*(front?.16:.096),front?(upper?.311:.141):(upper?.371:.181),depth+arm*(front?.281:.23)]
+          const offset=groundEffect&&upper&&arm>0?.153:arm*.23
+          const inside=front?hardpoint(arm*.281,upper?.093:.757,knuckle):hardpoint(offset,upper?.104:-.134,knuckle)
+          if(!front&&!upper&&arm>0)armStart=inside
           attach(wishbone,inside,knuckle,upper?.012:.015,groundEffect?.018:.027)
         }
         line(alloy,.019,joint,knuckle)
         if(!low)oval(silver,knuckle,[.023,.019,.023])
       }
       if(front){
-        attach(black,[side*.165,.257,depth-.107],[rim,.275,depth-.085],.011)
-        if(groundEffect)attach(black,[side*.148,.371,depth+.107],[rim,.191,depth],.012)
-        else attach(black,[side*.167,.142,depth+.081],[rim-side*.019,radius+.093,depth],.011,.019)
+        const ball=[rim,.275,depth-.085]
+        attach(black,hardpoint(-.107,.417,ball),ball,.011)
+        if(!low){
+          const pin=[rim,.257,ball[2]]
+          const heel=[rim-side*.009,radius-.048,depth]
+          const brace=[rim-side*.015,radius-.088,depth]
+          line(alloy,.012,heel,pin).name='steering-knuckle'
+          line(alloy,.007,brace,[rim,.255,depth-.069]).name='steering-gusset'
+          const boss=new T.Mesh(new T.CylinderGeometry(.016,.019,.016,12),alloy)
+          boss.position.set(...pin);boss.name='steering-boss';parent.add(boss)
+          line(silver,.006,[rim,.242,ball[2]],[rim,.288,ball[2]]).name='steering-pin'
+          const nut=new T.Mesh(new T.CylinderGeometry(.01,.01,.008,6),silver)
+          nut.position.set(rim,.291,ball[2]);nut.name='steering-locknut';parent.add(nut)
+          const eye=new T.Mesh(new T.TorusGeometry(.012,.005,6,14),alloy)
+          eye.position.set(...ball);eye.rotation.x=Math.PI/2;eye.name='steering-eye';parent.add(eye)
+        }
+        const link=groundEffect?[rim,.191,depth]:[rim-side*.019,radius+.093,depth]
+        if(groundEffect)attach(black,hardpoint(.107,.071,link),link,.012)
+        else attach(black,hardpoint(.081,.821,link),link,.011,.019)
         upright?.finish()
       }else{
         const differential=[side*.073,.292,depth]
@@ -440,21 +509,31 @@ function runningGear(config){
         upright?.finish()
         rearUpright=upright
         const bearings=()=>{
+          const axis=new T.Vector3(...joint).sub(new T.Vector3(...differential)).normalize()
           for(const ratio of [.143,.893]){
             const bearing=blend(differential,joint,ratio)
-            oval(black,bearing,[.063,.045,.045])
-            if(!low)for(const rib of [-1,0,1])oval(grate,[bearing[0]+rib*.023,bearing[1],depth],[.009,.047,.047])
+            if(low)oval(black,bearing,[.063,.045,.045])
+            else axleBoot(parent,bearing,ratio<.5?axis:axis.clone().negate(),black,grate)
           }
         }
         if(low)bearings()
         else upright.flex(differential,joint,differential,1,bearings)
       }
+      for(const [center,height,station] of mounts){
+        for(const offset of [-.017,.017]){
+          const seat=block(grate,[center-side*.018,height+offset,station],[.062,.008,.051])
+          seat.name='suspension-clevis'
+        }
+        line(alloy,.009,[center,height-.025,station],[center,height+.025,station]).name='suspension-pin'
+        const nut=new T.Mesh(new T.CylinderGeometry(.011,.011,.006,6),silver)
+        nut.position.set(center,height+.024,station);nut.name='suspension-nut';parent.add(nut)
+      }
     }
     const [track,width,radius]=car.wheels[1]
     const lowerJoint=[side*((track-width)*.5+.01),radius-.106,axle]
-    const armStart=[side*.096,.181,axle+.23],seat=groundEffect?.824:1
+    const seat=groundEffect?.775:.812
     const mountLower=blend(armStart,lowerJoint,seat)
-    const mountUpper=[side*(groundEffect?.292:.207),groundEffect?.532:.494,axle+.079]
+    const mountUpper=[side*(groundEffect?.292:.207),groundEffect?.532:.494,axle+(groundEffect?.242:.079)]
     const shock=ratio=>blend(mountLower,mountUpper,ratio)
     const damper=()=>{
       if(!groundEffect){
@@ -466,12 +545,7 @@ function runningGear(config){
       line(silver,.017,shock(0),shock(1));line(grate,.029,shock(.037),shock(.523))
       for(const mount of [0,1])oval(alloy,shock(mount),[.047,.021,.046])
       if(low)return
-      const tilt=Math.atan2(Math.abs(mountLower[0]-mountUpper[0]),mountUpper[1]-mountLower[1])
-      trim(black,.006,ratio=>{
-        const point=shock(.077+.838*ratio),angle=ratio*18*Math.PI
-        point[0]+=.041*Math.cos(tilt)*Math.sin(angle)*side;point[1]+=.041*Math.sin(tilt)*Math.sin(angle);point[2]+=.041*Math.cos(angle)
-        return point
-      },104)
+      coilover(parent,tools,mountLower,mountUpper,.152,.915,.041,.006,9,black,alloy,.015)
       for(const joint of [mountLower,mountUpper]){
         const [across,height,depth]=joint
         line(silver,.011,[across,height,depth-.039],[across,height,depth+.039])
@@ -481,17 +555,14 @@ function runningGear(config){
     if(low)damper()
     else{
       rearUpright.flex(mountUpper,lowerJoint,armStart,seat,damper)
-      line(alloy,.013,mountUpper,[side*.096,.396,axle+.189])
-      line(grate,.011,mountUpper,[side*.091,.419,axle-.141])
+      line(alloy,.013,mountUpper,[side*.096,groundEffect?.365:.396,axle+.189])
+      line(grate,.011,mountUpper,[side*.091,groundEffect?.368:.419,axle-.141])
       if(!groundEffect){
         const rocker=[side*.154,.494,axle+.033],base=[side*.154,.494,axle-.196]
         line(alloy,.017,rocker,mountUpper)
         line(silver,.012,rocker,base)
         line(grate,.023,base,blend(base,rocker,.56))
-        trim(silver,.0047,along=>{
-          const turn=along*Math.PI*17,point=blend(base,rocker,.089+.818*along)
-          return [point[0]+.031*Math.cos(turn),point[1]+.031*Math.sin(turn),point[2]]
-        },90)
+        coilover(parent,tools,base,rocker,.089,.907,.031,.0047,8.5,silver,alloy,.0105)
         for(const center of [base,rocker]){
           oval(alloy,center,[.019,.019,.016])
           line(silver,.007,[center[0],center[1]-.023,center[2]],[center[0],center[1]+.023,center[2]])
@@ -512,6 +583,7 @@ function runningGear(config){
     grid(pipe,48,16,(around,along)=>ring(around,span(along),along*sleeve)).name='formula-collector'
     grid(alloy,48,5,(around,ratio)=>ring(around,span(0)*ratio,0))
     outlet(outletCenter,.042,.042,alloy,[pipe,grate,alloy])
+    outlets.push(new T.Vector3(...outletCenter))
     if(low)path(pipe,.041,[[side*.17,.455,1.071],[collector[0],collector[1],1.229],collector],21)
     if(!low){
       for(let cylinder=0;cylinder<count;cylinder++){
@@ -537,6 +609,7 @@ function runningGear(config){
       for(let stud=0;stud<6;stud++)oval(silver,[side*.134,.311+.059*Math.cos(stud*Math.PI/3),axle+.177+.074*Math.sin(stud*Math.PI/3)],[.007,.008,.008])
     }
   }
+  parent.userData.exhaustOutlet={point:outlets[0],second:outlets[1],axis:new T.Vector3(0,0,1)}
   parent.userData.suspension?.update([])
 }
 
@@ -617,7 +690,7 @@ function aerofoils({car,groundEffect,tools,shell,accent,silver,low}){
     grid(shell,22,9,endplate).userData.wingSection='front-plate'
     border(groundEffect?accent:shell,.006,endplate,19,9)
     if(groundEffect){
-      line(silver,.007,[side*.041,.404,axis+.217],rear(.5+side*.374,.677))
+      line(silver,.007,[side*.041,.404,axis+.217],rear(.5+side*.241,.677))
       line(grate,.011,[side*.039,.401,axis+.188],rear(.5+side*.073,.211))
     }else{
       const support=(along,ratio)=>{
@@ -642,11 +715,12 @@ function aerofoils({car,groundEffect,tools,shell,accent,silver,low}){
 function sidePods({profile,groundEffect,tools,shell,accent,low,silver}){
   const {grid,trim,border,duct,inlet,carbon,oval,grate}=tools
   const {pod,tub}=profile,lead=pod[0][0],trail=pod.at(-1)[0]
+  const shoulder=groundEffect?1.087:trail
+  const stations=Math.ceil(103*(shoulder-lead)/(trail-lead))
   for(const side of [-1,1]){
     const surface=(depth,ratio,lift=0)=>{
       const width=at(pod,depth,1),inner=at(tub,depth,1)-.034
-      const scallop=groundEffect?.061*hump((depth-1.391)/.115)*ease(ratio*1.728):0
-      return [side*mix(inner,width,ratio),at(pod,depth,2)-.032*ratio**8+lift-scallop,depth]
+      return [side*mix(inner,width,ratio),at(pod,depth,2)-.032*ratio**8+lift,depth]
     }
     const sidewall=(depth,ratio,push=0)=>{
       const point=surface(depth,1)
@@ -655,19 +729,19 @@ function sidePods({profile,groundEffect,tools,shell,accent,low,silver}){
       return point
     }
     const bottom=(depth,ratio)=>{
-      const point=sidewall(depth,1),tunnel=groundEffect?.228*ease((depth-.124)/1.441)+.073*hump((depth+.829)/.37):0
+      const point=sidewall(depth,1),tunnel=groundEffect?.089*ease((depth-.124)/1.441)+.073*hump((depth+.829)/.37):0
       point[0]=mix(side*(at(tub,depth,1)-.03),point[0],ratio)
       point[1]+=tunnel*Math.max(0,wave(ratio))**.233
       return point
     }
-    grid(shell,103,24,(along,ratio)=>surface(mix(lead,trail,along),ratio))
-    grid(shell,103,18,(along,ratio)=>sidewall(mix(lead,trail,along),ratio))
+    grid(shell,stations,24,(along,ratio)=>surface(mix(lead,shoulder,along),ratio))
+    grid(shell,stations,18,(along,ratio)=>sidewall(mix(lead,shoulder,along),ratio))
     grid(carbon,104,27,(along,ratio)=>bottom(mix(lead,trail,along),ratio)).name='pod-floor'
     grid(carbon,71,8,(along,ratio)=>{
-      const depth=mix(lead,trail,along)
+      const depth=mix(lead,shoulder,along)
       return blend(surface(depth,0),bottom(depth,0),ratio)
     })
-    for(const edge of [lead,trail]){
+    for(const edge of [lead,shoulder]){
       const panel=(along,ratio,push=0)=>{
         const point=blend(bottom(edge,along),surface(edge,along),ratio)
         point[2]+=edge===lead?-push:push
@@ -677,6 +751,17 @@ function sidePods({profile,groundEffect,tools,shell,accent,low,silver}){
       if(!groundEffect&&edge===lead)duct((along,ratio,push=0)=>panel(.111+.817*along,.053+.864*ratio,.008+push),13,13,carbon,.007)
     }
     if(groundEffect){
+      const fence=(along,rise)=>{
+        const depth=mix(shoulder,trail,along),point=bottom(depth,1)
+        point[1]+=(.028+.059*(1-along)**2)*rise
+        point[0]+=side*.006*rise
+        return point
+      }
+      grid(shell,27,4,fence).name='pod-tunnel-fence'
+      if(!low){
+        trim(grate,.004,along=>fence(along,1),25)
+        trim(grate,.004,ratio=>bottom(trail,ratio),31)
+      }
       const skirt=(along,ratio)=>{
         const point=sidewall(mix(lead+.124,.971,along),1,.004)
         point[1]=.037+.063*ratio

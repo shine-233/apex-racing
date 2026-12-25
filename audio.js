@@ -1,4 +1,9 @@
 import {clamp,wrap} from './catalog.js'
+import {gridElapsed} from './grid-start.js'
+import {measuredSlowSector,liveSlowSignal} from './slow-zone-feed.js'
+import {showFinalLapNotice} from './race-final-lap.js'
+import {raceSpotter} from './race-spotter.js'
+import {updateEngineThermalCue} from './engine-thermal-cue.js'
 import {roadFrame} from './road-frame.js'
 import {boostFactor,clutchTorqueFactor,drivenSpin,frontDrive,rearCoupling,rollingGearScale,gearRecovery} from './transmission.js'
 import {pedalDemand,sampleRoad,wallClearance} from './drive.js'
@@ -23,22 +28,51 @@ function voiceProfile(car){
     level:formula?0.91:gt3Road?.92:competition?1:0.72}
 }
 
-function cycleWave(context,profile,bank,offset=0){
-  const real=new Float32Array(161),imaginary=new Float32Array(161)
+function bankSpectrum(profile,bank){
+  const real=new Float64Array(161),imaginary=new Float64Array(161)
   const {pulses,banks,brightness,balance,rotary,boxer,inline,alternatingOffset}=profile
+  const shared=inline||rotary
+  for(let event=0;event<pulses;event++){
+    const side=shared?.5:Number(banks[event]),variation=Math.sin(2.31*event+0.43)
+    const delay=(side-0.5)*(boxer?0.073:0.026)+variation*(rotary?0.004:0.013)
+    const firing=event+(event%2)*alternatingOffset
+    const weight=bank===2||shared||side===bank?1:balance
+    const strength=weight*(1+variation*0.084)/pulses
+    for(let harmonic=1;harmonic<real.length;harmonic++){
+      const order=harmonic/pulses
+      const phase=Math.PI*2*order*(firing+delay)
+      real[harmonic]+=strength*Math.cos(phase)
+      imaginary[harmonic]-=strength*Math.sin(phase)
+    }
+  }
   for(let harmonic=1;harmonic<real.length;harmonic++){
     const order=harmonic/pulses
     const envelope=Math.exp(-order/(brightness*(bank===2?6.7:3.7)))/Math.sqrt(0.43+order)
-    for(let event=0;event<pulses;event++){
-      const shared=inline||rotary
-      const side=shared?.5:Number(banks[event]),variation=Math.sin(2.31*event+0.43)
-      const delay=(side-0.5)*(boxer?0.073:0.026)+variation*(rotary?0.004:0.013)
-      const firing=event+(event%2)*alternatingOffset
-      const phase=Math.PI*2*order*(firing+delay+offset)+Math.atan(order*0.78)
-      const weight=bank===2?Math.min(1,order*0.42):shared||side===bank?1:balance
-      const strength=weight*envelope*(1+variation*0.084)/pulses
-      real[harmonic]+=strength*Math.cos(phase)
-      imaginary[harmonic]-=strength*Math.sin(phase)
+    const gain=envelope*(bank===2?Math.min(1,order*0.42):1)
+    const phase=Math.atan(order*.78),cos=Math.cos(phase),sin=Math.sin(phase)
+    const a=real[harmonic],b=imaginary[harmonic]
+    real[harmonic]=gain*(a*cos+b*sin)
+    imaginary[harmonic]=gain*(b*cos-a*sin)
+  }
+  return {real,imaginary}
+}
+
+const engineSpectra=new WeakMap()
+
+function cycleWave(context,profile,bank,offset=0){
+  // Firing order and bank colouring are shared. Only the phase differs for
+  // each car on the grid and for an engine resuming mid-cycle.
+  let spectra=engineSpectra.get(profile)
+  if(!spectra)engineSpectra.set(profile,spectra=[])
+  const base=spectra[bank]??=bankSpectrum(profile,bank)
+  const real=new Float32Array(base.real),imaginary=new Float32Array(base.imaginary)
+  if(offset){
+    const phase=Math.PI*2*offset/profile.pulses
+    for(let harmonic=1;harmonic<real.length;harmonic++){
+      const cos=Math.cos(phase*harmonic),sin=Math.sin(phase*harmonic)
+      const a=base.real[harmonic],b=base.imaginary[harmonic]
+      real[harmonic]=a*cos+b*sin
+      imaginary[harmonic]=b*cos-a*sin
     }
   }
   return context.createPeriodicWave(real,imaginary)
@@ -80,8 +114,10 @@ function flatWave(context,phase){
   return context.createPeriodicWave(cosine,sine)
 }
 
+const historySamples=128
+
 function transmittedEngine(voice,clock,delay,output,reset){
-  const history=voice.history??=new Float64Array(128*3)
+  const history=voice.history??=new Float64Array(historySamples*3)
   if(reset){voice.cursor=0;voice.samples=0;voice.sourceStart=clock}
   if(clock!==voice.lastClock||reset){
     voice.cursor=(voice.cursor+3)%history.length
@@ -127,8 +163,10 @@ const farExhaustChannels=exhaustChannels+3
 const scrapeWallChannel=farExhaustChannels+3
 const exhaustPoseChannels=scrapeWallChannel+1
 const turboMountChannels=exhaustPoseChannels+2
-const roadChannels=turboMountChannels+3
-const opponentLayers=['engine','rightExhaust','wake','scrape','brake','motor','frontMotor','gearbox','steam','spray','squeal','kerb','turbine','plank']
+const aeroTrimChannel=turboMountChannels+3
+const aeroBrakeChannel=aeroTrimChannel+1
+const roadChannels=aeroBrakeChannel+1
+const opponentLayers=['engine','rightExhaust','wake','scrape','brake','motor','frontMotor','gearbox','steam','spray','squeal','kerb','turbine','plank','aero']
 
 function transmittedRoad(voice,channel,value,blend=voice.blend){
   const history=voice.roadHistory??=new Float32Array(voice.history.length/3*roadChannels)
@@ -237,6 +275,28 @@ function motorRatio(setup,gear,previous,remaining){
   const elapsed=clamp(shiftTime-remaining,0,shiftTime)
   const progress=Math.expm1(-28*elapsed)/Math.expm1(-28*shiftTime)
   return 1/((1-progress)/from+progress/target)
+}
+
+// With the clutch open the wheels cannot tell us the crank speed. Model the
+// neutral run-up only in the mix, then hand back to transmitted drivetrain RPM
+// after this driver's reaction. The race's physics and clocks stay untouched.
+function gridRunup(voice,rival,sim,delay,output,idle){
+  const reaction=rival.reaction??.3
+  if(sim.gridHeld&&!sim.started){
+    const time=gridElapsed(sim)-delay
+    const windup=Math.max(0,time-.65-3*reaction)
+    if(!windup){voice.gridRev=undefined;return output}
+    const limit=sim.setup.formula?.66:sim.setup.competition?.59:.53
+    const opening=(.84-.32*reaction+.026*Math.sin(16*windup))*(-Math.expm1(-7.5*windup))
+    voice.gridRev=idle+(limit-idle)*opening
+    voice.gridLevel=output+.036*opening
+  }
+  if(!voice.gridRev)return output
+  const age=Math.max(0,voice.arrival-reaction)
+  if(age>.55){voice.gridRev=undefined;return output}
+  const share=Math.exp(-14*age)
+  voice.heardRev+=(voice.gridRev-voice.heardRev)*share
+  return output+(voice.gridLevel-output)*share
 }
 
 function opponentEngine(voice,rival,sim,fresh,delay){
@@ -383,6 +443,7 @@ function opponentEngine(voice,rival,sim,fresh,delay){
     voice.arrived=true
   }
   voice.gear=gear;voice.lastClock=clock
+  if(car.cyl&&(sim.gridHeld||voice.gridRev))return gridRunup(voice,rival,sim,delay,transmitted,idle)
   return transmitted
 }
 
@@ -726,7 +787,8 @@ function wheelContact(owner,wheel){
 
 function rimImpact(owner,sim,wheel,load,fresh){
   const contact=wheelContact(owner,wheel)
-  const peak=owner.rival?0:Math.max(wheel.rimStrikePeak||0,wheel.rimSoundClock===sim.clock?wheel.rimSoundPeak||0:0)
+  const current=wheel.rimSoundClock===sim.clock&&wheel.rimSoundReset===sim.resetSerial
+  const peak=owner.rival?0:Math.max(wheel.rimStrikePeak||0,current?wheel.rimSoundPeak||0:0)
   const strike=sim.settings.damage!==false&&load?Math.max(wheel.rimStrike||0,peak):0
   if(strike<.035)contact.rimContact=false
   if(strike<=.08||contact.rimContact)return 0
@@ -810,7 +872,7 @@ function suspensionLimit(owner,wheel,sim){
 }
 
 function tyreFriction(state,sim,wheel,travel,spin,rival=null,pace=sim.speed,drift=sim.lat){
-  state.scrub=state.squeal=state.locking=state.spinning=0
+  state.scrub=state.squeal=state.locking=state.spinning=state.cornering=0
   if(wheel.airborne||!(wheel.load>0))return
   const hub=Math.abs(wheel.hubSpeed||0),rim=Math.abs(wheel.rimSpeed||0)
   const angle=Math.abs(wheel.slipAngle||0)
@@ -840,7 +902,10 @@ function tyreFriction(state,sim,wheel,travel,spin,rival=null,pace=sim.speed,drif
   const total=Math.max(.08,lock+spinning+Math.max(slide,sideways,bend*.25,residual-lock-spinning))
   state.locking=lock/total
   state.spinning=spinning/total
-  state.scrub=Math.max(.27*bend,skid)
+  // Let lateral tread scrub precede the narrow squeal. Distinguish the axles
+  // only in a turn so wheelspin and straight-line braking retain their pitch.
+  state.cornering=bend*(1-state.locking-state.spinning)
+  state.scrub=Math.max((rival?.27:.38)*bend,skid)
   state.squeal=Math.max(.12*bend,skid**1.3)
 }
 
@@ -1099,9 +1164,7 @@ function wetWheel(state,wheel,travel,load,spin,loose,clock,reset,track,wearEnabl
   const previousSpin=state.rotation,startRate=state.rotationRate
   const turns=elapsedTurns(state,wheel,linked?elapsed:0)
   const hub=Math.abs(wheel.hubSpeed||0),rim=Math.abs(wheel.rimSpeed||0)
-  const steam=depth?brakeSteam(wheel,clock)*exposure:0
   if(grounded)state.spin=clamp((rim-(wheel.rimSpeed*wheel.hubSpeed<0?0:hub)-1.4)/10)
-  const flux=steam?Math.max(waterFlux(wheel,travel,load),state.spin*waterFlux(wheel,rim,load))*exposure:0
   const steps=grounded&&tunnel?tunnelSteps(state,track,station,travel,elapsed,cover):0
   if(!grounded){
     state.pickup=state.direct=0
@@ -1120,8 +1183,6 @@ function wetWheel(state,wheel,travel,load,spin,loose,clock,reset,track,wearEnabl
     }else if(!state.departed)state.film=0
     return
   }
-  const locked=wheelLock(wheel)
-  const hotSpin=spin*clamp((rim-hub*1.091)/Math.max(1,hub*.14))
   state.grounded=true
   const flight=resumedFlight?airborneDuration(state.flight,elapsed):0
   const freeTime=resumedFlight?flight-state.flight:0
@@ -1152,14 +1213,20 @@ function wetWheel(state,wheel,travel,load,spin,loose,clock,reset,track,wearEnabl
   }
   const rolling=clamp((travel-2)/20),sliding=clamp((travel-1.9)/6)
   const rollingShare=clamp(rim/Math.max(travel,1.9))
-  const motion=Math.max(rolling,locked*sliding,hotSpin*.32)
   const sprayMotion=Math.max(rolling,(1-rollingShare)*sliding,state.spin*.32)
   const width=clamp((wheel.treadWidth??.27)/.27,.65,1.54),contact=Math.min(load,1.2)
-  const displaced=steam?clamp(Math.sqrt(depth/.52*width)+wheel.hydro,0,1.65)*clamp(depth/.16):0
-  const direct=steam*contact*Math.max(.65*motion,sprayMotion*displaced)
-  const enteringWater=direct&&!state.direct&&before<=.45&&depth>.45
-  const rinseShare=enteringWater?wetDuration((.45-before)/(depth-before),steps,true):groundShare
-  discWaterSound(state,wheel,linked?elapsed:0,direct,steam*clamp(flux/3)*6,steps,rinseShare)
+  const steam=depth?brakeSteam(wheel,clock)*exposure:0
+  let direct=0,pickup=0,rinseShare=groundShare
+  if(steam){
+    const flux=Math.max(waterFlux(wheel,travel,load),state.spin*waterFlux(wheel,rim,load))*exposure
+    const hotSpin=spin*clamp((rim-hub*1.091)/Math.max(1,hub*.14))
+    const motion=Math.max(rolling,wheelLock(wheel)*sliding,hotSpin*.32)
+    const displaced=clamp(Math.sqrt(depth/.52*width)+wheel.hydro,0,1.65)*clamp(depth/.16)
+    direct=steam*contact*Math.max(.65*motion,sprayMotion*displaced)
+    pickup=steam*clamp(flux/3)*6
+    if(direct&&!state.direct&&before<=.45&&depth>.45)rinseShare=wetDuration((.45-before)/(depth-before),steps,true)
+  }
+  discWaterSound(state,wheel,linked?elapsed:0,direct,pickup,steps,rinseShare)
   const wearGap=((wheel.innerWear??wheel.wear??0)-(wheel.outerWear??wheel.wear??0))*.5
   const wear=wearEnabled===false?0:clamp((wheel.wear||0)+wearGap*(wheel.shoulderBias||0))
   const tread=1-.68*wear
@@ -1184,7 +1251,7 @@ function wetWheel(state,wheel,travel,load,spin,loose,clock,reset,track,wearEnabl
   const drive=contact*sprayMotion*Math.sqrt(width)*(1+(wheel.hydro||0))
   surfaceWater(state,station,elapsed,cover,steps,crossing,before,drive)
   if(groundShare<1)state.spray*=Math.sqrt(groundShare)
-  state.spray=Math.hypot(state.spray,shed)
+  if(shed)state.spray=Math.hypot(state.spray,shed)
   if(airborneSpray&&state.spray)state.freeShare=clamp((airborneSpray/state.spray)**2)
 }
 
@@ -1449,6 +1516,17 @@ function sourcePosition(listener,axes,east,height,south,along,across,lift=0){
   return range
 }
 
+function cabinClarity(sim,listener,axes,range){
+  if(!listener.cabin)return 1
+  const {deltaX,deltaY,deltaZ}=axes
+  const forward=(deltaX*listener.forwardX+deltaY*listener.forwardY+deltaZ*listener.forwardZ)/range
+  const down=-(deltaX*listener.upX+deltaY*listener.upY+deltaZ*listener.upZ)/range
+  const below=clamp((down-.12)/.46)
+  if(sim.openTop||sim.car.type==='F')return 1-.23*below
+  const rear=clamp((-forward-.21)/.64),front=clamp((forward-.31)/.56)
+  return (1-.36*below)*(1-.24*rear-.11*front)
+}
+
 function sourceLevel(sim,voice,listener,axes,gap,limit=95,fade=40){
   const {deltaX,deltaY,deltaZ}=axes
   const origin=voice.heardRoad
@@ -1527,20 +1605,21 @@ const roofIntake={
 
 const prototypeIntake=[.165,.159,.157,.197,.144]
 
-function intakePan(sim,seat){
-  if(!seat.mounted)return -.18
+function intakePosition(sim,point){
   const {car}=sim,{id,base,height,type}=car
   const scoop=roofIntake[id]
-  if(scoop)return interiorPan(seat,scoop[0],0,scoop[1])
-  if(id>=6&&id<=10)return interiorPan(seat,prototypeIntake[id-6],0,height-.037)
   const rear=id===15||id===33||id===60||id===61
   const mid='FPCH'.includes(type)||id===18||id===19||id===21||id===34||id===38
-  return interiorPan(seat,base*(rear?-.53:mid?-.34:.38),0,height*.48)
+  point.along=scoop?.[0]??prototypeIntake[id-6]??base*(rear?-.53:mid?-.34:.38)
+  point.height=scoop?.[1]??(id>=6&&id<=10?height-.037:height*.48)
+  return point
 }
 
 function positionExhaust(audio,sim){
   const {seat,engine}=audio
-  if(!engine[0].balance||!sim.car.cyl)return
+  if(!sim.car.cyl)return
+  const inlet=intakePosition(sim,seat.inlet??={})
+  if(!engine[0].balance)return
   const layout=exhaustLayout[sim.car.id]
   const spread=layout?.side??exhaustSpread[sim.car.id]??0
   const along=tailStation(sim),height=tailHeight(sim),offset=layout?.offset??0
@@ -1549,7 +1628,7 @@ function positionExhaust(audio,sim){
   audio.set(engine[0].balance,left,.022)
   audio.set(engine[1].balance,right,.022)
   audio.set(engine[2].balance,(left+right)*.5,.022)
-  if(audio.intake.balance)audio.set(audio.intake.balance,intakePan(sim,seat),.022)
+  if(audio.intake.balance)audio.set(audio.intake.balance,seat.mounted?interiorPan(seat,inlet.along,0,inlet.height):-.18,.022)
 }
 
 function bodyMount(rival,mount,station,offset,height){
@@ -1594,6 +1673,7 @@ function movingExhaust(sim,voice,listener,axes,east,height,south,side=0){
 }
 
 function exhaustDirection(sim,side,pitch,roll,axial,axes,rayX,rayY,rayZ){
+  axes.bodyShadow=0
   const vertical=rayX*axes.upX+rayY*axes.upY+rayZ*axes.upZ
   const cosine=Math.cos(pitch),sine=Math.sin(pitch)
   const forward=axial*cosine+vertical*sine
@@ -1602,6 +1682,17 @@ function exhaustDirection(sim,side,pitch,roll,axial,axes,rayX,rayY,rayZ){
   const level=vertical*cosine-axial*sine
   if(side){
     const across=radial*Math.cos(roll)+level*Math.sin(roll)
+    const inward=side*across
+    if(inward>0){
+      const layout=exhaustLayout[sim.car.id]
+      const half=sim.car.width*.44
+      const up=level*Math.cos(roll)-radial*Math.sin(roll)
+      const edge=sim.car.length*.43+Math.sign(forward)*layout.along
+      const clearance=up>0?layout.height-.09:sim.car.height*.62-layout.height
+      const through=Math.min((layout.side+half)/inward,edge/Math.max(.001,Math.abs(forward)),clearance/Math.max(.001,Math.abs(up)))
+      const inside=Math.max(0,through-(layout.side-half)/inward)
+      axes.bodyShadow=clamp(inside*inward/(half*2))
+    }
     return (.105*forward-side*across)/Math.hypot(1,.105)
   }
   const up=level*Math.cos(roll)-radial*Math.sin(roll)
@@ -2026,7 +2117,37 @@ const contactWindow=.150001
 const pauseFade=.018
 let silentFrames=new WeakMap()
 let backgroundSerial=0
-let queuedFrame
+let queuedFrame,queuePausedAt
+
+// Differentiate the physical wing position on the emission clock. The sign
+// selects the airbrake actuator when both mechanisms are moving together.
+function wingMotion(owner,trim,brake,clock,reset){
+  const elapsed=clock-owner.aeroClock
+  // Rendering and propagation can resample the same physics instant. Keep
+  // the prior envelope until a new sample establishes the movement rate.
+  if(!reset&&elapsed===0&&trim===owner.aeroTrim&&brake===owner.aeroBrake)return null
+  const flap=Math.abs(trim-owner.aeroTrim),airbrake=Math.abs(brake-owner.aeroBrake)
+  owner.aeroTrim=trim;owner.aeroBrake=brake;owner.aeroClock=clock
+  if(reset||!(elapsed>0&&elapsed<=contactWindow))return 0
+  const movement=(flap+airbrake*.72)/elapsed
+  if(!(movement>.12))return 0
+  return (airbrake>flap?-1:1)*clamp(movement/8)
+}
+
+const cautionChimes={
+  yellow:[660],doubleYellow:[740,580],nextSlow:[720,480],overspeed:[935,935],wrongWay:[425,625,425]
+}
+
+// Use the same measured zone and speed as the cockpit. A yellow flag can
+// replace the displayed zone label while the actual 80 km/h limit remains.
+function cautionSignal(sim){
+  if(!sim.started||sim.finished||sim.gridHeld)return ''
+  const signal=sim.settings.race?liveSlowSignal(sim,sim.trackSignal):''
+  if(sim.settings.race&&Math.abs(sim.speed)*3.6>80&&measuredSlowSector(sim))return 'overspeed'
+  if(signal==='doubleYellow')return signal
+  if(sim.wrongWay?.active)return 'wrongWay'
+  return signal==='yellow'||signal==='nextSlow'?signal:''
+}
 
 function rampGain(volume,now,duration,target=0){
   if(volume.cancelAndHoldAtTime)volume.cancelAndHoldAtTime(now)
@@ -2088,7 +2209,9 @@ function seatShifted(saved,seat){
 }
 
 function pausedSource(voice,now,pending){
+  if(!voice)return null
   const {rival,resetSerial,positionTime,station,side,velocity,lateral,lastClock,gear,shiftFrom,shiftEnd,rev,
+    aeroTrim,aeroBrake,aeroClock,
     history,roadHistory,cursor,samples,sourceStart,arrival,heardGear,gearClock,wheelHistory,pitchRate,rollRate,rateClock,contactWheels,wetWheels,
     nextKerb}=voice
   if(!voice.engine||!Number.isFinite(lastClock)){
@@ -2096,6 +2219,7 @@ function pausedSource(voice,now,pending){
     return queued?{rival,resetSerial,positionTime,station,side,velocity,lateral,contactWheels}:null
   }
   return {rival,resetSerial,positionTime,station,side,velocity,lateral,lastClock,gear,shiftFrom,shiftEnd,rev,
+    aeroTrim,aeroBrake,aeroClock,gridRev:voice.gridRev,gridLevel:voice.gridLevel,
     torque:voice.torque,blip:voice.blip,blipStrength:voice.blipStrength,blipLength:voice.blipLength,blipLoad:voice.blipLoad,
     history,roadHistory,cursor,samples,sourceStart,arrival,heardGear,gearClock,wheelHistory,pitchRate,rollRate,rateClock,contactWheels,wetWheels,
     nextKerb,audibleUntil:voice.audibleUntil,gearStart:voice.gearStart,opening:voice.opening,exhaustLoad:voice.exhaustLoad,nextPop:voice.nextPop,pops:voice.pops,charger:voice.charger,
@@ -2130,8 +2254,14 @@ function sameSession(audio,sim){
     audio.resetSerial===sim.resetSerial&&sim.clock>=audio.clock
 }
 
-function discardEvents(frame){
+function clearQueuedFrame(){
   queuedFrame=null
+  queuePausedAt=undefined
+  if(audio)audio.pauseTail=null
+}
+
+function discardEvents(frame){
+  clearQueuedFrame()
   frame.backgroundSerial=-1
   frame.pending=null
   frame.blade=null
@@ -2147,9 +2277,23 @@ function canResumeEvents(frame){
   return false
 }
 
+function resumeQueuedEvents(frame){
+  const pausedAt=queuePausedAt
+  queuePausedAt=undefined
+  if(frame?.eventsUntil==null||!frame.pending||frame.backgroundSerial!==backgroundSerial)return
+  if(frame.eventsUntil<pausedAt){discardEvents(frame);return}
+  const duration=performance.now()-pausedAt
+  frame.eventsUntil+=duration
+  for(const event of frame.pending)if(event.eventsUntil!=null)event.eventsUntil+=duration
+}
+
+function limitBurst(event,deadline){
+  if(deadline!=null)event.eventsUntil=Math.min(event.eventsUntil??Infinity,deadline)
+}
+
 function queueSilentBurst(frame,event){
+  limitBurst(event,frame.eventsUntil)
   if(event.eventsUntil!=null&&performance.now()>event.eventsUntil)return
-  if(frame.eventsUntil!=null)event.eventsUntil=Math.min(event.eventsUntil??Infinity,frame.eventsUntil)
   event.seat??=frame.seat
   frame.pending.push(event)
 }
@@ -2193,7 +2337,7 @@ function rememberSilentFrame(sim,audio,fade=0,now=audio?.context.currentTime,rea
     frame.travel=Math.hypot(sim.speed,sim.lat)
     const {reverse,driveLoad,rearLoad,previousRev,throttle,lastBoost,engagement,fuelCut,coastLoad}=audio
     frame.drivetrain={gear,shiftFrom,blip,blipLength,blipStrength,nextPop,reverse,driveLoad,rearLoad,previousRev,throttle,lastBoost,engagement,fuelCut,coastLoad,
-      clock:audio.clock,shiftLeft:audio.shiftLeft,shiftTorque:audio.shiftTorque,blipLoad:audio.blipLoad,
+      clock:audio.clock,shiftLeft:audio.shiftLeft,shiftTorque:audio.shiftTorque,blipLoad:audio.blipLoad,steadyLoad:audio.steadyLoad,
       liftPedal:audio.liftPedal,liftLoad:audio.liftLoad,liftBoost:audio.liftBoost,
       tones:pausedTones(audio,audio.clock,now),pops:audio.pops}
     frame.contactWheels=audio.body.contactWheels
@@ -2214,14 +2358,16 @@ function rememberSilentFrame(sim,audio,fade=0,now=audio?.context.currentTime,rea
     const eventTime=Math.max(now,start)
     if(frame.pending)for(const release of audio.bursts.values()){
       const playing=release.start<now&&now>=eventTime
-      const played=playing?fade:0
-      if(!release.event||!currentBurst(release.event)||release.start+release.event.duration<=eventTime+played+.006)continue
-      const event={...release.event,arrival:audio.clock+release.start-eventTime-played}
-      if(playing)event.eventsUntil=undefined
+      if(!release.event||release.event.transient||!currentBurst(release.event)||release.start+release.event.duration<=eventTime+.006)continue
+      const event={...release.event,arrival:audio.clock+release.start-eventTime}
+      if(playing||reason==='pause'&&!recovering)event.eventsUntil=undefined
       if(event.anchor&&playing){
-        const decay=Math.exp(-played/.017)
-        if(release.balance)event.resumePan=event.pan+(release.balance.value-event.pan)*decay
-        if(release.volume)event.resumeVolume=event.attenuation+(release.volume.value-event.attenuation)*decay
+        if(release.balance)event.resumePan=release.balance.value
+        if(release.volume)event.resumeVolume=release.volume.value
+      }
+      if(playing&&fade){
+        const tail=audio.pauseTail??={start:now,fade,events:[]}
+        tail.events.push(event)
       }
       queueSilentBurst(frame,event)
     }
@@ -2238,6 +2384,12 @@ function rememberSilentFrame(sim,audio,fade=0,now=audio?.context.currentTime,rea
       }
     }
     frame.sources=opponents.map(voice=>pausedSource(voice,now,frame.pending))
+    if(frame.pending?.length&&audio.restoringSources){
+      for(const source of audio.restoringSources){
+        if(!source||frame.sources.some(saved=>saved?.rival===source.rival))continue
+        if(frame.pending.some(event=>event.rival===source.rival||event.partner===source.rival))frame.sources.push(source)
+      }
+    }
     if(discard)discardEvents(frame)
     if(listener){
       const {clock,previousPitch,previousRoll,pitchRate,rollRate,camera,cameraSerial,suspension}=listener
@@ -2483,7 +2635,6 @@ function positionSeat(seat,sim,cabin){
   seat.cabin=cabin;seat.offset=offset;seat.advance=advance;seat.height=height
   seat.mounted=cabin||sim.settings.cam===3||sim.settings.cam===4
   seat.panelHeight=sim.car.height*.471
-  seat.vertical=seat.mounted?height-seat.panelHeight:0
   seat.roadSin=Math.sin(sim.yaw-sim.road.yaw);seat.roadCos=Math.cos(sim.yaw-sim.road.yaw)
   seat.across=advance*seat.roadSin+offset*seat.roadCos
   seat.along=advance*seat.roadCos-offset*seat.roadSin
@@ -2734,27 +2885,38 @@ function treadAnchor(car,front,rear,share,width){
     rear:{forward:-car.base*.5,right:rear.offset,height:rear.bump??0,share}}
 }
 
-function wallReflection(seat,sign,wall,across=0,along=0,vertical=seat.vertical){
-  const image=sign*2*wall-across-seat.across,relative=along-seat.along
-  const distance=Math.hypot(image,relative,vertical)
-  const direct=Math.hypot(across-seat.across,relative,vertical)
-  const path=seat.reflection??={}
-  path.distance=distance;path.delay=(distance-direct)/343
-  path.pan=(seat.roadCos*image-seat.roadSin*relative)/Math.max(.01,distance)
-  return path
-}
-
-function movingReflection(sim,seat,sign,wall){
-  const speed=sim.speed*seat.roadCos-sim.lat*seat.roadSin
-  const lateral=sim.speed*seat.roadSin+sim.lat*seat.roadCos
-  const delay=emissionDelay(-seat.along,2*sign*wall-seat.across,seat.vertical,speed,-lateral)
-  const direct=emissionDelay(-seat.along,-seat.across,seat.vertical,speed,lateral)
-  const reflection=wallReflection(seat,sign,wall,-lateral*delay,-speed*delay)
+function movingReflection(sim,seat,sign,wall,origin='tail'){
+  const {car}=sim,layout=exhaustLayout[car.id]
+  const tail=car.cyl&&origin==='tail'
+  const inlet=origin==='bay'?seat.inlet:null
+  const station=tail?tailStation(sim):inlet?.along??(car.cyl?0:car.base*((sim.energy?.frontShare??.5)-.5))
+  const offset=tail?layout?.offset??sign*(layout?.side??0):0
+  const height=tail?tailHeight(sim):inlet?.height??(car.cyl?seat.panelHeight:car.height*.26)
+  const source=bodyMount(sim,seat.reflectionSource??={},station,offset,height)
+  const forward=source.along*seat.roadCos-source.across*seat.roadSin
+  const across=source.along*seat.roadSin+source.across*seat.roadCos
+  const turn=sim.yawRate||0
+  const speed=sim.speed*seat.roadCos-sim.lat*seat.roadSin-turn*across
+  const lateral=sim.speed*seat.roadSin+sim.lat*seat.roadCos+turn*forward
+  const ear=seat.mounted?bodyMount(sim,seat.reflectionEar??={},seat.advance,seat.offset,seat.height):null
+  const earForward=ear?ear.along*seat.roadCos-ear.across*seat.roadSin:0
+  const earAcross=ear?ear.along*seat.roadSin+ear.across*seat.roadCos:0
+  const vertical=ear?ear.lift-source.lift:0
+  const delay=emissionDelay(forward-earForward,2*sign*wall-across-earAcross,vertical,speed,-lateral)
+  const direct=emissionDelay(forward-earForward,across-earAcross,vertical,speed,lateral)
+  const reflection=seat.reflection??={}
+  reflection.distance=343*delay
   reflection.delay=delay-direct
-  const image=2*sign*wall+lateral*delay-seat.across
-  const fraction=image?clamp((sign*wall-seat.across)/image):0
-  const station=sim.progress+seat.along-(speed*delay+seat.along)*fraction
-  reflection.cover=acousticCover(sim.path.track,seat.sweep,station,sim.side+sign*wall)
+  const image=2*sign*wall-across+lateral*delay-earAcross
+  const relative=forward-speed*delay-earForward
+  const rayRight=seat.roadCos*image-seat.roadSin*relative
+  const rayForward=seat.roadSin*image+seat.roadCos*relative
+  const pitch=ear?sim.pitch??0:0,roll=ear?sim.roll??0:0
+  const projection=rayRight*Math.cos(roll)-(vertical*Math.cos(pitch)+rayForward*Math.sin(pitch))*Math.sin(roll)
+  reflection.pan=clamp(projection/Math.max(.01,reflection.distance),-1,1)
+  const fraction=image?clamp((sign*wall-earAcross)/image):0
+  const bounce=sim.progress+earForward+relative*fraction
+  reflection.cover=acousticCover(sim.path.track,seat.sweep,bounce,sim.side+sign*wall)
   return reflection
 }
 
@@ -2765,9 +2927,9 @@ function playerImpactAnchor(sim,hit){
   return {forward,right,height:hit.height,flank:.86*hit.side,motion:{turn,longitudinal,lateral,wall}}
 }
 
-function engineBurstAnchor(sim,seat,forward,right,height,flank){
+function engineBurstAnchor(sim,seat,forward,right,height,flank,origin){
   const motion={turn:sim.yawRate??0,longitudinal:sim.speed,lateral:sim.lat,arc:true}
-  const anchor={forward,right,height,flank,motion}
+  const anchor={forward,right,height,flank,motion,origin}
   mountedImpact(anchor,seat,anchor)
   return anchor
 }
@@ -2872,8 +3034,7 @@ function reflectionDelay(audio,input,output,limit,ease){
   }
   let active=tap(),previous=tap(),view,readyAt=0
   const seat={}
-  function update(time){
-    const now=context.currentTime
+  function update(time,now){
     if(view!==audio.camera||seatShifted(seat,audio.seat)){
       if(now<readyAt)return
       if(view!==undefined){
@@ -2899,14 +3060,21 @@ function reflectionDelay(audio,input,output,limit,ease){
   return {update,release}
 }
 
+function reflectionBuses(audio){
+  const buses=[{origin:'center',input:audio.cabin}]
+  if(audio.tail)buses.push({origin:'tail',input:audio.tail},{origin:'bay',input:audio.bay})
+  return buses
+}
+
 function tunnelVoice(audio){
-  const {context,cabin:input,compressor:output}=audio
-  const send=context.createGain()
-  send.gain.value=0
-  input.connect(send)
-  const sides=[-1,1].map(side=>{
+  const {context,compressor:output}=audio
+  const sides=reflectionBuses(audio).flatMap(({origin,input})=>[-1,1].map(side=>{
+    const send=context.createGain()
+    send.gain.value=0
+    input.connect(send)
     const returnGain=context.createGain()
     returnGain.gain.value=0;returnGain.connect(output)
+    audio.targets.set(returnGain.gain,0)
     const late=context.createDelay(0.15)
     const absorb=context.createBiquadFilter(),feedback=context.createGain()
     const pan=context.createStereoPanner?.()
@@ -2917,21 +3085,24 @@ function tunnelVoice(audio){
     absorb.connect(late).connect(feedback).connect(absorb)
     if(pan){pan.pan.value=side*0.75;absorb.connect(pan).connect(returnGain)}
     else absorb.connect(returnGain)
-    return {side,early,late,absorb,feedback,pan,returnGain}
-  })
+    return {side,origin,input,send,early,late,absorb,feedback,pan,returnGain}
+  }))
   function update(sim,amount,cabin){
     const time=context.currentTime
-    for(const {side,early,pan,returnGain} of sides){
-      const reflection=movingReflection(sim,audio.seat,side,wallRange(sim,side,4))
-      early.update(clamp(reflection.delay,1.34/343,48/343))
-      if(pan)audio.set(pan.pan,.75*reflection.pan,.045)
-      returnGain.gain.setTargetAtTime(reflection.cover*(cabin?0.13:0.205),time,0.09)
+    const left=wallRange(sim,-1,4),right=wallRange(sim,1,4)
+    for(const {side,origin,send,early,pan,absorb,returnGain} of sides){
+      const reflection=movingReflection(sim,audio.seat,side,side<0?left:right,origin)
+      early.update(clamp(reflection.delay,1.34/343,48/343),time)
+      if(pan)audio.set(pan.pan,.75*reflection.pan,.045,time)
+      const loss=clamp((reflection.distance-4)/44)
+      audio.set(absorb.frequency,3950-1610*loss,.09,time)
+      audio.set(returnGain.gain,reflection.cover*(cabin?0.13:0.205)*(1.22-.55*loss),.09,time)
+      audio.set(send.gain,amount,.045,time)
     }
-    send.gain.setTargetAtTime(amount,time,0.045)
   }
   function release(){
-    input.disconnect(send)
-    for(const {early,late,absorb,feedback,pan,returnGain} of sides){
+    for(const {input,send,early,late,absorb,feedback,pan,returnGain} of sides){
+      input.disconnect(send)
       returnGain.disconnect()
       early.release();late.disconnect();absorb.disconnect();feedback.disconnect();pan?.disconnect()
     }
@@ -3072,30 +3243,32 @@ function spectatorField(path){
 }
 
 function structureVoice(audio){
-  const {context,cabin:input,compressor:output}=audio
-  const returns=[-1,1].map(side=>{
+  const {context,compressor:output}=audio
+  const returns=reflectionBuses(audio).flatMap(({origin,input})=>[-1,1].map(side=>{
     const filter=context.createBiquadFilter(),gain=context.createGain()
     const pan=context.createStereoPanner?.()
     filter.type='lowpass';filter.frequency.value=2800;filter.Q.value=-0.4
     gain.gain.value=0
+    audio.targets.set(gain.gain,0)
     const delay=reflectionDelay(audio,input,filter,.17,.08)
     filter.connect(gain)
     if(pan){pan.pan.value=side*0.62;gain.connect(pan).connect(output)}
     else gain.connect(output)
-    return {side,delay,filter,gain,pan}
-  })
+    return {side,origin,delay,filter,gain,pan}
+  }))
   function update(sim,cabin,verge,left,right){
+    const time=context.currentTime
     const speed=Math.hypot(sim.speed,sim.lat),curve=Math.abs(sim.path.get(sim.index).curve)
-    for(const {side,delay,filter,gain,pan} of returns){
-      const reflection=movingReflection(sim,audio.seat,side,side<0?left:right)
+    for(const {side,origin,delay,filter,gain,pan} of returns){
+      const reflection=movingReflection(sim,audio.seat,side,side<0?left:right,origin)
       const distance=clamp(reflection.distance*.5,1.2,52)
-      if(pan)audio.set(pan.pan,.62*reflection.pan,.045)
+      if(pan)audio.set(pan.pan,.62*reflection.pan,.045,time)
       const amount=sim.path.track.id==='MC'?verge*(1-reflection.cover):Math.max(verge,reflection.cover*.92)
       const material=clamp(1-distance/58)*amount
       const resonance=clamp(curve*distance*0.075)
-      delay.update(clamp(reflection.delay+0.012,0.016,0.145))
-      audio.set(filter.frequency,(cabin?2100:3900)-resonance*1450,0.1)
-      gain.gain.setTargetAtTime(material*(cabin?0.11:0.16)*(0.35+clamp(speed/38)*0.65),context.currentTime,0.08)
+      delay.update(clamp(reflection.delay+0.012,0.016,0.145),time)
+      audio.set(filter.frequency,(cabin?2100:3900)-resonance*1450,.1,time)
+      audio.set(gain.gain,material*(cabin?.11:.16)*(.35+clamp(speed/38)*.65),.08,time)
     }
   }
   function release(){
@@ -3114,8 +3287,20 @@ function recoveryGesture(event){
   return true
 }
 
-function canRetryAudio(error){
-  return error?.name!=='NotAllowedError'&&error?.name!=='SecurityError'&&error?.name!=='InvalidStateError'
+function deviceClosed(error,context){
+  return error?.name==='InvalidStateError'&&context?.state==='closed'
+}
+
+function stopBurst(context,source,time=0){
+  if(context.state==='closed')return
+  try{source.stop(time)}catch(error){
+    if(!deviceClosed(error,context))throw error
+  }
+}
+
+function canRetryAudio(error,context){
+  if(error?.name==='InvalidStateError')return deviceClosed(error,context)
+  return error?.name!=='NotAllowedError'&&error?.name!=='SecurityError'
 }
 
 async function closeAudioContext(context){
@@ -3151,25 +3336,54 @@ class RaceAudio {
     this.resumeInFlight=null
     this.resumeRetryCount=0
     this.resumeRetryTimer=null
+    this.sinkRetryUsed=false
     this.targets=new WeakMap()
     this.onGesture=event=>{
-      if(this.sleeping||!this.waitingGesture||!recoveryGesture(event))return
+      if(!this.waitingGesture||!this.resumeNeeded()||!recoveryGesture(event))return
       this.wake(true,true)
     }
+    this.onSinkChange=()=>{
+      if(!this.resumeNeeded()||context.state==='running'||this.suspending||this.sinkRetryUsed)return
+      const previous=this.resumeInFlight
+      if(previous){
+        if(context.state!=='interrupted'||previous.retried||performance.now()-previous.since<800)return
+        this.sinkRetryUsed=true
+        this.resume(false,true)
+        return
+      }
+      if(!this.resumeRetryCount||this.resumeRetryTimer!==null)return
+      this.sinkRetryUsed=true
+      this.resumeRequested=null
+      this.wake()
+    }
     this.onStateChange=()=>{
+      if(this.closed||audio!==this)return
       if(context.state==='closed'){this.close();return}
       if(context.state==='running')this.recovered()
       else{
-        const active=this.enabled
+        this.gridCue?.()
+        this.cautionCue?.()
+        this.finishCue?.()
+        this.greenCue?.()
+        this.blueCue?.()
+        this.finalLapCue?.()
+        this.clearTrafficWarning()
+        this.fuelCue?.()
+        this.brakeWarningCue?.()
+        this.engineThermalCue?.()
         if(this.engine)this.deviceInterrupted()
-        if(this.resumeRequested!==context.state){
-          this.resumeRequested=null
+        if(this.resumeRequested!=null&&this.resumeRequested!==context.state){
+          this.resumeRequested=context.state
+          if(!this.resumeInFlight)return
           this.resumeInFlight=null
+          this.retryResume()
+          return
         }
-        if(active||requested&&!this.sleeping&&!this.sleepAfterFade)this.wake()
+        if(this.resumeNeeded())this.wake()
       }
     }
     context.addEventListener?.('statechange',this.onStateChange)
+    context.addEventListener?.('sinkchange',this.onSinkChange)
   }
   createLayers(car){
     const compressor=this.compressor=this.context.createDynamicsCompressor()
@@ -3177,7 +3391,16 @@ class RaceAudio {
     compressor.attack.value=0.004;compressor.release.value=0.16
     this.cabin=this.context.createBiquadFilter();this.cabin.frequency.value=11500;this.cabin.Q.value=-3
     this.cabin.connect(compressor).connect(this.master)
-    this.engine=[this.layer('sine',-0.48),this.layer('sine',0.48),this.layer('sine',0,'bandpass',1.04)]
+    if(car.cyl){
+      this.tail=this.context.createBiquadFilter()
+      this.bay=this.context.createBiquadFilter()
+      for(const filter of [this.tail,this.bay]){
+        filter.Q.value=-3
+        filter.connect(compressor)
+      }
+    }
+    // A live graph uses an empty bank on electric cars. Null means released.
+    this.engine=car.cyl?[this.layer('sine',-0.48,'lowpass',-1,this.tail),this.layer('sine',0.48,'lowpass',-1,this.tail),this.layer('sine',0,'bandpass',1.04,this.tail)]:[]
     this.car=car
     const voiceKey=`${car.id}/${car.type}/${car.cyl}`
     if(voiceKey!==this.voiceKey){
@@ -3187,10 +3410,7 @@ class RaceAudio {
       this.voiceKey=voiceKey
     }
     this.waves.forEach((wave,bank)=>this.engine[bank].source.setPeriodicWave(wave))
-    this.intake=this.layer('noise',-0.18,'bandpass',0.93)
-    this.boost=this.layer('noise',0.25,'bandpass',2.4)
-    this.motor=this.layer('sine',-0.09)
-    this.inverter=this.layer('triangle',0.1)
+    if(car.cyl)this.intake=this.layer('noise',-0.18,'bandpass',0.93,this.bay)
     this.transmission=this.layer('triangle',0)
     this.brakes=this.layer('noise',0,'bandpass',5.1)
     this.abs=this.layer('sine',0)
@@ -3202,21 +3422,70 @@ class RaceAudio {
       wall:this.layer('noise',side*0.88,'bandpass',0.81),
       spectators:null,
       road:this.layer('noise',side*0.6,'lowpass',0.3),
-      spray:this.layer('noise',side*0.76,'bandpass',0.82),
+      spray:null,
       kerb:this.layer('triangle',side*0.58),
       scrub:this.layer('noise',side*0.67,'bandpass',1.48),
       squeal:this.layer('noise',side*0.71,'bandpass',21)
     }))
   }
+  prepare(sim){
+    if(this.prepared===sim&&this.car===sim.car)return
+    if(this.prepared)this.interrupt()
+    if(this.engine||this.closed||this.suspending||this.context.state!=='running')return
+    // Leave sources in pendingStarts. The first live update supplies RPM,
+    // spatial positions and the common start time for the entire grid.
+    this.createLayers(sim.car)
+    this.prepared=sim
+    if(sim.setup.turbo)this.boost=this.layer('noise',0,'bandpass',2.4,this.bay)
+    if(sim.setup.aspiration==='supercharged')this.turbine=this.layer('sine',0,'lowpass',-1,this.bay)
+    if(sim.energy){
+      this.motor=this.layer('sine',-.09)
+      this.inverter=this.layer('triangle',.1)
+    }
+    if(sim.settings.wet){
+      for(const side of this.sides){
+        side.rain=this.layer('noise',side.sign*.92,'bandpass',.27)
+        side.spray=this.layer('noise',side.sign*.76,'bandpass',.82)
+      }
+    }
+    spectatorField(sim.path)
+    // Cache shoreline emitters alongside the crowd before the first drive-by.
+    const coast=harborBanks[sim.path.track.id]
+    if(coast)shorelineSources(sim.path,coast)
+    for(let index=0;index<sim.rivals.length;index++){
+      const rival=sim.rivals[index]
+      const voice=this.opponents[index]={rival,resetSerial:rival.resetSerial,positionTime:sim.clock,
+        station:rival.distance,side:rival.side,velocity:rival.speed,lateral:rival.sideSpeed}
+      if(Math.abs(rival.distance-sim.progress)>95)continue
+      voice.history=new Float64Array(historySamples*3)
+      voice.roadHistory=new Float32Array(historySamples*roadChannels)
+      this.gridVoice(voice,sim.car,index)
+    }
+  }
+  gridVoice(voice,car,index){
+    const paired=exhaustLayout[car.id]?.side
+    const engine=voice.engine??=this.layer('sine',0)
+    if(paired)voice.rightExhaust??=this.layer('sine',0)
+    voice.wake??=this.layer('noise',0,'bandpass',.65)
+    voice.car=car
+    if(!car.cyl)return
+    const offset=(index+1)*(Math.sqrt(5)-1)*.5
+    const wave=this.rivalWaves[index*2]??=cycleWave(this.context,this.profile,0,offset)
+    engine.source.setPeriodicWave(wave)
+    if(paired)voice.rightExhaust.source.setPeriodicWave(this.rivalWaves[index*2+1]??=cycleWave(this.context,this.profile,1,offset))
+  }
   releaseLayers(){
+    this.prepared=null
     for(const layer of this.engine??[])layer.release()
-    for(const key of ['intake','boost','motor','inverter','transmission','backingGear','brakes','rearBrakes','abs']){
+    for(const key of ['intake','boost','motor','inverter','transmission','backingGear','brakes','rearBrakes','abs','aero']){
       this[key]?.release();this[key]=null
     }
     for(const side of this.sides){
-      for(const key of ['wind','wall','road','spray','kerb','scrub','squeal'])side[key].release()
+      for(const key of ['wind','wall','road','spray','kerb','scrub','squeal'])side[key]?.release()
     }
     this.engine=null;this.sides=[];this.car=null
+    this.tail?.disconnect();this.bay?.disconnect()
+    this.tail=this.bay=undefined
     this.cabin?.disconnect();this.compressor?.disconnect()
     this.cabin=null;this.compressor=null
     for(const pending of this.pendingStarts)pending.release()
@@ -3248,6 +3517,7 @@ class RaceAudio {
   fail(error){
     if(this.sim&&sameSession(this,this.sim))rememberSilentFrame(this.sim,this,0,this.context.currentTime,'interrupted')
     this.failed=true
+    scheduleReconnect(error,this.context)
     this.close()
     console.warn('无法启动赛车音频节点',error)
   }
@@ -3256,7 +3526,7 @@ class RaceAudio {
     source.buffer=this.noise
     return source
   }
-  layer(type,pan,filterType='lowpass',quality=-1){
+  layer(type,pan,filterType='lowpass',quality=-1,bus=this.cabin){
     const context=this.context,noise=type==='noise'
     const source=noise?this.source():context.createOscillator()
     if(noise)source.loop=true
@@ -3269,8 +3539,8 @@ class RaceAudio {
     if(context.createStereoPanner){
       stereo=context.createStereoPanner();stereo.pan.value=pan
       balance=stereo.pan
-      gain.connect(stereo).connect(this.cabin)
-    }else gain.connect(this.cabin)
+      gain.connect(stereo).connect(bus)
+    }else gain.connect(bus)
     const pending=this.pendingStarts
     let started=false,released=false
     function start(time){
@@ -3290,8 +3560,16 @@ class RaceAudio {
     pending.add(layer)
     return layer
   }
-  set(param,value,ease=0.033,time=this.context.currentTime){
-    if(this.targets.get(param)===value)return
+  set(param,value,ease=0.033,time=this.burstTime){
+    const previous=this.targets.get(param)
+    if(previous===value)return
+    // Keep full precision for motion and ignition tracking, but Web Audio
+    // receives float targets and cannot hear sub-float changes.
+    if(previous!==undefined&&Math.fround(previous)===Math.fround(value)){
+      this.targets.set(param,value)
+      return
+    }
+    time??=this.context.currentTime
     const start=this.gainStart.get(param)
     if(start!==undefined){
       if(time<start){
@@ -3299,21 +3577,189 @@ class RaceAudio {
         time=start
       }else if(time>start)this.gainStart.delete(param)
     }
-    if(!this.targets.has(param)&&param!==this.master.gain)param.setValueAtTime(value,time)
+    if(previous===undefined&&param!==this.master.gain)param.setValueAtTime(value,time)
     else param.setTargetAtTime(value,time,ease)
     this.targets.set(param,value)
   }
-  mix(layer,volume,cutoff,pitch,ease=0.033,time=this.context.currentTime,pitchEase=ease){
-    if(layer.frequency)this.set(layer.frequency,pitch,pitchEase,time)
+  mix(layer,volume,cutoff,pitch,ease=0.033,time=this.burstTime,pitchEase=ease){
+    const pending=this.pendingStarts.has(layer)
+    // startLayers schedules the initial ignition rate and its ramp together.
+    if(layer.frequency&&!(pending&&layer.ignition))this.set(layer.frequency,pitch,pitchEase,time)
     this.set(layer.cutoff,cutoff,ease,time)
-    if(this.pendingStarts.has(layer)){
+    if(pending){
       layer.initialGain=volume;layer.initialEase=ease
     }else this.set(layer.gain,volume,ease,time)
   }
   rotatingTone(layer,volume,cutoff,pitch,ease=.022,pitchEase=ease){
     if(!volume){this.set(layer.gain,0,ease);return}
     if(this.targets.get(layer.gain)===0&&layer.gain.value<1e-5)this.targets.delete(layer.frequency)
-    this.mix(layer,volume,cutoff,pitch,ease,this.context.currentTime,pitchEase)
+    this.mix(layer,volume,cutoff,pitch,ease,this.burstTime,pitchEase)
+  }
+  wingServo(owner,motion,speed,level,pan,doppler=1,clarity=1){
+    const rate=Math.abs(motion),load=clamp(speed/90)
+    const gain=level*Math.sqrt(rate)*(.72+.28*rate)*clamp(speed/18)
+    if(!(gain>.00001)){
+      if(!owner.aero)return
+      this.set(owner.aero.gain,0,.018)
+      if(this.clock>=owner.aeroUntil){owner.aero.release();owner.aero=null}
+      return
+    }
+    const servo=owner.aero??=this.layer('triangle',pan,'bandpass',2.15)
+    if(owner!==this)this.moveSource(servo,pan,owner)
+    else if(servo.balance)this.set(servo.balance,pan,.025)
+    const pitch=(motion<0?365:785)*(.88+.2*rate+.08*load)*doppler
+    this.rotatingTone(servo,gain,pitch*(1.08+.22*load)*clarity,pitch,.014)
+    owner.aeroUntil=this.clock+.2
+  }
+  cautions(sim){
+    const signal=cautionSignal(sim),clock=sim.clock
+    if(signal!==this.lastCaution){
+      this.cautionCue?.()
+      const deescalating=this.lastCaution==='doubleYellow'&&signal==='yellow'
+      this.lastCaution=signal
+      if(!signal||deescalating)return
+    }else if(signal!=='overspeed')return
+    // Per-signal cooldowns suppress both flicker between posts and repeated
+    // threshold crossings without delaying the first urgent warning.
+    const cooldown=this.cautionUntil??={}
+    if(clock<cooldown[signal])return
+    cooldown[signal]=clock+(signal==='overspeed'?1.8:3)
+    playChime(this,'cautionCue',this.master,cautionChimes[signal],.105,.037)
+  }
+  raceFlag(sim,fresh){
+    if(this.flagSim!==sim||this.flagSerial!==sim.resetSerial){
+      this.flagSim=sim;this.flagSerial=sim.resetSerial
+      this.lastTrackSignal=undefined;this.blueCueUntil=-Infinity
+    }
+    const signal=sim.trackSignal,previous=this.lastTrackSignal
+    this.lastTrackSignal=signal
+    if(fresh||!sim.settings.race||!sim.started||sim.finished||sim.gridHeld)return
+    if(signal==='green'&&(previous==='yellow'||previous==='doubleYellow')){
+      playChime(this,'greenCue',this.master,[587,784],.085,.036)
+    }
+    if(signal==='blue'&&previous!=='blue'&&sim.clock>=this.blueCueUntil){
+      // Higher-priority flags can briefly replace an active blue flag.
+      if(playChime(this,'blueCue',this.master,[1046,784],.085,.035))this.blueCueUntil=sim.clock+3
+    }
+  }
+  finalLapWarning(sim){
+    const prior=this.finalLapSignal
+    if(prior?.sim===sim&&prior.serial===sim.resetSerial&&prior.lap===sim.lap)return
+    if(!showFinalLapNotice(sim)||this.gridCue||this.cautionCue||this.greenCue||this.blueCue||this.brakeWarningCue||this.fuelCue)return
+    if(playChime(this,'finalLapCue',this.master,[587,784,988],.08,.033)){
+      this.finalLapSignal={sim,serial:sim.resetSerial,lap:sim.lap}
+    }
+  }
+  clearTrafficWarning(){
+    this.spotterCue?.()
+    if(this.sim)raceSpotter(this.sim,false)
+  }
+  trafficWarning(sim){
+    const enabled=sim.settings?.sound&&sim.settings?.spotterAudio&&sim.settings?.race&&sim.started&&!sim.finished&&!sim.reversing
+    const entered=raceSpotter(sim,enabled)
+    const priority=this.gridCue||this.cautionCue||this.greenCue||this.blueCue||this.finalLapCue||this.fuelCue||this.brakeWarningCue||this.engineThermalCue||this.finishCue
+    if(!enabled||priority){this.spotterCue?.();return}
+    // A cue expires if it cannot play at the time of overlap.
+    if(!entered)return
+    const notes=entered===3?[475,845,475]:entered===1?[475,475]:[845,845]
+    playChime(this,'spotterCue',this.master,notes,.062,.022)
+  }
+  fuelWarning(sim,fresh){
+    const fuel=sim.fuel
+    const stalled=fuel?.enabled===true&&fuel.stalled===true
+    const previous=this.fuelStalled,previousTank=this.warningTank
+    const wasLow=fuel===previousTank&&this.fuelLow
+    const ratio=fuel?.enabled&&fuel.capacity>0?fuel.litres/fuel.capacity:Infinity
+    // Match the dashboard reserve threshold, and rearm after a noticeable refill.
+    const low=ratio<=(wasLow ? .13 : .12)
+    this.fuelStalled=stalled;this.warningTank=fuel;this.fuelLow=low
+    if(fuel!==previousTank||!low)this.fuelLowWarned=false
+    if(!sim.settings.race||!sim.started||sim.gridHeld||sim.finished)return
+    if(stalled){
+      if(!fresh&&fuel===previousTank&&previous===false)playChime(this,'fuelCue',this.master,[515,365],.125,.043)
+      return
+    }
+    if(previous&&fuel===previousTank||!low&&wasLow)this.fuelCue?.()
+    if(low&&!this.fuelLowWarned&&!this.cautionCue&&!this.brakeWarningCue){
+      this.fuelLowWarned=Boolean(playChime(this,'fuelCue',this.master,[660,550],.08,.029))
+    }
+  }
+  engineThermalWarning(sim){
+    let state=this.engineThermalSignal
+    if(state?.sim!==sim)state=this.engineThermalSignal={sim}
+    if(sim.settings?.engineThermalSimulation!==true||!sim.started||sim.gridHeld||sim.finished||sim.fuel?.stalled){
+      updateEngineThermalCue(state,undefined)
+      this.engineThermalCue?.()
+      return
+    }
+    const cue=updateEngineThermalCue(state,sim.engineThermal?.powerScale)
+    const priority=this.gridCue||this.cautionCue||this.greenCue||this.blueCue||this.finalLapCue||this.fuelCue||this.brakeWarningCue||this.finishCue
+    if(priority){this.engineThermalCue?.();return}
+    if(!cue||this.engineThermalCue)return
+    const limited=cue==='limited'
+    const notes=limited?[820,625,440]:[440,625,820]
+    if(playChime(this,'engineThermalCue',this.master,notes,.092,.03))state.announced=limited
+  }
+  brakeHeatWarning(sim){
+    const system=sim.setup?.brakes
+    if(!system||!sim.started||sim.gridHeld||sim.finished){
+      this.brakeWarningSim=null
+      this.brakeHeatAlerted=false
+      return
+    }
+    if(this.brakeWarningSim!==sim||this.brakeWarningSerial!==sim.resetSerial){
+      this.brakeWarningSim=sim;this.brakeWarningSerial=sim.resetSerial
+      this.brakeHeatAlerted=false
+    }
+    // Enter at the dashboard's severe threshold and recover below it.
+    const point=this.brakeHeatAlerted ? .4 : .5
+    let hot=false
+    for(const wheel of sim.wheels||[]){
+      if(wheel.brakeTemp>=system.fade+system.range*point||system.fadeLag&&wheel.retainedFade>=point){
+        hot=true
+        break
+      }
+    }
+    if(hot&&!this.brakeHeatAlerted&&!this.cautionCue){
+      this.brakeHeatAlerted=Boolean(playChime(this,'brakeWarningCue',this.master,[523,523,392],.09,.039))
+    }else if(!hot&&this.brakeHeatAlerted){
+      this.brakeWarningCue?.()
+      this.brakeHeatAlerted=false
+    }
+  }
+  handbrakeMechanism(sim,fresh){
+    if(!sim.setup.rallyDiff||sim.gridHeld||sim.finished)return
+    const travel=clamp(sim.handTravel||0),held=this.leverHeld
+    // Use hysteresis around engagement so a slightly noisy analog axis does
+    // not sound as though the lever is repeatedly returning to its stop.
+    const engaged=travel>(held?.045:.1)
+    const elapsed=sim.clock-this.leverClock
+    this.leverHeld=engaged;this.leverClock=sim.clock
+    if(fresh||!(elapsed>0&&elapsed<=contactWindow)||held===undefined||held===engaged||this.context.state!=='running')return
+    const right=(sim.car.id===41?.16:.20)*Math.sign(-this.seat.offset||1)
+    const pan=this.seat.mounted?interiorPan(this.seat,.06,right,.32):0
+    const volume=this.seat.cabin?.062:.019
+    // The pull and stop are short mechanical sounds. Wheel slip remains in
+    // the existing tyre voices and is audible independently of the lever.
+    this.leverCue?.()
+    const anchor={forward:.06,right,height:.32}
+    const burst=this.burst(engaged?1310:810,volume,engaged?.05:.035,0,pan,0,undefined,undefined,engaged?670:420,anchor)
+    this.leverCue=burst?.fade&&burst.event?()=>burst.fade?.(this.context.currentTime):null
+    if(burst?.event)burst.event.transient=true
+  }
+  reverseEngagement(sim,fresh){
+    const reverse=Boolean(sim.reversing),previous=this.reverseSelected
+    const elapsed=sim.clock-this.reverseSelectedAt
+    this.reverseSelected=reverse;this.reverseSelectedAt=sim.clock
+    if(fresh||sim.gridHeld||sim.finished||!reverse||previous!==false||!(elapsed>0&&elapsed<=contactWindow))return
+    const electric=Boolean(!sim.car.cyl||sim.energy?.road?.electricReverse)
+    const anchor={forward:0,right:0,height:.27}
+    const pan=this.seat.mounted?interiorPan(this.seat,anchor.forward,anchor.right,anchor.height):0
+    const level=this.seat.cabin?1:.33
+    this.reverseCue?.()
+    const burst=this.burst(electric?1500:880,(electric?.032:.052)*level,electric?.032:.058,0,pan,0,undefined,undefined,electric?880:370,anchor)
+    this.reverseCue=burst?.fade&&burst.event?()=>burst.fade?.(this.context.currentTime):null
+    if(burst?.event)burst.event.transient=true
   }
   driveTone(owner,key,volume,cutoff,pitch,ease=.022,pitchEase=ease){
     const layer=owner[key],tones=owner.tones
@@ -3322,11 +3768,48 @@ class RaceAudio {
       if(age>=0&&age<=contactWindow){
         const start=pitch+(tones[key]-pitch)*Math.exp(-age/pitchEase)
         this.set(layer.frequency,start,pitchEase)
-        this.mix(layer,volume,cutoff,pitch,ease,this.context.currentTime,pitchEase)
+        this.mix(layer,volume,cutoff,pitch,ease,this.burstTime,pitchEase)
         return
       }
     }
     this.rotatingTone(layer,volume,cutoff,pitch,ease,pitchEase)
+  }
+  combustionSound(sim,load,overrun,blip,driveTime,pitchEase,cabin,openTop,fuelStarved){
+    const {rev,car,clock}=sim
+    const {level,brightness,rotary,gt3Road}=this.profile
+    // Track the torque envelope in simulation time. A sharp opening or clutch
+    // re-engagement briefly hardens the intake and exhaust before settling.
+    const lag=load-this.steadyLoad
+    this.steadyLoad=load-lag*Math.exp(-driveTime/(lag>0?.085:.034))
+    const attack=clamp(load-this.steadyLoad)
+    const firing=1-this.fuelCut*.57
+    const idle=.007*Math.sin(clock*16)+.011*Math.sin(clock*23.7)
+    const rpm=rev*car.rpm
+    const cycle=rpm/120*(1+idle*(1-rev)**2)
+    const enclosed=cabin&&!openTop
+    const exhaust=level*((.12+rev*.074)*firing+load*.29+overrun*.046+attack*.039)
+    const opening=gt3Road?clamp((rpm-3900)/2300+load*.35):1
+    const cutoff=brightness*(355+rev*1480*firing+load*2350+attack*870)*(.78+.22*opening)
+    const response=.018-.011*this.fuelCut
+    const resonance=brightness*(570+rev*1210*firing+load*180)*(enclosed?.75:1)
+    const intakeCutoff=rotary?rotaryRunner(rpm):538+rev*(1360-410*overrun)+attack*570
+    const intakeEase=rotary?.055:.031-.014*Math.max(blip,attack)
+    const cycleTime=this.context.currentTime
+    if(this.tones?.exhaust){
+      const restore=(layer,before,after,ease)=>this.set(layer.cutoff,after+(before-after)*Math.exp(-driveTime/ease),ease,cycleTime)
+      restore(this.engine[0],this.tones.exhaust[0],cutoff,response)
+      restore(this.engine[1],this.tones.exhaust[1],cutoff*.956,response)
+      restore(this.engine[2],this.tones.exhaust[2],resonance,response+.003)
+      restore(this.intake,this.tones.intake,intakeCutoff,intakeEase)
+    }
+    // The drivetrain can keep turning after combustion stops.
+    const tailGain=fuelStarved?0:exhaust*(enclosed?.78:1)
+    const bodyGain=fuelStarved?0:exhaust*(enclosed?1.56:openTop?1.15:.86)
+    this.engineTone(this,this.engine[0],0,0,tailGain,cutoff,cycle,response,cycleTime,pitchEase)
+    this.engineTone(this,this.engine[1],1,0,tailGain,cutoff*.956,cycle,response,cycleTime,pitchEase)
+    this.engineTone(this,this.engine[2],2,0,bodyGain,resonance,cycle,response+.003,cycleTime,pitchEase)
+    const intakeGain=(.027+load*.15+overrun*.052+attack*.09)*rev*(enclosed?1.19:1)*(fuelStarved?.2:1)
+    this.mix(this.intake,intakeGain,intakeCutoff,undefined,intakeEase)
   }
   engineTone(owner,layer,bank,offset,volume,cutoff,pitch,ease,time,pitchEase){
     if(this.car.cyl){
@@ -3411,12 +3894,15 @@ class RaceAudio {
   }
   burst(frequency,level,duration,delay=0,pan,resonance=0,owner,offset=Math.random()*2,endFrequency=frequency*.28,anchor,attack=.003,partner,restored){
     if(!(level>.0001))return
-    if(this.openingBursts){
+    if(this.openingBursts||this.interruptedBursts||this.context.state!=='running'){
       if(duration+delay<=.006)return
-      if(resonance)this.openingImpacts++
-      this.openingBursts.push({frequency,endFrequency,level,duration,attack,pan,resonance,offset,anchor,attenuation:1,
+      const pending=this.openingBursts??(this.interruptedBursts??=[])
+      if(this.openingBursts&&resonance)this.openingImpacts++
+      const event=restored??{frequency,endFrequency,level,duration,attack,pan,resonance,offset,anchor,attenuation:1,
         rival:owner?.rival,serial:owner?.resetSerial,partner:partner?.rival,partnerSerial:partner?.resetSerial,
-        camera:this.camera,cameraSerial:this.cameraSerial,arrival:this.clock+delay,ownerVoice:owner,partnerVoice:partner})
+        camera:this.camera,cameraSerial:this.cameraSerial,arrival:this.clock+delay,ownerVoice:owner,partnerVoice:partner}
+      if(!this.openingBursts)event.scheduledAt=(this.burstTime??this.context.currentTime)+delay
+      pending.push(event)
       return
     }
     const context=this.context,now=Math.max(context.currentTime,this.burstTime??0)
@@ -3433,10 +3919,33 @@ class RaceAudio {
       delay=0
     }
     if(resonance&&!this.reserveImpactLayers(1,owner))return
-    const start=now+delay,source=this.source()
-    const filter=context.createBiquadFilter(),gain=context.createGain()
+    const start=now+delay
+    const event={frequency,endFrequency,level,duration,attack,pan,resonance,offset,anchor,attenuation:1,rival:owner?.rival,serial:owner?.resetSerial,
+      camera:this.camera,cameraSerial:this.cameraSerial,partner:partner?.rival,partnerSerial:partner?.resetSerial}
+    const interrupted=()=>{
+      event.scheduledAt=start
+      if(restored){
+        event.eventsUntil=restored.eventsUntil
+        event.resumePan=restored.resumePan
+        event.resumeVolume=restored.resumeVolume
+      }
+      const pending=this.interruptedBursts??=[]
+      pending.push(event)
+    }
+    let source,filter,gain,stereo,distanceGain
+    try{
+      source=this.source()
+      filter=context.createBiquadFilter()
+      gain=context.createGain()
+      if((pan||anchor)&&context.createStereoPanner)stereo=context.createStereoPanner()
+      if(anchor?.world||anchor?.cabinGain!=null)distanceGain=context.createGain()
+    }catch(error){
+      source?.disconnect();filter?.disconnect();gain?.disconnect();stereo?.disconnect()
+      if(!deviceClosed(error,context))throw error
+      interrupted()
+      return
+    }
     gain.gain.value=0
-    const stereo=(pan||anchor)&&context.createStereoPanner?context.createStereoPanner():null
     if(resonance){filter.type='bandpass';filter.Q.value=resonance}
     filter.frequency.setValueAtTime(frequency,start)
     filter.frequency.exponentialRampToValueAtTime(endFrequency,start+duration)
@@ -3447,12 +3956,15 @@ class RaceAudio {
     gain.gain.exponentialRampToValueAtTime(decayEnd,start+duration-tail)
     if(tail)gain.gain.linearRampToValueAtTime(0,start+duration)
     source.connect(filter).connect(gain)
-    const distanceGain=anchor?.world||anchor?.cabinGain!=null?context.createGain():null
     if(distanceGain)gain.connect(distanceGain)
     const output=distanceGain??gain
-    if(stereo){stereo.pan.value=pan;output.connect(stereo).connect(this.cabin)}
-    else output.connect(this.cabin)
+    const bus=anchor?.origin==='tail'?this.tail:anchor?.origin==='bay'?this.bay:this.cabin
+    if(stereo){stereo.pan.value=pan;output.connect(stereo).connect(bus)}
+    else output.connect(bus)
+    let released=false
     const release=()=>{
+      if(released)return
+      released=true
       source.onended=null
       this.bursts.delete(source)
       this.impacts.delete(source)
@@ -3464,8 +3976,7 @@ class RaceAudio {
     release.end=start+duration
     release.balance=stereo?.pan
     release.volume=distanceGain?.gain
-    release.event={frequency,endFrequency,level,duration,attack,pan,resonance,offset,anchor,attenuation:1,rival:owner?.rival,serial:owner?.resetSerial,
-      camera:this.camera,cameraSerial:this.cameraSerial,partner:partner?.rival,partnerSerial:partner?.resetSerial}
+    release.event=event
     if(distanceGain&&followImpact(release.event,this,delay)){
       if(stereo)stereo.pan.value=release.event.pan
       release.volume.value=release.event.attenuation
@@ -3487,11 +3998,11 @@ class RaceAudio {
     if(owner||pan!==undefined||resonance){
       release.fade=now=>{
         if(release.end<=now){release();return}
-        if(now<=start){source.stop();release();return}
+        if(now<=start){stopBurst(context,source);release();return}
         release.event=null
         rampGain(gain.gain,now,Math.min(.012,release.end-now))
         release.end=Math.min(release.end,now+.013)
-        source.stop(release.end)
+        stopBurst(context,source,release.end)
         this.impacts.delete(source)
         release.fade=null
       }
@@ -3502,12 +4013,16 @@ class RaceAudio {
     }catch(error){
       release()
       if(context.state!=='running'){
-        const pending=this.interruptedBursts??=[]
-        pending.push({...release.event,scheduledAt:start})
+        interrupted()
         return
       }
-      throw error
+      if(!this.burstFailure){
+        this.burstFailure=true
+        console.warn('无法播放赛车短音效',error)
+      }
+      return
     }
+    this.burstFailure=false
     this.bursts.set(source,release)
     if(resonance)this.impacts.add(source)
     if(owner)(owner.bursts??=new Set()).add(source)
@@ -3526,6 +4041,7 @@ class RaceAudio {
     let retained=0,impactCount=0,remoteCount=0
     for(let index=0;index<pending.length;index++){
       const event=pending[index]
+      limitBurst(event,this.eventDeadline)
       if(!currentBurst(event,time)||event.arrival+event.duration<=clock+elapsed+.006)continue
       if(event.anchor?.splash&&!sim.settings.wet)continue
       event.ownerVoice??=restoredVoice(event.rival)
@@ -3565,17 +4081,22 @@ class RaceAudio {
       }
       pending=remote.concat(local)
     }
-    for(let index=0;index<pending.length;index++){
-      const event=pending[index]
-      if(this.context.state!=='running'||this.interruptedBursts){
+    let index=0
+    try{
+      for(;index<pending.length;index++){
+        const event=pending[index]
+        if(event.eventsUntil!=null&&performance.now()>event.eventsUntil)continue
+        if(this.context.state!=='running'||this.interruptedBursts)break
+        this.burst(event.frequency,event.level,event.duration,event.arrival-clock,event.pan,event.resonance,event.ownerVoice,event.offset,event.endFrequency,event.anchor,event.attack,event.partnerVoice,event)
+      }
+    }finally{
+      if(index<pending.length){
         this.deferredSounds=pending.slice(index)
         for(const queued of this.deferredSounds){
           queued.scheduledAt=this.burstTime+(queued.arrival-clock)
           queued.ownerVoice=queued.partnerVoice=undefined
         }
-        return
       }
-      this.burst(event.frequency,event.level,event.duration,event.arrival-clock,event.pan,event.resonance,event.ownerVoice,event.offset,event.endFrequency,event.anchor,event.attack,event.partnerVoice,event)
     }
   }
   localBurst(frequency,level,duration,delay,anchor,resonance=0){
@@ -3644,7 +4165,7 @@ class RaceAudio {
       const paired=layout?.side
       for(let side=paired?-1:0;side<=1;side+=2){
         const across=layout?.offset??side*(layout?.side??0)
-        const anchor=engineBurstAnchor(sim,this.seat,along,across,lift,side)
+        const anchor=engineBurstAnchor(sim,this.seat,along,across,lift,side,'tail')
         this.localBurst(event.tone*anchor.doppler,event.gain*(paired?Math.SQRT1_2:1),event.duration,anchor.airDistance/343-age,anchor)
       }
     }
@@ -3669,8 +4190,9 @@ class RaceAudio {
         emittedMount(voice,mount,side===1?farExhaustChannels:exhaustChannels,age)
         const range=wheelImpact(sim,voice,listener,axes,east,height,south,mount.along,mount.across,mount.lift,mount.rise,age,mount.advance,mount.drift)
         const direction=exhaustDirection(sim,side,mount.pitch,mount.roll,listener.sourceAngle,axes,listener.rayX,listener.rayY,listener.rayZ)
-        const gain=(cabin?.63:1)*axes.level*clamp((65-range)/25)*(paired?Math.SQRT1_2:1)*(1+.21*direction)
-        this.burst(event.tone*axes.tone*(1+.24*direction),event.level*gain,event.duration,range/343-age,listener.pan,0,voice,undefined,undefined,worldAnchor(listener,axes,range,.63,65,25))
+        const gain=(cabin?.63:1)*axes.level*clamp((65-range)/25)*(paired?Math.SQRT1_2:1)*(1+.21*direction)*(1-.32*axes.bodyShadow)
+        const tone=event.tone*axes.tone*(1+.24*direction)*(1-.56*axes.bodyShadow)
+        this.burst(tone,event.level*gain,event.duration,range/343-age,listener.pan,0,voice,undefined,undefined,worldAnchor(listener,axes,range,.63,65,25))
       }
     }
   }
@@ -3696,7 +4218,7 @@ class RaceAudio {
         const layer=voice.turbine??=this.layer('sine',listener.pan)
         const ease=this.moveSource(layer,listener.pan,voice)??voice.panEase
         const pitch=blower?blowerPitch(spool*sim.car.rpm):turboPitch(sim.setup,spool)
-        this.driveTone(voice,'turbine',gain,axes.clarity*5400,pitch*listener.sourcePitch,.018,ease)
+        this.driveTone(voice,'turbine',gain,axes.clarity*cabinClarity(sim,listener,axes,gap)*5400,pitch*listener.sourcePitch,.018,ease)
         layer.until=sim.clock+.25
         return
       }
@@ -3845,7 +4367,7 @@ class RaceAudio {
         if(positionBurst(release,this,now,true))continue
         if(release.start<now){release.fade(now);continue}
       }
-      if(this.context.state!=='closed')source.stop()
+      stopBurst(this.context,source)
       release()
     }
   }
@@ -3907,8 +4429,11 @@ class RaceAudio {
     voice.rateClock=undefined
     voice.history=voice.roadHistory=null
     voice.wetWheels=null
+    voice.aeroClock=undefined
+    voice.gridRev=undefined
   }
   releaseOpponent(voice,fade=true){
+    if(!voice)return
     const now=this.context.currentTime
     this.releaseOpponentLayers(voice,fade)
     if(voice.bursts)for(const source of voice.bursts){
@@ -3918,7 +4443,7 @@ class RaceAudio {
         release.fade?.(now)
         continue
       }
-      if(this.context.state!=='closed')source.stop()
+      stopBurst(this.context,source)
       release()
     }
   }
@@ -3929,6 +4454,7 @@ class RaceAudio {
     this.body.scrape?.release();this.body.scrape=null
     this.plank?.release();this.plank=null
     for(const voice of this.opponents){
+      if(!voice)continue
       voice.scrape?.release();voice.scrape=null
       voice.brake?.release();voice.brake=null
     }
@@ -4147,14 +4673,15 @@ class RaceAudio {
     clearTimeout(this.resumeRetryTimer)
     this.resumeRetryTimer=null
     this.resumeRetryCount=0
+    this.sinkRetryUsed=false
     if(!this.waitingGesture)return
     this.waitingGesture=false
     for(const type of recoveryInputs)window.removeEventListener(type,this.onGesture,true)
   }
   recovered(){
-    if(this.closed)return
+    if(this.closed||audio!==this)return
     this.clearRecovery()
-    if(this.sleeping||globalThis.document?.hidden)this.sleep()
+    if(!requested||this.sleeping||globalThis.document?.hidden)this.sleep()
   }
   silenceForReset(duration,now=this.context.currentTime,savePending=false){
     if(this.muteAt==null){
@@ -4164,7 +4691,7 @@ class RaceAudio {
       for(const [source,release] of this.bursts){
         if(release.end<=now){release();continue}
         if(release.start<now)continue
-        source.stop()
+        stopBurst(this.context,source)
         if(!savePending)release()
       }
     }
@@ -4185,7 +4712,31 @@ class RaceAudio {
     this.interrupt()
   }
   interrupt(){
+    this.gridCue?.()
+    this.cautionCue?.()
+    this.finishCue?.()
+    this.greenCue?.()
+    this.blueCue?.()
+    this.finalLapCue?.()
+    this.clearTrafficWarning()
+    this.fuelCue?.()
+    this.brakeWarningCue?.()
+    this.engineThermalCue?.()
+    this.lastCaution='';this.cautionUntil=null
+    this.leverCue=null;this.leverHeld=undefined;this.leverClock=undefined
+    this.reverseCue=null;this.reverseSelected=undefined;this.reverseSelectedAt=undefined
+    this.clearRecovery()
     const now=this.context.currentTime
+    if(this.pauseTail){
+      const {start,fade,events}=this.pauseTail
+      const played=clamp(now-start,0,fade),decay=Math.exp(-played/.017)
+      for(const event of events){
+        event.arrival-=played
+        if(event.resumePan!=null)event.resumePan=event.pan+(event.resumePan-event.pan)*decay
+        if(event.resumeVolume!=null)event.resumeVolume=event.attenuation+(event.resumeVolume-event.attenuation)*decay
+      }
+      this.pauseTail=null
+    }
     if(!this.sleepAfterFade){
       clearTimeout(this.idleTimer)
       this.idleTimer=null
@@ -4203,13 +4754,12 @@ class RaceAudio {
     this.releaseTunnel();this.releaseQuay();this.releaseStructure();this.releaseCrowd();this.releaseLayers()
     this.listenerFrame=this.listenerAxis=null
     this.body={};this.pendingContacts=null;this.pops=null;this.engagement=null
-    this.deferredSounds=this.interruptedBursts=this.openingBursts=null
+    this.deferredSounds=this.interruptedBursts=this.openingBursts=this.restoringSources=null
     this.burstTime=undefined
     this.eventDeadline=this.eventStart=undefined
-    this.clearRecovery()
   }
   wake(gesture=false,trusted=gesture&&globalThis.navigator?.userActivation?.isActive===true){
-    if(this.closed||this.context.state==='closed'||globalThis.document?.hidden)return
+    if(audio!==this||!requested||this.closed||this.context.state==='closed'||globalThis.document?.hidden)return
     if(this.idleTimer!==null&&this.muteAt==null){
       clearTimeout(this.idleTimer)
       this.idleTimer=null
@@ -4229,7 +4779,7 @@ class RaceAudio {
     if(this.suspending&&!gesture)return
     const previous=this.resumeInFlight
     if(previous&&(!trusted||previous.trusted&&(previous.retried||performance.now()-previous.since<800)))return
-    if(this.resumeRequested===this.context.state&&!gesture)return
+    if(this.resumeRequested!=null&&!gesture)return
     clearTimeout(this.resumeRetryTimer)
     this.resumeRetryTimer=null
     if(gesture)this.resumeRetryCount=0
@@ -4237,22 +4787,25 @@ class RaceAudio {
     this.resume(trusted,!!previous?.trusted)
   }
   resumeNeeded(){
-    return !this.closed&&!this.sleeping&&!globalThis.document?.hidden&&requested&&this.context.state!=='closed'
+    return audio===this&&requested&&!this.closed&&!this.sleeping&&!this.sleepAfterFade&&
+      !globalThis.document?.hidden&&this.context.state!=='closed'
   }
   retryResume(){
     if(!this.resumeNeeded()||this.resumeRetryTimer!==null||this.resumeRetryCount>=2)return
     const delay=this.resumeRetryCount===0?250:800
     this.resumeRetryCount++
-    this.resumeRetryTimer=setTimeout(()=>{
+    const timer=setTimeout(()=>{
+      if(this.resumeRetryTimer!==timer)return
       this.resumeRetryTimer=null
       if(this.resumeNeeded()){
         this.resumeRequested=null
         this.wake()
       }
     },delay)
+    this.resumeRetryTimer=timer
   }
   async resume(trusted,retried){
-    if(this.closed||this.context.state==='closed')return
+    if(!this.resumeNeeded())return
     const attempt=this.resumeInFlight={trusted,retried,since:performance.now()}
     try{
       await this.context.resume()
@@ -4264,7 +4817,7 @@ class RaceAudio {
       else if(canRetryAudio(error)){
         if(!requested)this.resumeRequested=null
         else this.retryResume()
-      }
+      }else this.resumeRetryCount=0
       return
     }
     if(attempt!==this.resumeInFlight)return
@@ -4285,13 +4838,25 @@ class RaceAudio {
       if(this.context.state==='closed')this.close()
     }
     this.suspending=false
-    if(!this.sleeping&&this.idleTimer===null&&!this.closed)this.wake()
+    if(this.idleTimer===null&&this.resumeNeeded())this.wake()
   }
-  idle(immediate=false,paused=false){
+  idle(immediate=false,paused=false,finished=false){
+    this.gridCue?.()
+    this.cautionCue?.()
+    this.finishCue?.()
+    this.greenCue?.()
+    this.blueCue?.()
+    this.finalLapCue?.()
+    this.clearTrafficWarning()
+    this.fuelCue?.()
+    this.brakeWarningCue?.()
+    this.engineThermalCue?.()
+    this.leverCue?.();this.leverCue=null
+    this.reverseCue?.();this.reverseCue=null
     if(this.closed||this.sleeping||(!immediate&&this.sleepAfterFade))return
     this.clearRecovery()
     const pauseTime=this.context.currentTime
-    const fade=!immediate&&this.engine&&this.context.state==='running'
+    const fade=!immediate&&!this.prepared&&this.engine&&this.context.state==='running'
     if(fade)this.silenceForReset(pauseFade,pauseTime,paused)
     if((immediate||paused)&&this.sim&&sameSession(this,this.sim)){
       const reason=immediate?'background':fade?'pause':'interrupted'
@@ -4299,14 +4864,29 @@ class RaceAudio {
     }
     if(fade&&paused)for(const release of this.bursts.values())if(release.start>=pauseTime)release()
     this.sim=null;this.enabled=false
+    if(finished&&!immediate&&this.context.state==='running'){
+      // The result menu fades the driving bus immediately. Let the short
+      // finish cue run on its own bus before suspending the context.
+      const cueLength=playChime(this,'finishCue',this.context.destination,[784,1047,1319],.09,.045)
+      if(cueLength){
+        clearTimeout(this.idleTimer)
+        this.sleepAfterFade=true
+        const timer=setTimeout(()=>{
+          if(this.idleTimer===timer)this.sleep()
+        },Math.round((cueLength+.05)*1000))
+        this.idleTimer=timer
+        return
+      }
+    }
     if(!fade||this.context.state!=='running'){this.sleep();return}
     this.sleepAfterFade=true
   }
   close(){
     if(this.closed)return
     this.closed=true
-    clearTimeout(this.idleTimer)
+    this.sleepAfterFade=false
     this.context.removeEventListener?.('statechange',this.onStateChange)
+    this.context.removeEventListener?.('sinkchange',this.onSinkChange)
     if(this.context.state==='closed'&&!this.failed)this.deviceInterrupted()
     else this.interrupt()
     if(requested&&audio===this&&!globalThis.document?.hidden)armInitializationRetry(true)
@@ -4359,7 +4939,7 @@ class RaceAudio {
       const motor=voice[name]??=this.layer('triangle',listener.pan)
       const ease=this.moveSource(motor,listener.pan,voice)??voice.panEase
       const volume=sourceLevel(sim,voice,listener,axes,gap)*power*.39
-      this.driveTone(voice,name,volume,detail*axes.clarity/(1+gap/60),listener.sourcePitch*tone/power,.022,ease)
+      this.driveTone(voice,name,volume,detail*axes.clarity*cabinClarity(sim,listener,axes,gap)/(1+gap/60),listener.sourcePitch*tone/power,.022,ease)
       motor.until=sim.clock+.25
     }else if(voice[name]){
       const motor=voice[name]
@@ -4397,7 +4977,7 @@ class RaceAudio {
         const layer=voice.gearbox??=this.layer('triangle',listener.pan)
         const ease=this.moveSource(layer,listener.pan,voice)??voice.panEase
         const gain=(this.profile.competition?.013:.004)*level*load*clamp((45-gap)/18)
-        this.driveTone(voice,'gearbox',gain,axes.clarity*3700,doppler*pitch,.022,ease)
+        this.driveTone(voice,'gearbox',gain,axes.clarity*cabinClarity(sim,listener,axes,gap)*3700,doppler*pitch,.022,ease)
         voice.gearboxUntil=sim.clock+.25
         return
       }
@@ -4412,9 +4992,9 @@ class RaceAudio {
     const east=Math.sin(yaw),west=Math.cos(yaw)
     const road=sim.road
     const frame=vehicleAxes(this.listenerFrame??={},road,yaw)
-    const heave=cabin?sim.heave??0:0
+    const heave=this.seat.mounted?sim.heave??0:0
     const liftX=frame.upX*heave,liftY=frame.upY*heave,liftZ=frame.upZ*heave
-    const heading=cabin?cabinAxes(frame,sim.pitch??0,sim.roll??0,yaw):yaw
+    const heading=this.seat.mounted?cabinAxes(frame,sim.pitch??0,sim.roll??0,yaw):yaw
     const resumed=fresh&&savedListener&&savedListener.camera===sim.settings.cam&&savedListener.cameraSerial===sim.cameraSerial
     if(resumed)Object.assign(frame,savedListener)
     const {rightX:earEast,rightZ:earSouth,rightY:earHeight}=frame
@@ -4448,6 +5028,8 @@ class RaceAudio {
     listenerAxis.frame++
     listenerAxis.cabin=cabin
     listenerAxis.east=earEast;listenerAxis.south=earSouth;listenerAxis.height=earHeight
+    listenerAxis.forwardX=frame.forwardX;listenerAxis.forwardY=frame.forwardY;listenerAxis.forwardZ=frame.forwardZ
+    listenerAxis.upX=frame.upX;listenerAxis.upY=frame.upY;listenerAxis.upZ=frame.upZ
     listenerAxis.worldX=sim.x+frame.deltaX;listenerAxis.worldY=sim.y+frame.deltaY;listenerAxis.worldZ=sim.z+frame.deltaZ
     listenerAxis.progress=sim.progress+this.seat.along;listenerAxis.side=sim.side+this.seat.across
     listenerAxis.velocityX=velocityX;listenerAxis.velocityY=velocityY;listenerAxis.velocityZ=velocityZ
@@ -4500,20 +5082,10 @@ class RaceAudio {
       const reset=voice.lastClock===undefined
       const rub=scrapeSound(sim,rival,scrapeContact(sim,rival))
       const hits=collisionEvents(voice,sim,rival,fresh||reset||!inRange,inRange&&saved?pausedAt:undefined,rub)
-      const engine=voice.engine??=this.layer('sine',0)
+      if(!voice.engine||voice.car!==car)this.gridVoice(voice,car,index)
+      const {engine,wake}=voice
       const paired=exhaustLayout[car.id]?.side
-      if(paired)voice.rightExhaust??=this.layer('sine',0)
-      const wake=voice.wake??=this.layer('noise',0,'bandpass',0.65)
       if(inRange)voice.audibleUntil=sim.clock+.65
-      if(voice.car!==car){
-        voice.car=car
-        if(car.cyl){
-          const offset=(index+1)*(Math.sqrt(5)-1)*.5
-          const wave=this.rivalWaves[index*2]??=cycleWave(this.context,this.profile,0,offset)
-          engine.source.setPeriodicWave(wave)
-          if(paired)voice.rightExhaust.source.setPeriodicWave(this.rivalWaves[index*2+1]??=cycleWave(this.context,this.profile,1,offset))
-        }else engine.source.type='sine'
-      }
       const sourceX=rightZ*rival.speed+rightX*rival.sideSpeed
       const sourceZ=-rightX*rival.speed+rightZ*rival.sideSpeed
       const sourceY=grade*rival.speed-bank*rival.sideSpeed
@@ -4563,6 +5135,18 @@ class RaceAudio {
       orientedAxes(axes,heardYaw)
       axes.velocityX=heardEast;axes.velocityY=heardRise;axes.velocityZ=heardSouth
       sourceRates(voice,axes,heardTurn)
+      if(sim.setup.active){
+        const heardTrim=transmittedRoad(voice,aeroTrimChannel,rival.trim||0)
+        const heardBrake=transmittedRoad(voice,aeroBrakeChannel,rival.airbrake||0)
+        const motion=wingMotion(voice,heardTrim,heardBrake,voice.arrival,entering||changed)
+        if(motion&&direct&&range<40+margin){
+          const gap=movingSource(listenerAxis,axes,heardX,heardY,heardZ,-car.base*.43,0,car.height*.57)
+          const gain=sourceLevel(sim,voice,listenerAxis,axes,gap,40,16)*.041
+          this.wingServo(voice,motion,Math.hypot(heardEast,heardRise,heardSouth),gain,listenerAxis.pan,listenerAxis.sourcePitch,axes.clarity)
+        }else if(voice.aero&&(!direct||range>=40+margin||motion===0||this.clock>=voice.aeroUntil)){
+          this.wingServo(voice,0,0,0,0)
+        }
+      }
       const impactAxes=this.impactAxes??={}
       if(!fresh||pausedAt!=null){
         if(voice.vent>.045)this.opponentVent(sim,voice,listenerAxis,impactAxes,deltaX,deltaY,deltaZ,cabin)
@@ -4617,8 +5201,8 @@ class RaceAudio {
           engineRange=movingExhaust(sim,voice,listenerAxis,axes,heardX,heardY,heardZ,paired?2*bank-1:0)
           enginePan=listenerAxis.pan
           engineShift=listenerAxis.sourcePitch
-          engineGain=sourceLevel(sim,voice,listenerAxis,axes,engineRange)
-          engineClarity=axes.clarity
+          engineGain=sourceLevel(sim,voice,listenerAxis,axes,engineRange)*(1-.32*axes.bodyShadow)
+          engineClarity=axes.clarity*(1-.56*axes.bodyShadow)*cabinClarity(sim,listenerAxis,axes,engineRange)
           exhaust=listenerAxis.sourceAngle
         }
         const pitchEase=this.moveSource(layer,enginePan,voice)??panEase
@@ -4697,7 +5281,7 @@ class RaceAudio {
           brakeHeight+=wheel.brakeHeat*hubHeight(wheel)
           brakeRise+=wheel.brakeHeat*(wheel.bumpVelocity||0)
           brakeAcross+=wheel.brakeHeat*wheel.offset
-          brakeTravel+=wheel.brakeHeat*treadSpeed(wheel,travel)
+          brakeTravel+=wheel.brakeHeat*tread
         }
         let wet=null
         if(sim.settings.wet){
@@ -4714,7 +5298,7 @@ class RaceAudio {
             landing=Math.max(landing,wet.landing)
           }
           if(wet.spray){
-            const pace=clamp(churnSpeed(wheel,travel,wet.spin)/84)
+            const pace=clamp(spraySpeed(wheel,travel,wet)/84)
             const sprayTone=1370+pace*2110-(load?wheel.hydro*920:0)+wet.spin*210
             const water=(wheel.front?.29:.21)*wet.spray*(.072+.082*pace)
             waterTone+=water*sprayTone
@@ -4956,7 +5540,8 @@ class RaceAudio {
     const {car,settings,rev,throttle,gear,shift,impact,clock}=sim
     const cabin=settings.cam===1,speed=Math.abs(sim.speed),pace=clamp(speed/84)
     const fresh=!sameSession(this,sim)
-    if(fresh&&this.engine){
+    if(this.prepared&&(this.prepared!==sim||this.car!==car))this.interrupt()
+    if(fresh&&this.engine&&!this.prepared){
       this.wake()
       this.enabled=false
       if(this.engine&&!this.silenceForReset(.009)){
@@ -4966,17 +5551,20 @@ class RaceAudio {
     }
     const elapsed=fresh?0:Math.min(.15,clock-this.clock)
     this.clock=clock
-    let pausedAt,sources,savedListener,savedDrive,savedContacts,savedWet,savedRoad,pendingSounds,savedSeat
+    let pausedAt,sources,savedListener,savedDrive,savedContacts,savedWet,savedRoad,savedSeat
     if(fresh){
       const pause=silentFrames.get(sim)
       const restoring=resumableFrame(pause,sim)&&!pause.muted
       this.wake()
-      if(this.engine)this.interrupt()
-      try{
-        this.createLayers(car)
-      }catch(error){
-        this.fail(error)
-        return
+      if(this.prepared)this.prepared=null
+      else{
+        if(this.engine)this.interrupt()
+        try{
+          this.createLayers(car)
+        }catch(error){
+          this.fail(error)
+          return
+        }
       }
       if(this.context.state!=='running'){
         this.interrupt()
@@ -4994,7 +5582,8 @@ class RaceAudio {
         savedWet=pause.wetSides
         savedRoad=pause.roadSides
         if(canResumeEvents(pause)){
-          pendingSounds=resumableBursts(pause,sim)
+          this.deferredSounds=resumableBursts(pause,sim)
+          if(this.deferredSounds?.length)this.restoringSources=sources
           this.eventDeadline=pause.eventsUntil
           this.eventStart=Infinity
           if(pause.damage||clock>pause.clock)pausedAt=pause.clock
@@ -5019,6 +5608,16 @@ class RaceAudio {
         for(let index=0;index<this.sides.length;index++)Object.assign(this.sides[index],savedWet[index])
       }
     }
+    // Share one frame timestamp for stereo controls and bursts. Ignition
+    // phase, reflection tap changes and source starts use the live clock.
+    this.burstTime=this.context.currentTime
+    this.cautions(sim)
+    this.raceFlag(sim,fresh)
+    this.brakeHeatWarning(sim)
+    this.fuelWarning(sim,fresh)
+    this.finalLapWarning(sim)
+    this.engineThermalWarning(sim)
+    this.trafficWarning(sim)
     const moved=positionSeat(this.seat,sim,cabin)
     const {mounted}=this.seat
     const changed=this.camera!==settings.cam||this.cameraSerial!==sim.cameraSerial
@@ -5028,14 +5627,20 @@ class RaceAudio {
       if(this.body.savedScrape)this.body.savedScrape.pan=undefined
       for(const source of sources)if(source?.savedScrape)source.savedScrape.pan=undefined
     }
-    const needListener=sim.rivals.length||pendingSounds?.length||this.impacts.size
+    const needListener=sim.rivals.length||this.deferredSounds?.length||this.impacts.size
     if(needListener)this.positionListener(sim,cabin,fresh,changed||moved,savedListener)
     else this.listenerFrame=this.listenerAxis=null
     if(!fresh&&(changed||moved))this.releaseBursts(changed,moved)
     else if(this.bursts.size)followWorldBursts(this)
+    this.handbrakeMechanism(sim,fresh)
+    this.reverseEngagement(sim,fresh)
     const openTop=cabin&&sim.openTop
     this.set(this.cabin.frequency,openTop?7900:cabin?3400:11800,.04)
-    this.burstTime=this.context.currentTime
+    if(car.cyl){
+      const roof=this.seat.inlet.height>car.height*.72
+      this.set(this.tail.frequency,openTop?7300:cabin?2750:11800,.04)
+      this.set(this.bay.frequency,openTop?8800:cabin?roof?4250:3050:11800,.04)
+    }
     if(fresh){this.openingBursts=[];this.openingImpacts=0}
     this.windshield(sim,cabin)
     const scrapeHit=scrapeContact(sim)
@@ -5063,6 +5668,7 @@ class RaceAudio {
       this.collision(hit,pan)
     }
     this.nearby(sim,cabin,fresh,changed||moved,pausedAt,sources)
+    this.restoringSources=null
     if(this.pendingContacts?.length){
       for(const event of this.pendingContacts){
         if(!event.paired){
@@ -5081,8 +5687,10 @@ class RaceAudio {
       pausedAt=undefined
       this.pops=null
       this.engagement=null
-    }else if(pendingSounds?.length)this.deferredSounds=pendingSounds
-    const {competition,level,brightness}=this.profile
+      this.deferredSounds=null
+    }
+    const {competition}=this.profile
+    const fuelStarved=sim.fuel?.enabled===true&&sim.fuel.stalled===true
     const reverse=Boolean(sim.reversing)
     const reverseCoast=!reverse&&sim.reverseCoast&&sim.speed<0
     const backing=reverse||reverseCoast
@@ -5100,20 +5708,34 @@ class RaceAudio {
     const driveTime=savedDrive?clamp(clock-savedDrive.clock,0,.15):elapsed
     const blower=sim.setup.aspiration==='supercharged'
     const turboPan=(turbo||blower)&&mounted?interiorPan(this.seat,turboStation(car),0,car.height*.43):0
-    if(turbo&&this.boost.balance)this.set(this.boost.balance,turboPan,.022)
+    if(turbo){
+      this.boost??=this.layer('noise',turboPan,'bandpass',2.4,this.bay)
+      if(this.boost.balance)this.set(this.boost.balance,turboPan,.022)
+    }
     if(savedDrive){
       this.gear=savedDrive.gear;this.reverse=savedDrive.reverse
       this.driveLoad=savedDrive.driveLoad;this.rearLoad=savedDrive.rearLoad
       this.previousRev=savedDrive.previousRev;this.throttle=savedDrive.throttle;this.lastBoost=savedDrive.lastBoost
       this.liftPedal=savedDrive.liftPedal;this.liftLoad=savedDrive.liftLoad;this.liftBoost=savedDrive.liftBoost
     }
+    // Active wings and DRS move on the fixed physics clock. Give the driver a
+    // restrained actuator cue whose pitch and level follow the actual travel.
+    if(sim.setup.active){
+      const motion=wingMotion(this,sim.trim||0,sim.airbrake||0,clock,fresh)
+      if(motion!==null&&(motion||this.aero)){
+        const pan=mounted?interiorPan(this.seat,-car.base*.43,0,car.height*.57):0
+        this.wingServo(this,motion,speed,cabin?.024:.014,pan)
+      }
+    }
     const closing=throttleLift(this,throttle,boost,driveTime,fresh&&!savedDrive||backing||this.reverse||this.gear!==gear)
-    if(backing){
+    if(backing||fuelStarved){
       this.blip=0
       this.pops=null
+    }
+    if(backing){
       this.engagement=null
     }
-    if(savedDrive?.blip>clock-driveTime&&!backing){
+    if(savedDrive?.blip>clock-driveTime&&!backing&&!fuelStarved){
       this.blip=savedDrive.blip
       this.blipLength=savedDrive.blipLength
       this.blipStrength=savedDrive.blipStrength
@@ -5127,7 +5749,9 @@ class RaceAudio {
     if(!fresh||savedDrive&&pausedAt!=null){
       const meshAnchor=this.gear!==gear||this.engagement&&!shift?{forward:meshForward,right:0,height:meshHeight,flank:0}:undefined
       if(this.engagement&&(this.gear!==gear||!shift))this.gearEngagement(sim,meshAnchor)
-      if(this.gear!==gear&&!backing&&!this.reverse&&sim.speed>0&&sim.setup.shiftTime>0){
+      if(this.gear!==gear&&!backing&&!this.reverse&&sim.speed<=0&&sim.setup.shiftTime>0){
+        this.gearStrike(sim.setup,gear<this.gear,.032*(car.cyl?.62:1),0,meshPan,{forward:meshForward,right:0,height:meshHeight,flank:0})
+      }else if(this.gear!==gear&&!backing&&!this.reverse&&sim.speed>0&&sim.setup.shiftTime>0){
         const {shiftTime,shiftTorque}=sim.setup
         const down=gear<this.gear,cut=1-shiftTorque
         const age=clamp(shiftTime-shift,0,shiftTime)
@@ -5139,9 +5763,9 @@ class RaceAudio {
           if(!shift)this.gearEngagement(sim,meshAnchor)
         }
         this.blip=0
-        if(down&&car.cyl){
+        if(down&&car.cyl&&!fuelStarved){
           startDownshift(this,sim,this.previousRev,clock-age)
-        }else if(car.cyl&&competition&&this.previousRev>.56&&this.driveLoad>.36&&cut>0){
+        }else if(car.cyl&&!fuelStarved&&competition&&this.previousRev>.56&&this.driveLoad>.36&&cut>0){
           this.tailPop(sim,2200,.43*cut*this.driveLoad,.052+shiftTime*.28,shiftTime*.31-age)
         }
       }
@@ -5151,11 +5775,11 @@ class RaceAudio {
           const vent=clamp(this.liftBoost-retention)*clamp(closing*1.2)
           if(vent>.045){
             const station=turboStation(car),height=car.height*.43
-            const anchor=engineBurstAnchor(sim,this.seat,station,0,height,0)
+            const anchor=engineBurstAnchor(sim,this.seat,station,0,height,0,'bay')
             this.localBurst((3320+rev*1380+vent*560)*anchor.doppler,vent*(.087+.16*share),.127+.59*lag+.091*vent,anchor.airDistance/343,anchor)
           }
         }
-        if(competition&&this.liftLoad>.36&&this.gear===gear&&!shift){
+        if(competition&&!fuelStarved&&this.liftLoad>.36&&this.gear===gear&&!shift){
           this.tailPop(sim,1800,0.56*rev*this.liftLoad,0.129,0.073)
           if(rev>0.76)this.tailPop(sim,970,0.47*rev*this.liftLoad,0.116,0.154)
         }
@@ -5169,7 +5793,7 @@ class RaceAudio {
     this.shiftTorque=torque
     this.shiftLeft=backing?0:shift
     this.gear=gear;this.throttle=throttle;this.lastBoost=boost;this.previousRev=rev
-    const blip=backing?0:heldFrame?this.blipLoad:shifted?clamp(priorBlip+downshiftOpening(this,clock,driveTime)):priorBlip
+    const blip=backing||fuelStarved?0:heldFrame?this.blipLoad:shifted?clamp(priorBlip+downshiftOpening(this,clock,driveTime)):priorBlip
     this.blipLoad=blip
     const electricBacking=backing&&energy?.road?.electricReverse
     const recovering=energy?recoveredPower(energy):0
@@ -5177,11 +5801,10 @@ class RaceAudio {
     const pedal=ev?0:pedalDemand(throttle,speed,.55)
     const limiter=ev?1:combustionDemand(sim,speed)
     const engineShare=ev?0:combustionShare(energy)
-    const demand=ev?driving:pedal*limiter*engineShare
+    const demand=ev?driving:fuelStarved?0:pedal*limiter*engineShare
     this.reverse=backing
     this.driveLoad=ev?driving:demand*torque*(reverse?1:intakePressure(sim.setup,boost))*tractionLoad(sim,frontShare,rearShare)
     const load=Math.max(this.driveLoad,blip*0.86)
-    const rotation=rev*car.rpm/60
     const coastContact=!ev&&!electricBacking&&car.cyl?
       (frontShare?frontShare*axleCoastLoad(sim,0):0)+(rearShare?rearShare*axleCoastLoad(sim,2):0):0
     const coastTarget=coastContact?engineBraking(sim,pedal)*coastContact*(1-blip)*torque:0
@@ -5191,32 +5814,15 @@ class RaceAudio {
     const cut=ev||backing?0:pedal*(1-limiter*torque)*(1-blip)
     const fall=cut>this.fuelCut?.006:.015+.022*(1-torque)
     this.fuelCut=fresh&&!savedDrive||backing?cut:cut+(this.fuelCut-cut)*Math.exp(-driveTime/fall)
-    const firing=1-this.fuelCut*.57
-    const idle=0.007*Math.sin(clock*16)+0.011*Math.sin(clock*23.7)
-    const cycle=rotation*.5*(1+idle*(1-rev)**2)
-    const exhaust=car.cyl?level*((.12+rev*.074)*firing+load*.29+overrun*.046):0
-    const opening=this.profile.gt3Road?clamp((rev*car.rpm-3900)/2300+load*.35):1
-    const cutoff=brightness*(355+rev*1480*firing+load*2350)*(.78+.22*opening)
-    const cycleTime=this.context.currentTime
     this.tones=savedDrive?.tones
     const pitchEase=shift?clamp(sim.setup.shiftTime*.12,.005,.018):.018
-    const response=.018-.011*this.fuelCut
-    const resonance=brightness*(570+rev*1210*firing)
-    const intakeCutoff=this.profile.rotary?rotaryRunner(rev*car.rpm):538+rev*(1360-410*overrun)
-    const intakeEase=this.profile.rotary?.055:.031-.014*blip
-    if(this.tones?.exhaust){
-      const restore=(layer,before,after,ease)=>this.set(layer.cutoff,after+(before-after)*Math.exp(-driveTime/ease),ease,cycleTime)
-      restore(this.engine[0],this.tones.exhaust[0],cutoff,response)
-      restore(this.engine[1],this.tones.exhaust[1],cutoff*.956,response)
-      restore(this.engine[2],this.tones.exhaust[2],resonance,response+.003)
-      restore(this.intake,this.tones.intake,intakeCutoff,intakeEase)
+    if(car.cyl){
+      if(fresh)this.steadyLoad=savedDrive?.steadyLoad??load
+      if(backing)this.steadyLoad=load
+      this.combustionSound(sim,load,overrun,blip,driveTime,pitchEase,cabin,openTop,fuelStarved)
     }
-    this.engineTone(this,this.engine[0],0,0,exhaust,cutoff,cycle,response,cycleTime,pitchEase)
-    this.engineTone(this,this.engine[1],1,0,exhaust,cutoff*.956,cycle,response,cycleTime,pitchEase)
-    this.engineTone(this,this.engine[2],2,0,exhaust*(cabin?1.53:.86),resonance,cycle,response+.003,cycleTime,pitchEase)
-    this.mix(this.intake,car.cyl?(0.027+load*0.15+overrun*0.052)*rev:0,intakeCutoff,undefined,intakeEase)
     if(blower){
-      const layer=this.turbine??=this.layer('sine',turboPan)
+      const layer=this.turbine??=this.layer('sine',turboPan,'lowpass',-1,this.bay)
       if(layer.balance)this.set(layer.balance,turboPan,.022)
       this.driveTone(this,'turbine',blowerLevel(rev,load),5400,blowerPitch(rev*car.rpm),.018,pitchEase)
     }else if(turbo){
@@ -5226,17 +5832,19 @@ class RaceAudio {
       if(separate)this.mix(this.boost,.133*boost+.038*clamp(spool-boost),1900+spool*1650+boost*500,undefined,.016)
       else this.mix(this.boost,.133*boost,1900+rev*1650+boost*500,undefined,turbo[0]*.12+.019)
       if(whistle>.0001){
-        const turbine=this.turbine??=this.layer('sine',turboPan)
+        const turbine=this.turbine??=this.layer('sine',turboPan,'lowpass',-1,this.bay)
         if(turbine.balance)this.set(turbine.balance,turboPan,.022)
         this.driveTone(this,'turbine',whistle,5400,turboPitch(sim.setup,spool),.018)
       }else if(this.turbine)this.set(this.turbine.gain,0,.018)
-    }else this.mix(this.boost,0,1900,undefined,.055)
+    }
     const frontSpeed=energy||frontShare>0?axleSpeed(sim,0):0
     const rearSpeed=energy||frontShare<1?axleSpeed(sim,2):0
     const shaftSpeed=meshShare*frontSpeed+(1-meshShare)*rearSpeed
     const rearRatio=motorRatio(sim.setup,gear-1,this.shiftFrom,shift)
     let meshLoad=load+overrun
     if(energy){
+      this.motor??=this.layer('sine',-.09)
+      this.inverter??=this.layer('triangle',.1)
       const split=electricSplit(sim,driving,recovering,this)
       const share=shared?0:split
       if(shared)this.rearHarmonics=12-4*recovering/(driving+recovering||1)
@@ -5383,7 +5991,7 @@ class RaceAudio {
     const listenerAlong=sim.speed*roadCos-sim.lat*roadSin-this.seat.across*sim.yawRate
     const listenerAcross=sim.speed*roadSin+sim.lat*roadCos+this.seat.along*sim.yawRate
     for(let index=0;index<2;index++){
-      const side=this.sides[index],{wind,road,spray,kerb,scrub,squeal}=side
+      const side=this.sides[index],{wind,road,kerb,scrub,squeal}=side
       const {level,moment}=this.crowd[index]
       const weight=level[crowdFirst]+(level[crowdNext]-level[crowdFirst])*crowdBlend
       const presence=clamp(weight)*(1-tunnel)
@@ -5471,7 +6079,7 @@ class RaceAudio {
         side.rainUntil=clock+.2
       }else if(side.rain){
         this.set(side.rain.gain,0,.026)
-        if(clock>=side.rainUntil){side.rain.release();side.rain=null}
+        if(side.rainUntil==null||clock>=side.rainUntil){this.retireLayer(side.rain,true);side.rain=null}
       }
       const front=wheels[index],rear=wheels[index+2]
       side.interior=mounted
@@ -5575,7 +6183,6 @@ class RaceAudio {
         this.set(side.pavers.gain,0,.017)
         if(clock>=side.pavers.until){side.pavers.release();side.pavers=null}
       }
-      const jitter=Math.sin(clock*29+index*4)*33+Math.sin(clock*18.7+index)*19
       const flutter=1-draft*(0.26+0.114*Math.sin(clock*28.1+index*1.9)+0.068*Math.cos(clock*39.7))
       const flankTurn=side.sign*car.width*.5*sim.yawRate
       const airSpeed=Math.hypot(relativeForward-flankTurn,relativeAcross)
@@ -5688,6 +6295,7 @@ class RaceAudio {
         }
         const forward=.58*frontWet.spray,behind=.42*rearWet.spray,total=forward+behind
         if(total){
+          const spray=side.spray??=this.layer('noise',side.sign*.76,'bandpass',.82)
           if(spray.balance)this.set(spray.balance,treadPan(side,forward,behind,.76),.023)
           const hydro=(forward*(1-frontWet.freeShare)*(frontLoad?front.hydro:0)+behind*(1-rearWet.freeShare)*(rearLoad?rear.hydro:0))/total
           const spin=(forward*frontWet.spin+behind*rearWet.spin)/total
@@ -5698,7 +6306,15 @@ class RaceAudio {
         }
         steam=.64*frontWet.steam+.53*rearWet.steam
       }else side.frontWet=side.rearWet=null
-      this.mix(spray,water,sprayTone,undefined,.046)
+      if(water){
+        this.mix(side.spray,water,sprayTone,undefined,.046)
+        side.spray.until=clock+.4
+      }else if(side.spray){
+        this.set(side.spray.gain,0,.046)
+        if(!wet&&(side.spray.until==null||clock>=side.spray.until)){
+          this.retireLayer(side.spray,true);side.spray=null
+        }
+      }
       if(steam>.02){
         const hiss=side.steam??=this.layer('noise',index?.72:-.72,'bandpass',1.64)
         const frontSteam=.64*side.frontWet.steam,rearSteam=.53*side.rearWet.steam
@@ -5708,7 +6324,7 @@ class RaceAudio {
         side.quietAt=clock+.4
       }else if(side.steam){
         this.set(side.steam.gain,0,.076)
-        if(fresh||!wet||clock>=side.quietAt){side.steam.release();side.steam=null}
+        if(fresh||!wet||clock>=side.quietAt){this.retireLayer(side.steam,true);side.steam=null}
       }
       const frontJolt=roadJolt(front,frontLoad*frontGrip,frontTravel),rearJolt=roadJolt(rear,rearLoad*rearGrip,rearTravel)
       const frontRipple=Math.max(frontJolt,kerbRipple(front,frontLoad*frontGrip,frontAlong,frontPeak*frontGrip))
@@ -5724,17 +6340,20 @@ class RaceAudio {
       const frontRub=frontSlide+frontRolling*(.007+.0155*frontFilm)+Math.max(frontSound,frontSlip)*frontScrape*.028
       const rearRub=rearSlide+rearRolling*(.007+.0155*rearFilm)+Math.max(rearSound,rearSlip)*rearScrape*.028
       const rubGain=frontRub+rearRub
-      const frontRubTone=rubTone(frontFriction,frontTravel,frontTread,frontFilm,frontScrape,frontSlide,frontRub)
-      const rearRubTone=rubTone(rearFriction,rearTravel,rearTread,rearFilm,rearScrape,rearSlide,rearRub)
+      const frontRubTone=rubTone(frontFriction,frontTravel,frontTread,frontFilm,frontScrape,frontSlide,frontRub)+frontSlide*frontFriction.cornering*230
+      const rearRubTone=rubTone(rearFriction,rearTravel,rearTread,rearFilm,rearScrape,rearSlide,rearRub)-rearSlide*rearFriction.cornering*155
       if(scrub.balance&&rubGain)this.set(scrub.balance,treadPan(side,frontRub,rearRub,.67))
-      this.mix(scrub,rubGain,rubGain?(frontRubTone+rearRubTone)/rubGain:880,undefined,rubGain?.024:.013)
+      if(rubGain)this.mix(scrub,rubGain,(frontRubTone+rearRubTone)/rubGain,undefined,.024)
+      else this.set(scrub.gain,0,.013)
       const frontTone=squealGrip(front,frontSoil,frontFriction.locking,side.frontWet)*frontGrip
       const rearTone=squealGrip(rear,rearSoil,rearFriction.locking,side.rearWet)*rearGrip
       const frontSqueal=frontFriction.squeal*frontLoad**1.3*frontTone,rearSqueal=rearFriction.squeal*rearLoad**1.3*rearTone
       const strength=Math.max(frontSqueal,rearSqueal)
       if(strength){
-        const frontPitch=tyrePitch(frontFriction,frontTravel,frontHeat),rearPitch=tyrePitch(rearFriction,rearTravel,rearHeat)
+        const frontPitch=tyrePitch(frontFriction,frontTravel,frontHeat)+frontFriction.cornering*86
+        const rearPitch=tyrePitch(rearFriction,rearTravel,rearHeat)-rearFriction.cornering*64
         const pitch=(frontPitch*frontSqueal+rearPitch*rearSqueal)/(frontSqueal+rearSqueal)
+        const jitter=Math.sin(clock*29+index*4)*33+Math.sin(clock*18.7+index)*19
         if(squeal.balance)this.set(squeal.balance,treadPan(side,frontSqueal,rearSqueal,.71),.02)
         this.mix(squeal,strength,pitch+jitter+side.sign*55,undefined,.023)
       }else this.set(squeal.gain,0,.013)
@@ -5765,6 +6384,14 @@ class RaceAudio {
 }
 
 let audio,requested=false,retryOnInput=false,reconnectCount=0,reconnectAt=0
+
+function scheduleReconnect(error,context){
+  if(!canRetryAudio(error,context))reconnectCount=3
+  else if(!reconnectCount){
+    reconnectCount=1
+    reconnectAt=performance.now()+250
+  }
+}
 
 function retryInitialization(event){
   if(requested&&retryOnInput&&recoveryGesture(event))soundOn()
@@ -5797,13 +6424,9 @@ export function soundOn(){
       if(context.state==='closed')throw new Error('赛车音频设备初始化时已关闭')
       audio=new RaceAudio(context)
     }catch(error){
+      scheduleReconnect(error,context)
       closeAudioContext(context)
       armInitializationRetry(true)
-      if(!canRetryAudio(error))reconnectCount=3
-      else if(!reconnectCount){
-        reconnectCount=1
-        reconnectAt=performance.now()+250
-      }
       console.warn('无法初始化赛车音频',error)
       return
     }
@@ -5811,15 +6434,20 @@ export function soundOn(){
   armInitializationRetry(false)
   audio.wake(true)
 }
-export function sound(sim,enabled){
+export function warmSound(sim){
+  if(!sim?.settings.sound||sim.started||!requested||!audio?.resumeNeeded())return
+  try{audio.prepare(sim)}catch(error){audio.fail(error)}
+}
+export function sound(sim,enabled,finished=false){
   const active=Boolean(sim&&enabled&&!globalThis.document?.hidden)
   const waiting=Boolean(sim&&!enabled&&!sim.started&&sim.settings?.sound&&!globalThis.document?.hidden)
   if(sim&&!silentFrames.has(sim)){
-    queuedFrame=null
+    clearQueuedFrame()
     silentFrames=new WeakMap([[sim,null]])
   }
+  if(active&&queuePausedAt!=null)resumeQueuedEvents(silentFrames.get(sim))
   const retry=!requested&&(!audio||audio.failed)
-  const interrupted=audio&&!audio.failed&&(audio.closed||audio.context.state==='closed')
+  const interrupted=audio&&(audio.closed||audio.context.state==='closed')
   requested=active||waiting
   if(requested&&retry)soundOn()
   else if(requested&&(interrupted||!audio&&reconnectCount)&&reconnectCount<3){
@@ -5833,15 +6461,26 @@ export function sound(sim,enabled){
   if(waiting){
     if(audio?.enabled)audio.idle()
     if(audio&&(audio.sleeping||audio.sleepAfterFade||audio.suspending||audio.context.state!=='running'))audio.wake()
-  }else audio?.update(sim,enabled)
+    if(audio&&audio.prepared!==sim)warmSound(sim)
+  }else if(audio&&finished&&!sim&&!enabled){
+    audio.idle(Boolean(globalThis.document?.hidden),true,true)
+  }else if(audio){
+    try{
+      audio.update(sim,enabled)
+    }catch(error){
+      if(!deviceClosed(error,audio.context))throw error
+      audio.fail(error)
+    }
+  }
   if(sim&&!enabled){
-    queuedFrame=null
+    clearQueuedFrame()
     const frame=silentFrames.get(sim)
     if(!sim.started||sim.finished)silentFrames.set(sim,null)
     else if(!frame?.muted||frame.serial!==sim.resetSerial)silentFrames.set(sim,{muted:true,serial:sim.resetSerial})
   }
-  if(!requested||(waiting||audio?.enabled)&&audio?.context.state==='running'&&audio.context.currentTime>=.25)reconnectCount=reconnectAt=0
   const unavailable=!audio||audio.closed||audio.context.state==='closed'
+  if(!sim&&!globalThis.document?.hidden)queuePausedAt??=performance.now()
+  if(!requested||!unavailable&&(waiting||audio.enabled)&&audio.context.state==='running'&&audio.context.currentTime>=.25)reconnectCount=reconnectAt=0
   if(active&&unavailable&&silentFrames.get(sim))rememberSilentFrame(sim)
   armInitializationRetry(requested&&unavailable&&Boolean(globalThis.window?.AudioContext||globalThis.window?.webkitAudioContext))
 }
@@ -5849,6 +6488,7 @@ export function sound(sim,enabled){
 function discardQueuedEvents(){
   const frame=queuedFrame?.deref()
   if(frame)discardEvents(frame)
+  else clearQueuedFrame()
   backgroundSerial++
 }
 
@@ -5869,11 +6509,53 @@ if(typeof document!=='undefined'){
 }
 
 if(typeof window!=='undefined'){
-  window.addEventListener('blur',discardQueuedEvents)
+  window.addEventListener('blur',backgroundAudio)
   window.addEventListener('pagehide',event=>{
     backgroundAudio()
     if(event.persisted||!audio)return
     audio.close()
     audio=null
   })
+}
+
+function playChime(owner,key,bus,notes,duration,volume){
+  const ctx=owner.context
+  if(ctx.state!=='running'||!ctx.createOscillator)return
+  owner[key]?.()
+  let osc,gain,started=false
+  function release(ended=false){
+    if(owner[key]===release)owner[key]=null
+    if(osc){
+      osc.onended=null
+      if(started&&!ended){try{stopBurst(ctx,osc)}catch{}}
+      osc.disconnect()
+    }
+    gain?.disconnect()
+  }
+  try{
+    const t=ctx.currentTime,span=duration+.035
+    osc=ctx.createOscillator();gain=ctx.createGain()
+    for(let i=0;i<notes.length;i++){
+      const start=t+i*span
+      osc.frequency.setValueAtTime(notes[i],start)
+      gain.gain.setValueAtTime(0,start)
+      gain.gain.linearRampToValueAtTime(volume,start+.007)
+      gain.gain.exponentialRampToValueAtTime(.0001,start+duration)
+      gain.gain.linearRampToValueAtTime(0,start+duration+.005)
+    }
+    osc.connect(gain);gain.connect(bus)
+    owner[key]=release
+    osc.onended=()=>release(true)
+    const length=(notes.length-1)*span+duration+.01
+    osc.start(t);started=true;osc.stop(t+length)
+    return length
+  }catch{release()}
+}
+
+// The first lamp precedes the first live engine mix, so the cue needs an
+// independent gain. Keep it owned by the session through pause and device loss.
+export function gridTone(go,lamp=1){
+  if(!audio?.resumeNeeded())return
+  const frequency=go?990:550*2**((clamp(lamp,1,5)-1)/12)
+  playChime(audio,'gridCue',audio.context.destination,[frequency],go?.26:.115,.055)
 }

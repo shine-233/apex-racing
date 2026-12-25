@@ -1,12 +1,19 @@
+import {venueVisibility} from './venue-visibility.js'
+import {instanceTint,luminousPrint,sheetCoordinates,solidFitting} from './venue-materials.js'
 import * as T from 'three'
+import {registerBridgeMesh} from './ray-drive-bridge.js'
 import {generator} from './materials.js'
+import {flags} from './flags.js'
 import {rahmah} from './waterfront.js'
 import {montereyCrossings as lagunaSpans} from './monterey-crossings.js'
 import {kerbProfile,kerbDivisions} from './surface.js'
+import {addCircuitWorldDetails} from './circuit-world-details.js'
 import {kerbZones} from './tyres.js'
+import {serraglio,bankingPoint,addMonzaBanking} from './monza-banking.js'
+import {addSpaEnduranceDetails} from './spa-endurance-detail.js'
 
 const white=0xe7e8df,steel=0x65727a,rust=0x704834,slate=0x293137,stone=0xb7afa0,red=0xc02722
-const italian=[0x00885b,white,red],belgian=[0x141919,0xf6c427,0xce1b29]
+const italian=[0x00885b,white,red]
 const sides=[-1,1]
 export const monzaTower={station:-231,offset:8.89,mast:1.42,forward:1.39,socket:14.31,height:7.85,screenBottom:4.48,screenTop:12.87}
 
@@ -19,37 +26,120 @@ export function* foroSolSections(path,detail){
   const span=8,rows=detail?17:12
   for(const [station,side,units] of sectors){
     const center=path.get(Math.round(station/path.step)),front=(center.width??path.track.width)+12.07
+    const occupied=new Uint8Array(units)
+    // Project the road once per sector and mark only the bays within the setback.
+    for(const road of path.points){
+      const across=road.x-center.x,along=road.z-center.z,width=road.width??path.track.width
+      const lateral=side*(across*center.rx+along*center.rz)
+      if(lateral<front-width-5.5||lateral>front+25+width)continue
+      const depth=across*center.rz-along*center.rx,margin=span/2+width+5.5
+      const start=Math.max(0,Math.ceil((depth-margin)/span+(units-1)/2))
+      const end=Math.min(units-1,Math.floor((depth+margin)/span+(units-1)/2))
+      for(let bay=start;bay<=end;bay++)occupied[bay]=1
+    }
     for(let index=0;index<units;index++){
+      if(occupied[index])continue
       const shift=(index-(units-1)/2)*span
-      const clear=path.points.every(road=>{
-        const across=road.x-center.x,along=road.z-center.z,width=road.width??path.track.width
-        const lateral=side*(across*center.rx+along*center.rz),depth=across*center.rz-along*center.rx
-        return Math.abs(depth-shift)>span/2+width+5.5||lateral<front-width-5.5||lateral>front+25+width
-      })
-      if(clear)yield {station,side,span,front,index,shift,rows,center}
+      const first=index===0||occupied[index-1]===1,last=index===units-1||occupied[index+1]===1
+      yield {station,side,span,front,index,shift,rows,center,first,last}
     }
   }
 }
 
+// Three's default instance color accessors read raw floats, bypassing normalization.
+class LandmarkMesh extends T.InstancedMesh{
+  getColorAt(index,color){
+    color.fromBufferAttribute(this.instanceColor,index)
+  }
+  setColorAt(index,color){
+    this.instanceColor.setXYZ(index,color.r,color.g,color.b)
+  }
+}
+
+function packNormals(geometry){
+  const source=geometry.attributes.normal.array,packed=new Int16Array(source.length)
+  for(let index=0;index<packed.length;index++)packed[index]=Math.round(source[index]*32767)
+  geometry.setAttribute('normal',new T.BufferAttribute(packed,3,true))
+}
+
+function packedColors(colors){
+  const packed=new Uint16Array(colors.length)
+  for(let index=0;index<packed.length;index++)packed[index]=Math.round(colors[index]*65535)
+  return new T.BufferAttribute(packed,3,true)
+}
+
+// Keep insertion order for LOD cutoffs, cabin anchors and terrain refits.
+const pageSize=256
+class LandmarkBatch{
+  constructor(){
+    this.pages=[]
+    this.count=0
+    this.palette=new Map()
+  }
+  append(matrix,tint){
+    const slot=this.count%pageSize
+    if(this.count===this.pages.length*pageSize){
+      this.pages.push({matrices:new Float32Array(pageSize*16),colors:new Uint16Array(pageSize*3)})
+    }
+    const page=this.pages[this.pages.length-1]
+    matrix.toArray(page.matrices,slot*16)
+    let color=this.palette.get(tint)
+    if(!color){
+      // Linear 16-bit channels preserve dark paint and weathered steel tones.
+      const {r,g,b}=new T.Color(tint)
+      color=[Math.round(r*65535),Math.round(g*65535),Math.round(b*65535)]
+      this.palette.set(tint,color)
+    }
+    page.colors.set(color,slot*3)
+    this.count++
+  }
+  write(mesh,first=0){
+    const colors=mesh.instanceColor?null:new Uint16Array(this.count*3)
+    for(let index=0;index<this.pages.length;index++){
+      const page=this.pages[index],start=index*pageSize,length=Math.min(this.count-start,pageSize)
+      mesh.instanceMatrix.array.set(page.matrices.subarray(0,length*16),(first+start)*16)
+      if(colors)colors.set(page.colors.subarray(0,length*3),start*3)
+    }
+    if(colors)mesh.instanceColor=new T.InstancedBufferAttribute(colors,3,true)
+    // Terrain fitting rewrites many small ranges. Recycle the first page between them.
+    this.pages.length=colors?0:1
+    this.count=0
+  }
+}
+
 export function landmarks(scene,path,settings={}){
+  addCircuitWorldDetails(scene,path,settings)
   const {track,get,step}=path
   if(['IT','IT2','DE2'].includes(track.id))courseDetails(scene,path,settings)
   if(!['IT','IT2','JP','BE','DE','DE2','FR','GB','AT','MC','US','BH','BR','AZ','CA','SG','AE','US2','US3','US9','MX','MY','SA'].includes(track.id))return
   const geometry=new T.BoxGeometry(),material=track.id==='US9'&&settings.quality>.8?
     new T.MeshStandardMaterial({metalness:.19,roughness:settings.wet?.39:.73,envMapIntensity:settings.wet?.76:.51}):new T.MeshLambertMaterial()
-  const boards=[],transforms=[],paints=[]
+  const boards=[],batch=new LandmarkBatch()
+  const {register}=venueVisibility(scene)
+  const levels=new Map([[geometry,{position:geometry.attributes.position,version:geometry.attributes.position.version}]])
   const frame=new T.Matrix4(),transform=new T.Matrix4(),rotation=new T.Quaternion(),scale=new T.Vector3()
-  const position=new T.Vector3(),angle=new T.Euler(),axis=new T.Vector3(1,0,0)
+  const position=new T.Vector3(),direction=new T.Vector3(),angle=new T.Euler(),axis=new T.Vector3(1,0,0)
   const sample=station=>get(Math.round(station/step))
+  function altitude(station){
+    const fraction=station/step,index=Math.floor(fraction)
+    return T.MathUtils.lerp(get(index).y,get(index+1).y,fraction-index)
+  }
   const detail=settings.quality>0.8
   function flush(){
-    if(!transforms.length)return
-    const mesh=new T.InstancedMesh(geometry,material,transforms.length)
-    transforms.forEach((matrix,index)=>{mesh.setMatrixAt(index,matrix);mesh.setColorAt(index,paints[index])})
+    if(!batch.count)return
+    // The batch already has all transforms. Avoid writing an identity
+    // matrix for every fixture immediately before replacing the buffer.
+    const mesh=new LandmarkMesh(geometry,material,0)
+    mesh.count=batch.count
+    mesh.instanceMatrix=new T.InstancedBufferAttribute(new Float32Array(batch.count*16),16)
+    batch.write(mesh)
+    if(material.isMeshStandardMaterial)solidFitting(mesh)
     mesh.receiveShadow=true
     mesh.castShadow=detail
+    // The full array stays in insertion order for terrain fitting and LOD
+    // prefixes. Animated cabins and gallery panels swap geometry and opt out.
+    if(mesh.count>=48)register(mesh,null,true,levels)
     scene.add(mesh)
-    transforms.length=paints.length=0
     return mesh
   }
   function site(station,side=0,turn=0,group=false,interpolate=false){
@@ -69,15 +159,18 @@ export function landmarks(scene,path,settings={}){
   function box(edge,up,forward,width,height,depth,tint,roll=0,yaw=0,pitch=0){
     rotation.setFromEuler(angle.set(pitch,yaw,roll,'YXZ'))
     transform.compose(position.set(edge,up,-forward),rotation,scale.set(width,height,depth))
-    transforms.push(transform.clone().premultiply(frame));paints.push(new T.Color(tint))
+    batch.append(transform.premultiply(frame),tint)
   }
-  function beam(start,end,thick,tint,depth=thick){
-    const direction=new T.Vector3(end[0]-start[0],end[1]-start[1],start[2]-end[2])
+  function beamMatrix(start,end,thick,depth){
+    direction.set(end[0]-start[0],end[1]-start[1],start[2]-end[2])
     const length=direction.length()
     position.set(start[0],start[1],-start[2]).addScaledVector(direction,0.5)
     rotation.setFromUnitVectors(axis,direction.normalize())
     transform.compose(position,rotation,scale.set(length+0.018,thick,depth))
-    transforms.push(transform.clone().premultiply(frame));paints.push(new T.Color(tint))
+    return transform.premultiply(frame)
+  }
+  function beam(start,end,thick,tint,depth=thick){
+    batch.append(beamMatrix(start,end,thick,depth),tint)
   }
   function sign(edge,up,forward,width,height,title,base='#173035',color='#ffffff',yaw=0){
     const matrix=new T.Matrix4().makeRotationY(yaw)
@@ -89,9 +182,46 @@ export function landmarks(scene,path,settings={}){
     for(let post=0;post<=count;post++)box(start+(end-start)*post/count,height+0.6,depth,0.068,1.35,0.068,tint)
     for(const up of [0.38,0.77,1.22])box((start+end)/2,height+up,depth,end-start,0.058,0.05,tint)
   }
-  function flag(edge,up,forward,palette){
+  const masts=[]
+  function flag(edge,up,forward){
     box(edge,up+2.4,forward,0.08,4.8,0.08,white)
-    palette.forEach((paint,index)=>box(edge+0.42+index*0.83,up+3.93,forward-index*0.16,0.866,1.47,0.03,paint,-0.04,index===1?-0.54:-0.1))
+    masts.push(new T.Vector3(edge,up+4.67,-forward).applyMatrix4(frame))
+  }
+  function hoistFlags(){
+    if(!masts.length)return
+    const release=[],cloth=scene.userData.trackFlag??flags(track,release,settings.wet)
+    if(!scene.userData.trackFlag)luminousPrint(cloth.material)
+    const size=.86,variants=Math.min(masts.length,cloth.shapes.length)
+    const bounds=new T.Sphere().setFromPoints(masts)
+    const range=(bounds.radius+(detail?320:190))**2
+    for(let index=0;index<variants;index++){
+      const shape=cloth.shapes[index]
+      const mesh=instanceTint(new T.InstancedMesh(shape,cloth.material,Math.ceil((masts.length-index)/variants)))
+      const bearing=cloth.bearing+(index-1)*.041
+      transform.makeRotationY(bearing).scale(scale.setScalar(size))
+      let slot=0
+      for(let site=index;site<masts.length;site+=variants){
+        position.copy(masts[site])
+        position.y-=cloth.height*size*.5
+        mesh.setMatrixAt(slot++,transform.setPosition(position))
+      }
+      // The cloth moves around its pole, outside its initial frame's bounds.
+      mesh.boundingSphere=bounds.clone()
+      mesh.boundingSphere.radius+=5
+      mesh.castShadow=detail
+      mesh.receiveShadow=true
+      scene.add(mesh)
+    }
+    const update=scene.userData.update,dispose=scene.userData.dispose
+    scene.userData.update=sim=>{
+      update?.(sim)
+      if((sim.x-bounds.center.x)**2+(sim.z-bounds.center.z)**2<range)cloth.wind(sim.clock,sim)
+    }
+    if(release.length)scene.userData.dispose=()=>{
+      for(const map of release)map.dispose()
+      dispose?.()
+    }
+    masts.length=0
   }
   const monzaCrossings=[],monzaBases=[],bankingPiers=[]
   let bankingFrame,bankingDeck
@@ -113,8 +243,7 @@ export function landmarks(scene,path,settings={}){
         heights.push(surface(position.x,position.z)-position.y)
       }
       monzaPost(support,level,Math.max(...heights)+.172,Math.min(...heights)-.527)
-      transforms.forEach((matrix,index)=>mesh.setMatrixAt(first+index,matrix))
-      transforms.length=paints.length=0
+      batch.write(mesh,first)
     }
     mesh.instanceMatrix.needsUpdate=true
     mesh.computeBoundingSphere()
@@ -122,7 +251,7 @@ export function landmarks(scene,path,settings={}){
   function monzaStairs(surface){
     const stairMeshes=[]
     for(const crossing of monzaCrossings){
-      const {station,span}=crossing,flights=[]
+      const {station,span}=crossing,flights=[],ramps=[]
       frame.copy(crossing.frame)
       for(const side of sides){
         const start=span+.82,run=5.91,landing=1.93,middle=start+run,foot=middle+landing+run,top=6.885
@@ -141,10 +270,15 @@ export function landmarks(scene,path,settings={}){
           box(side*edge,(half+bottom)*.5,along,.369,half-bottom,.362,stone)
           box(side*edge,half-.381,along,1.934,.306,.341,slate)
           for(const up of [.58,1.128])box(side*edge,half+up,along,landing+.029,.071,.069,white)
+          beam([side*span,top+1.128,face*1.22],[side*start,top+1.128,along],.073,white)
         }
+        const incline=(half-base)/run,norm=Math.hypot(1,incline),overlap=.095*incline/norm
         for(const [origin,level] of [[start,top],[middle+landing,half]]){
+          const ramp=(offset,depth=.095*norm)=>[side*(origin+offset),level-depth-offset*incline,0]
+          const distant=beamMatrix(ramp(-overlap),ramp(run+overlap),.19,2.376).clone()
+          const near=detail?beamMatrix(ramp(0,.306),ramp(run,.306),.19,2.376).clone():distant
+          ramps.push({near,distant})
           if(detail)flights.push({origin,level,side,count,step,rise})
-          beam([side*origin,level-.306,0],[side*(origin+run),level-.306-count*rise,0],.19,stone,2.376)
           for(const face of sides){
             const along=face*1.164
             for(const up of [-.327,.58,1.128])beam([side*origin,level+up,along],[side*(origin+run),level+up-count*rise,along],up<0?.254:.073,up<0?slate:white)
@@ -152,7 +286,8 @@ export function landmarks(scene,path,settings={}){
           }
         }
       }
-      const silhouette=transforms.length
+      for(const ramp of ramps)batch.append(ramp.near,stone)
+      const silhouette=batch.count
       for(const {origin,level,side,count,step,rise} of flights){
         for(let tread=0;tread<count;tread++){
           const edge=origin+(tread+.5)*step,height=level-rise*(tread+1)
@@ -162,16 +297,23 @@ export function landmarks(scene,path,settings={}){
       }
       const mesh=flush()
       mesh.name=`monza-stairs-${station}`
-      if(detail)stairMeshes.push({mesh,origin:sample(station),silhouette,total:mesh.count,bridge:crossing.mesh,trim:crossing.trim})
+      if(detail)stairMeshes.push({mesh,origin:sample(station),silhouette,total:mesh.count,bridge:crossing.mesh,trim:crossing.trim,ramps})
     }
     if(detail){
       const update=scene.userData.update
       scene.userData.update=sim=>{
         update?.(sim)
-        for(const {mesh,origin,silhouette,total,bridge,trim} of stairMeshes){
+        for(const {mesh,origin,silhouette,total,bridge,trim,ramps} of stairMeshes){
           const distance=(origin.x-sim.x)**2+(origin.z-sim.z)**2
-          if(distance<138**2){mesh.count=total;bridge.count=bridge.instanceMatrix.count}
-          else if(distance>153**2){mesh.count=silhouette;bridge.count=trim}
+          const close=distance<138**2
+          if(close?mesh.count===total:distance<=153**2||mesh.count===silhouette)continue
+          mesh.count=close?total:silhouette
+          bridge.count=close?bridge.instanceMatrix.count:trim
+          const start=silhouette-ramps.length
+          for(const [index,ramp] of ramps.entries())mesh.setMatrixAt(start+index,close?ramp.near:ramp.distant)
+          mesh.instanceMatrix.clearUpdateRanges()
+          mesh.instanceMatrix.addUpdateRange(start*16,ramps.length*16)
+          mesh.instanceMatrix.needsUpdate=true
         }
       }
     }
@@ -198,7 +340,7 @@ export function landmarks(scene,path,settings={}){
       box(edge,5.964,0,.209,.031,1.417,0xf5f6e1)
       for(const end of sides)box(edge,5.957,end*.718,.294,.049,.097,steel)
     }
-    const trim=transforms.length
+    const trim=batch.count
     for(const face of sides)for(let bracket=-8;bracket<=8;bracket++){
       const edge=bracket*span/8
       box(edge,8.988,face*1.797,.083,.059,.329,steel)
@@ -238,6 +380,14 @@ export function landmarks(scene,path,settings={}){
       bridgeShade(`monza-shade-${station}`,station,6,1.75,1.59,.61,3)
       const stripe=(span*2+1.65)/3
       for(const [index,tint] of italian.entries())box((index-1)*stripe,6.707,-1.594,stripe,.19,.126,tint)
+      box(0,8.862,-1.387,2*span+1.7,.182,.351,steel)
+      for(const side of sides){
+        box(side*(span+.79),7.793,-1.391,.098,2.056,.306,steel)
+        for(const face of sides){
+          box(side*(span-.589),2.669,face*1.22,.133,1.062,.716,slate)
+          box(side*(span-3.536),6.126,face*1.22,1.066,.157,.706,steel)
+        }
+      }
       if(detail){
         for(let rib=-7;rib<=7;rib++)box(rib*span/8,6.108,0,.133,.184,3.046,steel)
         for(const side of sides){
@@ -255,14 +405,22 @@ export function landmarks(scene,path,settings={}){
     const approaches=[],decks=[]
     function stairs(surface,lane,direction,start,length,deck,count,width){
       const run=length/count,reach=start+length,pad=width+.2
-      let base=-Infinity
-      for(const edge of [-pad/2,pad/2])for(const forward of [0,1.58]){
+      let base=-Infinity,bottom=Infinity
+      for(const edge of [-pad/2,0,pad/2])for(const forward of [0,.79,1.58]){
         position.set(lane+edge,0,-direction*(reach+forward)).applyMatrix4(frame)
-        base=Math.max(base,surface(position.x,position.z)-position.y+.04)
+        const ground=surface(position.x,position.z)-position.y
+        base=Math.max(base,ground+.04)
+        bottom=Math.min(bottom,ground-.42)
       }
       const drop=(deck-base)/(count+1)
-      box(lane,base-.61,direction*(reach+.79),pad,1.22,1.58,stone)
-      for(let stair=0;stair<count;stair++)box(lane,deck-.135-drop*(stair+1),direction*(start+run*(stair+.5)),width,.27,run+.02,stone)
+      bottom=Math.min(bottom,base-1.22)
+      box(lane,(base+bottom)/2,direction*(reach+.79),pad,base-bottom,1.58,stone)
+      const thickness=Math.max(.27,drop+.035)
+      for(let stair=0;stair<count;stair++){
+        const height=deck-drop*(stair+1),along=direction*(start+run*(stair+.5))
+        box(lane,height-thickness/2,along,width,thickness,run+.02,stone)
+        if(detail&&(stair===0||stair===count-1))box(lane,height+.006,along+direction*(run*.5-.052),width-.34,.014,.07,0xe9b543)
+      }
       for(const edge of sides){
         const east=lane+edge*(width/2-.096)
         for(const rise of [-.247,.57,1.04])beam([east,deck+rise,direction*start],[east,base+rise,direction*reach],rise<0?.28:.067,steel)
@@ -297,6 +455,7 @@ export function landmarks(scene,path,settings={}){
           box(end,6.174,row,1.62,.123,1.01,slate)
           box(end,6.078,row,1.91,.081,1.12,steel)
         }
+        box(end,6.056,0,1.84,.105,width+.26,slate)
         const reference=frame.clone()
         approaches.push((groundAt,surface)=>{
           frame.copy(reference)
@@ -337,7 +496,13 @@ export function landmarks(scene,path,settings={}){
           }
           const lane=end+side*1.43,deck=7.48
           box(lane,deck-.24,0,3.17,.48,width,finish)
-          stairs(surface,lane,station<1000?1:-1,half,14.45,deck,50,2.88)
+          const descent=station<1000?1:-1,outer=lane+side*(2.88/2-.096)
+          for(const lift of [.57,1.04]){
+            beam([end,deck+lift,-descent*half],[outer,deck+lift,-descent*half],.067,steel)
+            box(outer,deck+lift,0,.067,.067,width,steel)
+          }
+          for(const along of [-descent*half,0])box(outer,deck+.5,along,.079,1.12,.079,white)
+          stairs(surface,lane,descent,half,14.45,deck,50,2.88)
         })
       }
       for(const shift of [-half,half]){
@@ -347,6 +512,7 @@ export function landmarks(scene,path,settings={}){
         box(center,7.88,shift,span+.13,.87,.24,finish)
         fence(-left,right,8.19,shift,2.06,steel)
         if(road)continue
+        box(right,8.67,shift,.11,2.51,.12,steel)
         for(let part=0;part<14;part++){
           const edge=part*span/14-left
           box(edge,8.67,shift,.11,2.51,.12,steel)
@@ -357,7 +523,7 @@ export function landmarks(scene,path,settings={}){
       const height=road?1.36:2.16,level=road?7.98:8.45
       box(center,level,-half-.18,span-1,height+.16,.21,slate)
       sign(center,level,-half-.299,span-1.12,height,title,panel,ink)
-      const silhouette=transforms.length
+      const silhouette=batch.count
       if(detail)for(let index=0;index<15;index++){
         const across=(index+.5)*span/15-left
         box(across,6.87,0,.166,.31,width,steel)
@@ -415,11 +581,11 @@ export function landmarks(scene,path,settings={}){
         heights.push(surface(position.x,position.z)-position.y)
       }
       bankingPier(support,foot,Math.max(...heights)+.29,Math.min(...heights)-.42)
-      transforms.forEach((matrix,index)=>bankingDeck.setMatrixAt(first+index,matrix))
-      transforms.length=paints.length=0
+      batch.write(bankingDeck,first)
     }
     bankingDeck.instanceMatrix.needsUpdate=true
     bankingDeck.computeBoundingSphere()
+    fitOvalPiers(surface)
   }
   let monzaConcrete
   function bankingConcrete(){
@@ -463,14 +629,11 @@ export function landmarks(scene,path,settings={}){
     monzaConcrete=new T.MeshStandardMaterial({vertexColors:true,map,roughnessMap,roughness:settings.wet?.62:.93,bumpMap:map,bumpScale:.016,envMapIntensity:settings.wet?.46:.16})
     return monzaConcrete
   }
+  let fitOvalPiers
   function bankingWings(span){
     bankingFrame=frame.clone()
-    const positions=[],colors=[],indices=[],uv=[],steps=detail?24:12,radius=69
-    const section=(side,portion,across,lift=0)=>{
-      const angle=portion*34.8/radius,bank=.046+.211*portion
-      const reach=radius-across*Math.cos(bank)
-      return [side*(span+.17+reach*Math.sin(angle)),7.18+portion*.3+across*Math.sin(bank)+lift,radius-reach*Math.cos(angle)]
-    }
+    const positions=[],colors=[],indices=[],uv=[],steps=detail?24:12
+    const section=(side,portion,across,lift=0)=>bankingPoint(span,side,portion*serraglio.joint,across,lift)
     function panel(first,next,end,last,tone,side,from=0,to=.0625){
       const color=new T.Color(tone),start=positions.length/3
       for(const [east,up,along] of [first,next,end,last]){
@@ -508,7 +671,7 @@ export function landmarks(scene,path,settings={}){
         if(!row||row%(steps/6))continue
         for(const wing of sides){
           const support=section(side,portion,wing*6.63,-.375),foot=section(side,portion,wing*4.2)
-          bankingPiers.push({support,foot,first:transforms.length})
+          bankingPiers.push({support,foot,first:batch.count})
           bankingPier(support,foot,-.38,-3.8)
         }
       }
@@ -522,7 +685,7 @@ export function landmarks(scene,path,settings={}){
     const wings=new T.Mesh(surface,detail?bankingConcrete():new T.MeshLambertMaterial({vertexColors:true}))
     wings.name='serraglio-wings';wings.castShadow=detail;wings.receiveShadow=true
     scene.add(wings)
-    return section
+    return {section,material:wings.material}
   }
   function bridgeShade(name,station,reach,radius,softness,strength,subdivisions=1){
     const start=Math.floor((station-reach)/step),finish=Math.ceil((station+reach)/step),columns=13
@@ -592,27 +755,28 @@ export function landmarks(scene,path,settings={}){
     scene.add(mesh)
   }
   function banking(){
-    const span=site(3027,0,0.19)+2.65
+    const span=site(serraglio.station,0,serraglio.turn)+2.65,bank=.046
     bridgeShade('serraglio-shade',3027,18,7.28,3.93,1)
-    const section=bankingWings(span)
+    const {section,material}=bankingWings(span)
     if(detail)bridgeDrain(span)
+    const girderAt=index=>(index-4)*1.66
     for(const side of sides){
       const edge=side*span
       box(edge,2.51,0,1.97,8.92,14.27,0x898677)
       box(edge,5.65,0,2.88,0.53,14.91,0xa49f8f)
-      for(let row=0;row<6;row++){
-        const forward=row*2.48-6.2
+      for(const row of [0,2,3,5,6,8]){
+        const forward=girderAt(row)
         box(edge,2.9,forward,2.38,8.36,0.34,stone)
-        beam([edge,3.18,forward],[edge-side*3.66,6.43,forward],0.61,stone)
+        beam([edge,3.18,forward],[edge-side*3.66,6.31,forward],0.61,stone)
       }
     }
     for(let index=0;index<9;index++){
-      const across=-6.64+index*1.66,height=.625+across*Math.tan(.046)
+      const across=girderAt(index),height=.625+across*Math.tan(bank)
       box(0,6.135+height/2,across,span*2+1.3,height,.67,index%2?0x77766c:0x88877e)
     }
     for(const side of sides){
-      const up=7.18+1.34+side*7.12*Math.sin(.046)
-      const across=side*7.12,along=across*Math.cos(.046)
+      const up=7.18+1.34+side*7.12*Math.sin(bank)
+      const across=side*7.12,along=across*Math.cos(bank)
       box(0,up+.046,along,span*2+.34,.14,.482,0x817e75)
       fence(-span-.17,span+.17,up+.102,along,1.92,rust)
       for(const wing of sides){
@@ -642,11 +806,11 @@ export function landmarks(scene,path,settings={}){
       box(0,7.26+side*.56,-7.34,10.523,.043,.093,slate)
     }
     box(0,7.26,-7.32,10.51,1.082,.059,0x313b35)
-    const silhouette=transforms.length
+    const silhouette=batch.count
     if(detail)for(const side of sides){
       for(const wing of sides)for(let bay=1;bay<=18;bay++){
         const across=wing*7.12,portion=bay/18
-        box(...section(side,portion,across,1.493),.217,.098,.213,0x48453f,0,side*portion*34.8/69)
+        box(...section(side,portion,across,1.493),.217,.098,.213,0x48453f,0,-side*portion*serraglio.joint/serraglio.radius)
         if(bay%3===0){
           const beginning=section(side,portion,across,2.155)
           const ending=section(side,(bay-1)/18,across,1.484)
@@ -689,8 +853,11 @@ export function landmarks(scene,path,settings={}){
       }
       for(let strip=0;strip<4;strip++){
         const edge=side*(2.24+strip*2.41)
-        box(edge,6.574,0,.085,.358,14.42,0x666458)
-        for(const depth of [-6.64,-3.32,0,3.32,6.64])box(edge,6.233,depth,.357,.183,.7,0x55574e)
+        box(edge,6.62,0,.085,.24,14.42,0x666458,0,0,bank)
+        for(let row=0;row<9;row+=2){
+          const depth=girderAt(row),base=6.1415,top=6.53+depth*Math.tan(bank)
+          box(edge,(base+top)/2,depth,.357,top-base,.7,0x55574e)
+        }
       }
     }
     if(detail)for(let index=0;index<51;index++){
@@ -701,6 +868,7 @@ export function landmarks(scene,path,settings={}){
     const deck=flush()
     bankingDeck=deck
     deck.name='serraglio-banking'
+    fitOvalPiers=addMonzaBanking(scene,frame,span,detail,material,{box,beam,flush,refit:mesh=>batch.write(mesh)})
     if(detail){
       const update=scene.userData.update,origin=sample(3027),total=deck.count
       scene.userData.update=sim=>{
@@ -750,7 +918,7 @@ export function landmarks(scene,path,settings={}){
     panel.setAttribute('position',new T.Float32BufferAttribute(vertices,3));panel.setAttribute('uv',new T.Float32BufferAttribute(uv,2))
     panel.setIndex(indices);panel.computeVertexNormals()
     const finish=new T.MeshStandardMaterial({map:coating,bumpMap:coating,bumpScale:.0027,metalness:.21,roughness:settings.wet?.32:.61})
-    const panels=new T.InstancedMesh(panel,finish,42)
+    const panels=new T.InstancedMesh(panel,sheetCoordinates(finish),42)
     panels.name='monza-tower-cladding';panels.receiveShadow=true
     let index=0
     function skin(across,up,forward,yaw,width,height,tint){
@@ -829,8 +997,9 @@ export function landmarks(scene,path,settings={}){
       for(let post=-2;post<=2;post++)stanchions.push([outer,post*1.184])
       for(let post=-1;post<=1;post++)stanchions.push([edge+post*1.195,side*2.368])
       for(const corner of sides){
-        beam([edge+side*1.57,1.98,corner*1.53],[outer,2.84,corner*2.33],.128,steel)
-        box(edge+side*1.77,.68,corner*1.74,.13,.57,.14,slate)
+        const across=edge+side*1.77,along=corner*1.74
+        box(across,1.643,along,.13,2.402,.14,slate)
+        beam([across,1.98,along],[outer,2.84,corner*2.33],.128,steel)
       }
     }
     for(const [across,along] of stanchions)box(across,3.53,along,.07,1.16,.07,steel)
@@ -845,7 +1014,7 @@ export function landmarks(scene,path,settings={}){
         box(edge-1.85,height,side*.76,.07,.58,1.24,0x303840)
       }
     }
-    box(edge+.82,14.37,0,1.81,.71,1.62,white)
+    box(edge+.47,14.37,0,2.06,.71,1.72,white)
     for(const side of sides){
       const mast=edge+.47+side*.77
       box(mast,15.86,side*.667,.093,2.96,.094,steel)
@@ -858,7 +1027,7 @@ export function landmarks(scene,path,settings={}){
     box(pole,14.18,monzaTower.forward,.431,.26,.431,steel)
     box(pole,14.598,monzaTower.forward,.183,.576,.183,slate)
     for(let index=0;index<3;index++)box(edge+1.86,8.048,(index-1)*1.015,.09,9.816,1.015,italian[index])
-    const silhouette=transforms.length
+    const silhouette=batch.count
     if(detail){
       towerDrains(edge)
       for(const [across,along] of stanchions){
@@ -967,17 +1136,60 @@ export function landmarks(scene,path,settings={}){
     }
     box(edge,3,-6.04,8.5,0.32,1.61,white)
     fence(edge-4.2,edge+4.2,3.09,-6.82,0.52,steel)
+    box(edge,5.77,-5.852,7.77,1.122,.153,woodDoor)
     sign(edge,5.77,-5.94,7.64,1.04,'EAU ROUGE','#82231f')
+    // Return elevation on the climb is visible when looking back down the valley.
+    for(const rise of [1.52,4.24]){
+      for(const bay of [-1,0,1]){
+        const x=edge+bay*2.32
+        box(x,rise,5.846,1.38,1.71,.136,slate)
+        box(x,rise+.386,5.93,1.334,.777,.052,0x647d83)
+        for(const dx of [-.704,0,.704])box(x+dx,rise,5.963,.069,1.79,.064,white)
+        for(const dy of [-.861,0,.861])box(x,rise+dy,5.963,1.47,.071,.064,white)
+        box(x,rise-.967,5.963,1.63,.148,.352,stone)
+      }
+    }
+    for(const end of sides){
+      beam([edge+4.41*end,5.81,6.43],[edge,8.23,6.43],.225,woodDoor,.155)
+      beam([edge+3.46*end,6.01,5.89],[edge+.33*end,7.77,5.89],.123,woodDoor,.116)
+    }
+    box(edge,6.018,5.91,7.74,.19,.149,woodDoor)
+    box(edge+3.958,2.988,0,.103,.514,11.59,0x655040)
+    for(const [slot,tone] of [0x1c2123,0xe5b22d,0xb32429].entries()){
+      box(edge+4.018,2.992,(slot-1)*3.85,.041,.103,3.85,tone)
+    }
+    sign(edge+4.053,2.989,-3.343,1.43,.473,'T 02','#2c3834','#f4efde',Math.PI/2)
     for(const end of sides){
       const corner=edge+4.17*end
       for(const up of [3.47,3.86,4.31])box(corner,up,-6.3,.059,.056,1.1,steel)
+      box(corner,3.724,-5.96,.071,1.239,.074,steel)
+      box(edge+4.063*end,4.31,-5.96,.231,.062,.073,steel)
       beam([corner,3.01,-6.72],[edge+3.77*end,2.15,-5.75],.128,slate)
       box(edge+3.97*end,1.92,-5.96,.149,7.59,.139,steel)
       if(detail)for(const up of [.39,2.14,3.74,5.29])box(edge+3.97*end,up,-5.96,.201,.067,.19,slate)
     }
-    const silhouette=transforms.length
+    const silhouette=batch.count
     if(detail){
       const wood=[0x754a30,0x644331,0x805a40,0x73523e]
+      // Mortared brick courses and flue caps remain inside the near LOD.
+      for(let row=0;row<12;row++){
+        const y=8.223+.102*row
+        for(const side of sides){
+          box(edge-1.71+side*.398,y,3.79,.012,.016,.987,stone)
+          box(edge-1.71,y,3.79+side*.491,.795,.016,.012,stone)
+          for(const joint of [-.287,.072]){
+            const offset=joint+(row%2)*.146
+            box(edge-1.71+offset,y+.051,3.79+side*.492,.013,.091,.012,stone)
+            box(edge-1.71+side*.398,y+.051,3.79+offset,.012,.091,.013,stone)
+          }
+        }
+      }
+      for(const side of sides){
+        const z=3.79+side*.229
+        box(edge-1.71,10.047,z,.314,.273,.318,0x9a5843)
+        box(edge-1.71,10.184,z,.364,.067,.364,0xac6a55)
+        box(edge-1.71,10.221,z,.254,.018,.251,slate)
+      }
       for(let index=-19;index<=19;index++){
         const across=index*.18,top=8.16-.55*Math.abs(across)
         box(edge+across,(top+6.19)/2,-5.836,.174,top-6.19,.104,wood[Math.abs(index)%4])
@@ -1058,7 +1270,7 @@ export function landmarks(scene,path,settings={}){
         box(edge,(base+top)/2,-along,2.084,top-base,step?.343:1.038,0x807e71)
         box(edge,top-.041,-along,2.149,.091,step?.358:1.06,stone)
       }
-      const baseParts=transforms.length
+      const baseParts=batch.count
       if(detail){
         const random=generator(73726),masonry=[0x777266,0x807968,0x958d80,0x857e73,0x726e62]
         for(const side of sides){
@@ -1115,64 +1327,100 @@ export function landmarks(scene,path,settings={}){
         box(edge,base+.266,0,.432,.072,.43,slate)
         box(edge,base+.471,0,.145,.356,.144,steel)
         if(detail)for(const side of sides)for(const end of sides)box(edge+side*.154,base+.335,end*.15,.052,.066,.053,steel)
-        flag(edge,base+.302,0,belgian)
+        flag(edge,base+.302,0)
       }
       flush().name='raidillon-flags'
+      hoistFlags()
       delete scene.userData.fitRaidillonFlags
     }
   }
   function wheel(){
-    site(286,-72,-0.43)
-    const radius=22.5,center=27.5,steps=64
+    site(298,-85,.63)
+    frame.elements[13]-=2.43
+    const radius=22.5,center=27.5,steps=64,outer=-1.85,inner=-3.66
     const point=(index,depth,offset=0)=>{
       const theta=index/steps*2*Math.PI
       return [Math.cos(theta)*(radius+offset),center+Math.sin(theta)*(radius+offset),depth]
     }
-    box(0,-1.85,0,37,3.82,22,stone)
+    box(0,-1.12,0,32,2.36,18,stone)
     box(0,1.18,0,12.9,2.29,7.4,steel)
     box(0,2.31,0,13.31,.18,7.6,white)
-    for(const side of sides)fence(-6.3,6.3,2.36,side*3.68,1.58,steel)
     for(const side of sides){
+      for(const end of sides){
+        fence(3.66*end-2.62,3.66*end+2.62,2.36,side*1.58,1.75,steel)
+        box(end*3.66,2.404,side*1.71,5.26,.018,.09,0xf5be34)
+      }
       box(0,1.12,side*5.19,11.84,2.34,2.74,stone)
       box(0,2.34,side*5.19,12.05,.16,2.84,white)
       box(0,5.89,side*4.61,13.28,.19,4.47,white)
       box(0,5.71,side*6.81,13.28,.39,.21,red)
+      for(const height of [2.84,3.24,3.64])box(0,height,side*6.41,11.7,.064,.078,steel)
       for(const lateral of [-5.85,-2.96,0,2.96,5.85]){
         box(lateral,4.14,side*6.41,.146,3.54,.147,steel)
-        beam([lateral,4.94,side*6.41],[lateral,5.71,side*4.92],.097,steel)
+        beam([lateral,4.94,side*6.41],[lateral,5.83,side*4.92],.097,steel)
       }
       for(let row=0;row<13;row++){
-        const east=side*(5.97+row*.32),up=2.33-row*.17
+        const east=side*(6.18+row*.32),up=2.33-row*.17
         box(east,up*.5,side*5.24,.33,up,1.88,stone)
         box(east+side*.12,up+.017,side*5.24,.047,.028,1.86,0xf5be34)
       }
       for(const end of sides){
         const along=side*5.24+end*.9
-        beam([side*5.96,3.38,along],[side*10.04,1.29,along],.075,white)
-        for(const row of [0,4,8,12])box(side*(5.97+row*.32),2.84-.17*row,along,.07,1.03,.07,white)
+        beam([side*6.18,3.334,along],[side*10.02,1.294,along],.075,white)
+        for(const row of [0,4,8,12])box(side*(6.18+row*.32),2.84-.17*row,along,.07,1.03,.07,white)
       }
     }
     sign(0,5.76,-6.94,6.62,.75,'CIRCUIT WHEEL','#b71827')
+    // Keep the boarding queue outside the cylinder swept by hanging cabins.
+    for(const side of sides){
+      for(const x of [-4.42,-1.48,1.48,4.42]){
+        box(x,2.91,side*3.41,.197,1.031,.316,steel)
+        box(x,3.434,side*3.41,.237,.095,.357,white)
+        box(x,3.317,side*3.581,.131,.073,.039,0x54b995)
+        if(detail)for(const h of [2.79,3.21])box(x,h,side*4.72,.055,.055,2.47,steel)
+      }
+      for(const leg of sides){
+        box(leg*2.95,2.996,side*3.41,2.74,.147,.136,red)
+        for(let n=-2;n<=2;n++)box(leg*2.95+n*.531,2.996,side*3.41,.24,.149,.141,white)
+      }
+    }
     for(const side of sides){
       for(const leg of sides){
-        beam([leg*13,-2,side*7.2],[0,center,side*4.2],1.34,white)
-        beam([leg*13,-2,side*7.2],[0,7,side*6.48],0.65,red)
+        beam([leg*13,-2,side*7.2],[0,center,side*4.2],1.34,red)
+        beam([leg*13,-2,side*7.2],[leg*2.74,13.52,side*5.62],.65,red)
       }
-      box(0,center,side*4.32,4.86,4.86,0.63,red,Math.PI/4)
+      for(const level of [13.52,17.82]){
+        const reach=(center-level)/(center+2)
+        const extent=4.2+3*reach
+        box(0,level,side*extent,26*reach,.32,.32,red)
+        if(detail)box(0,level+.71,side*(extent-.072),26*reach-.62,.18,.18,red)
+      }
+      box(0,center,side*4.32,6.18,6.18,1.45,red)
     }
-    box(0,center,0,3.55,3.55,9,white)
-    sign(0,center,-4.84,5.12,1.64,'SUZUKA','#bd141c')
+    box(0,center,0,3.55,3.55,9,red)
+    sign(0,center,-5.065,5.12,1.64,'SUZUKA','#bd141c')
     flush()
     const origin=frame.clone(),pivot=origin.clone().multiply(new T.Matrix4().makeTranslation(0,center,0))
     frame.makeTranslation(0,-center,0)
     for(const side of sides){
       for(let index=0;index<steps;index++){
         const depth=side*1.64
-        beam(point(index,depth),point(index+1,depth),0.32,red)
-        beam(point(index,depth,-1.75),point(index+1,depth,-1.75),0.24,white)
-        beam(point(index,depth,-1.75),point(index+1,depth),0.15,white)
-        if(index%2===0)beam([0,center,depth*2],point(index,depth,-1.75),0.135,white)
-        if(detail)beam(point(index,depth,-1.75),point(index+1,-depth,-1.75),.087,steel)
+        beam(point(index,depth,outer),point(index+1,depth,outer),.28,white)
+        beam(point(index,depth,inner),point(index+1,depth,inner),.18,steel)
+        if(index%2===0){
+          beam([0,center,depth*2],point(index,depth,inner),.135,white)
+          beam(point(index,depth,inner),point(index,depth),.165,white)
+          beam(point(index,depth),point(index+2,depth),.05,steel)
+        }
+        if(detail){
+          beam(point(index,depth,inner),point(index+1,-depth,inner),.087,white)
+          beam(point(index,depth,index%2?outer:inner),point(index+1,depth,index%2?inner:outer),.102,white)
+          if(index%2===0){
+            const [east,up]=point(index,depth)
+            box(east,up,depth,.366,.362,.237,red,Math.PI*index/32)
+            box(east,up,depth+side*.129,.166,.165,.053,steel,Math.PI*index/32)
+          }
+        }
       }
     }
     const rim=flush(),cabins=[]
@@ -1187,7 +1435,7 @@ export function landmarks(scene,path,settings={}){
       for(let index=0;index<lamps.count;index++){
         const phase=index*4*Math.PI/lamps.count
         transform.makeRotationZ(phase).scale(scale.set(.123,.259,.122))
-        transform.setPosition(radius*Math.cos(phase),radius*Math.sin(phase),index<steps*4?1.85:-1.85)
+        transform.setPosition((radius+outer)*Math.cos(phase),(radius+outer)*Math.sin(phase),index<steps*4?1.8:-1.8)
         lamps.setMatrixAt(index,transform)
         lamps.setColorAt(index,new T.Color(index%16<8?0xfff4c9:0xf44232))
       }
@@ -1198,52 +1446,53 @@ export function landmarks(scene,path,settings={}){
     frame.identity()
     for(let index=0;index<steps;index+=2){
       const [edge,up]=point(index,0)
-      const tint=[0xef4332,0xedb72c,0x2f9bc5,0x32a967][index/2%4]
-      const start=transforms.length
+      const tint=0xce2428
+      const start=batch.count
       cabins.push({edge,rise:up-center,start})
       box(edge,up,0,0.28,0.28,3.52,steel)
       box(edge,up-2.37,0,1.94,.27,1.94,tint)
-      box(edge,up-.36,0,1.89,.29,1.89,tint)
+      box(edge,up-.311,0,1.89,.37,1.89,tint)
       const count=detail?12:8
       for(let segment=0;segment<count;segment++){
         const sector=(segment+.5)*Math.PI*2/count,sine=Math.sin(sector),cosine=Math.cos(sector)
-        const arc=(offset,height,depth,span,paint)=>box(edge+offset*sine,up+height,-offset*cosine,2*offset*Math.tan(Math.PI/count)+.034,span,depth,paint,0,sector)
-        arc(1.13,-2.03,.251,.723,tint)
-        arc(1.12,-.46,.25,.238,tint)
+        const arc=(offset,height,depth,span,paint)=>box(edge+offset*sine,up+height,-offset*cosine,(2*offset+depth)*Math.tan(Math.PI/count)+.004,span,depth,paint,0,sector)
+        arc(1.083,-2.03,.345,.723,tint)
+        arc(1.072,-.46,.346,.238,tint)
         if(!detail)continue
         arc(1.232,-1.68,.092,.106,white)
         arc(1.191,-2.29,.168,.055,white)
-        if(segment%2===0)box(edge+sine*1.302,up-1.12,-cosine*1.302,.082,1.24,.104,white,0,sector)
+        if(segment%2===0)box(edge+sine*1.288,up-1.12,-cosine*1.288,.082,1.24,.128,white,0,sector)
       }
       if(detail){
         for(const side of sides){
           box(edge,up-1.83,side*.66,1.49,.173,.47,slate)
           box(edge,up-1.51,side*.84,1.49,.49,.092,slate)
-          box(edge,up-1.61,side*1.298,.41,.057,.089,steel)
-          beam([edge,up,side*1.36],[edge+side*1.02,up-.39,side*1.29],.086,steel)
+          box(edge,up-1.68,side*1.298,.41,.057,.089,steel)
+          beam([edge,up,side*1.36],[edge+side*.74,up-.34,side*.88],.086,steel)
         }
         const occupants=(index*13+4)%7
         for(let rider=0;rider<occupants;rider++){
           const lateral=edge+((rider%3)-1)*.509,side=rider<3?1:-1
-          box(lateral,up-1.48,side*.613,.349,.54,.258,[white,red,steel,slate][(rider+index)%4])
+          box(lateral,up-1.462,side*.613,.349,.576,.258,[white,red,steel,slate][(rider+index)%4])
           box(lateral,up-1.063,side*.591,.211,.256,.218,0xbd8c6d)
           box(lateral,up-.971,side*.608,.228,.097,.236,slate)
         }
       }
-      cabins.at(-1).count=transforms.length-start
+      cabins.at(-1).count=batch.count-start
     }
     animatedCabins(origin,pivot,rim,cabins,center,radius,720,panes)
   }
   function animatedCabins(origin,pivot,rim,cabins,center,radius,period,panes){
-    const gondolas=flush(),anchors=new Float32Array(gondolas.count*2)
+    const gondolas=flush(),anchors=new Int16Array(gondolas.count*2)
     for(const {edge,rise,start,count} of cabins){
+      const east=Math.round(edge/radius*32767),up=Math.round(rise/radius*32767)
       for(let part=start;part<start+count;part++){
-        anchors[2*part]=edge
-        anchors[2*part+1]=rise
+        anchors[2*part]=east
+        anchors[2*part+1]=up
       }
     }
     gondolas.geometry=geometry.clone()
-    gondolas.geometry.setAttribute('cabinAnchor',new T.InstancedBufferAttribute(anchors,2))
+    gondolas.geometry.setAttribute('cabinAnchor',new T.InstancedBufferAttribute(anchors,2,true))
     const rotationDelta={value:new T.Vector2()}
     const rotateCabin=shader=>{
       shader.uniforms.rotationDelta=rotationDelta
@@ -1256,6 +1505,11 @@ export function landmarks(scene,path,settings={}){
     }
     gondolas.material=material.clone()
     gondolas.customDepthMaterial=new T.MeshDepthMaterial({depthPacking:T.RGBADepthPacking})
+    const depth=gondolas.customDepthMaterial
+    gondolas.material.addEventListener('dispose',function releaseDepth(){
+      this.removeEventListener('dispose',releaseDepth)
+      depth.dispose()
+    })
     gondolas.material.onBeforeCompile=gondolas.customDepthMaterial.onBeforeCompile=rotateCabin
     frame.copy(origin)
     gondolas.matrixAutoUpdate=false
@@ -1278,7 +1532,7 @@ export function landmarks(scene,path,settings={}){
       const phase=(sim.clock??0)*Math.PI*2/period,cosine=Math.cos(phase),sine=Math.sin(phase)
       rim.matrix.multiplyMatrices(pivot,spin.makeRotationZ(phase))
       rim.matrixWorldNeedsUpdate=true
-      rotationDelta.value.set(cosine-1,sine)
+      rotationDelta.value.set(radius*(cosine-1),radius*sine)
       for(let index=0;index<cabins.length;index++){
         const {edge,rise}=cabins[index]
         panes.setMatrixAt(index,part.makeTranslation(edge*cosine-rise*sine,center+rise*cosine+edge*sine,0))
@@ -1296,6 +1550,8 @@ export function landmarks(scene,path,settings={}){
     const origin=frame.clone(),center=88.21,radius=75,segments=112
     const pivot=origin.clone().multiply(new T.Matrix4().makeTranslation(0,center,0))
     const silver=0xbcc9cd,glass=0x426273,teal=0x6797a3
+    const collarDepth=2.59,collarWidth=2.02,collarHeight=1.93
+    const seat=radius-(collarWidth+collarHeight)*.5+.029
     box(0,-3.1,0,80,6.4,46,stone)
     for(let level=0;level<3;level++){
       const height=level*3.68
@@ -1320,7 +1576,7 @@ export function landmarks(scene,path,settings={}){
       for(let pane=-7;pane<=7;pane++)box(side*35.62,5.47,pane*2.85,.25,11.04,.23,silver)
       for(let wing=-3;wing<=3;wing++){
         const entry=wing*2.18
-        box(entry,1.53,side*21.32,2.08,2.81,.124,0x233d47)
+        box(entry,1.53,side*21.182,2.08,2.85,.396,0x233d47)
         box(entry,1.53,side*21.42,.098,2.91,.12,white)
         box(entry,1.18,side*21.47,2.04,.071,.093,silver)
       }
@@ -1329,13 +1585,15 @@ export function landmarks(scene,path,settings={}){
         const offset=column*5.89
         box(offset,1.56,side*25.34,.231,3.91,.231,silver)
         beam([offset,2.18,side*25.34],[offset,3.46,side*23.01],.11,steel)
-        box(offset,3.297,side*23.66,1.98,.061,.61,0xf7ebc3)
+        box(offset+1.08,3.322,side*23.66,1.84,.061,.61,0xf7ebc3)
       }
       for(let stair=0;stair<3;stair++){
         const height=.51-.17*stair,along=side*(23.23+.441*stair)
         box(0,-.4+height/2,along,23.15,height,.452,stone)
         box(0,-.391+height,along+side*.172,23.16,.024,.068,white)
       }
+      box(0,9.28,side*21.657,21.67,2.61,.179,slate)
+      for(const row of [-3,-1,1,3])box(row*2.69,9.28,side*21.347,.155,2.42,.509,silver)
       sign(0,9.28,side*21.76,21.5,2.48,'SINGAPORE  FLYER','#274351','#f4f2e8',side>0?Math.PI:0)
     }
     flush();frame.identity()
@@ -1353,7 +1611,7 @@ export function landmarks(scene,path,settings={}){
         if(detail)beam(next,outer,.17,silver)
         if(index%4===0){
           beam([0,0,side*7.3],core,.105,silver)
-          beam(outer,ring(index,side*2.18,radius),.391,white)
+          beam(ring(index,side*2.33,72.38),ring(index,side*collarDepth,seat),.319,white,.227)
         }
       }
     }
@@ -1380,18 +1638,19 @@ export function landmarks(scene,path,settings={}){
     capsules.castShadow=detail;capsules.receiveShadow=true
     for(let index=0;index<segments;index+=4){
       const [edge,rise]=ring(index,0,radius)
-      const start=transforms.length,height=rise+center
+      const start=batch.count,height=rise+center
       box(edge,height-1.11,0,cabinWidth,.16,cabinLength,silver)
-      box(edge,height-.78,0,.69,.49,5.56,slate)
+      box(edge,height-.79,0,.69,.51,5.56,slate)
       box(edge,height-.504,0,.75,.117,5.66,white)
       for(const side of sides){
-        for(const rail of sides)box(edge+side*1.66,height-.184,rail*2.26,.072,.081,4.48,silver)
-        box(edge+side*1.45,height-.076,0,.112,1.97,.132,white)
+        box(edge+side*1.62,height-.184,0,.072,.081,9.02,silver)
+        box(edge+side*1.31,height-.076,0,.112,1.97,.132,white)
+        box(edge+side*1.47,height-.184,0,.339,.106,.133,white)
         box(edge,height-.068,side*4.64,.14,2.19,.14,white)
         if(!detail)continue
         for(let panel=0;panel<16;panel++){
           const phase=(panel+.5)*Math.PI/8
-          box(edge+2.02*Math.cos(phase),height+1.93*Math.sin(phase),side*2.59,.121,.81,.237,silver,phase)
+          box(edge+collarWidth*Math.cos(phase),height+collarHeight*Math.sin(phase),side*collarDepth,.121,.81,.237,silver,phase)
         }
         for(let guest=0;guest<9;guest++){
           if((guest+index+side)%5===0)continue
@@ -1402,7 +1661,7 @@ export function landmarks(scene,path,settings={}){
           box(across,height+.671,along,.242,.116,.244,slate)
         }
       }
-      cabins.push({edge,rise,start,count:transforms.length-start})
+      cabins.push({edge,rise,start,count:batch.count-start})
     }
     animatedCabins(origin,pivot,rim,cabins,center,radius,1920,capsules)
   }
@@ -1415,8 +1674,8 @@ export function landmarks(scene,path,settings={}){
     box(0,-.48,0,deck*2,.56,half*2+6,concrete)
     for(let col=-4;col<=4;col++){
       const edge=col*(deck-.48)/4
-      box(edge,-1.43,0,.138,1.45,half*2,green)
-      for(const height of [-.819,-2.104])box(edge,height,0,.51,.089,half*2,plate)
+      box(edge,-1.43,0,.138,1.3,half*2,green)
+      for(const height of [-.8,-2.104])box(edge,height,0,.51,.089,half*2,plate)
       for(const side of sides){
         box(edge,-2.25,side*(half-.48),.71,.214,.69,slate)
         box(edge,-2.397,side*(half-.48),.82,.109,.81,steel)
@@ -1424,8 +1683,7 @@ export function landmarks(scene,path,settings={}){
       for(let row=0;row<=bays;row++){
         const along=row*span-half
         if(detail||Math.abs(col)===4)box(edge,-1.435,along,.432,1.22,.044,plate)
-        if(col===4||row===bays)continue
-        if(detail){
+        if(detail&&col<4){
           const next=(col+1)*(deck-.48)/4
           beam([edge,-.94,along],[next,-1.914,along],.066,steel)
           beam([edge,-1.914,along],[next,-.94,along],.066,steel)
@@ -1465,13 +1723,17 @@ export function landmarks(scene,path,settings={}){
       for(const end of sides){
         box(edge+side*.25,-drop*.5-1.64,end*(half+.66),.266,drop-1.9,.268,plate)
         for(const height of [-3.2,-4.8,-6.4,-8.0])box(edge+side*.25,height,end*(half+.66),.315,.104,.323,slate)
-        const outward=side===end?8.4:13.4,near=side*(deck-.19),far=near+side*outward
-        const station=end*(half+.29),top=-.8,base=-drop-1.43,finish=-drop+.69
-        const segments=detail?16:8
+        const outward=side===end?6.58:13.4,near=side*(deck-.19),far=near+side*outward
+        const station=end*(half-.48),top=-.8,base=-drop-1.43,finish=-drop+.69
+        const segments=detail?16:8,slope=(finish-top)/(far-near)
+        const rake=new T.Matrix4().makeShear(slope,0,0,0,0,0)
         for(let panel=0;panel<segments;panel++){
           const ratio=(panel+.5)/segments,high=T.MathUtils.lerp(top,finish,ratio)
           const across=T.MathUtils.lerp(near,far,ratio)
-          box(across,(high+base)/2,station,outward/segments+.002,high-base,1.06,panel%4===0?0x868980:concrete)
+          const width=outward/segments+.002
+          rake.setPosition(across,(high+base)/2,-station)
+          transform.copy(rake).scale(scale.set(width,high-base,1.06)).premultiply(frame)
+          batch.append(transform,panel%4===0?0x868980:concrete)
           if(panel%4===1){
             box(across,(high+base)/2,station-end*.56,.084,high-base,.083,steel)
             box(across,high-.49,station-end*.62,.234,.223,.065,slate)
@@ -1481,10 +1743,38 @@ export function landmarks(scene,path,settings={}){
         beam([near,top-.24,station-end*.571],[far,finish-.24,station-end*.571],.074,steel)
       }
     }
-    if(settings.race){
-      box(deck+.27,-1.05,0,.134,2.34,half*2+.714,0x5a1831)
-      for(const shift of [-18.9,0,18.9])sign(deck+.35,-1.05,shift,18.9,2.34,'SUZUKA CIRCUIT','#5a1831','#fff7eb',Math.PI/2)
+    // Cable runs and luminaires follow the upper deck's grade.
+    for(const side of sides){
+      const run=side*(deck-.48)*.375
+      for(const dx of [-.18,.18])box(run+dx,-1.97,0,.058,.154,half*2,plate)
+      box(run,-2.034,0,.416,.056,half*2,coal)
+      for(let bay=-7;bay<=7;bay++){
+        const along=bay*span
+        box(run,-1.966,along,(deck-.48)*.25,.083,.1,steel)
+        if(bay%2!==0)continue
+        box(run,-2.148,along,.577,.172,1.741,coal)
+        box(run,-2.254,along,.461,.062,1.589,0xffedbf)
+        if(detail)for(const dz of [-.683,0,.683])box(run,-2.29,along+dz,.534,.026,.041,steel)
+      }
+      for(const end of sides){
+        const x=side*(deck-.48)*.75,z=end*(half-1.39)
+        box(x,-4.18,z,.753,1.38,.196,coal)
+        for(let band=0;band<4;band++)box(x,-4.608+band*.289,z-end*.108,.672,.133,.039,0xf2bc42,side*.257)
+      }
     }
+    if(settings.race){
+      const panelWidth=17.6,fascia=panelWidth*3
+      box(deck+.27,-1.05,0,.134,2.34,fascia,0x5a1831)
+      for(const shift of [-panelWidth,0,panelWidth])sign(deck+.35,-1.05,shift,panelWidth,2.34,'SUZUKA CIRCUIT','#5a1831','#fff7eb',Math.PI/2)
+      box(deck+.26,-2.272,0,.226,.113,fascia+.08,plate)
+      for(let row=0;row<=bays;row+=detail?1:2){
+        const along=(row/bays-.5)*(fascia-.6)
+        box(deck-.106,-2.212,along,.746,.14,.176,green)
+        if(detail)beam([deck-.48,-1.57,along],[deck+.17,-2.17,along],.11,plate)
+      }
+      for(const side of sides)box(deck+.258,-1.093,side*(fascia/2+.028),.228,2.45,.06,steel)
+    }
+    registerBridgeMesh(path,flush())
   }
   function arch(){
     const span=site(759)+2.9
@@ -1512,8 +1802,9 @@ export function landmarks(scene,path,settings={}){
     }
     const shell=new T.BufferGeometry()
     shell.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
-    shell.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+    shell.setAttribute('color',packedColors(colors))
     shell.setIndex(faces);shell.computeVertexNormals()
+    packNormals(shell)
     const skin=new T.Mesh(shell,new T.MeshStandardMaterial({vertexColors:true,roughness:.83,side:T.DoubleSide}))
     skin.applyMatrix4(frame);skin.receiveShadow=true;skin.castShadow=detail;scene.add(skin)
     for(let index=0;index<48;index++){
@@ -1619,7 +1910,17 @@ export function landmarks(scene,path,settings={}){
     const boundary=site(spot,0,0,true)
     if(track.id==='IT')return monzaPanel(sample(spot),sample(spot-60),side,name)
     const edge=side*(boundary+1.66)
-    for(const wing of sides)box(edge+wing*1.12,2.66,0,0.108,6.4,0.112,steel)
+    for(const wing of sides){
+      const support=edge+wing*1.12
+      box(support,2.66,.134,.108,6.4,.112,steel)
+      if(detail){
+        box(support,5.868,.134,.134,.044,.139,slate)
+        box(support,.053,.134,.38,1.13,.39,stone)
+        box(support,.645,.134,.266,.052,.29,slate)
+        for(const up of [4.606,5.254])box(support,up,.17,.159,.114,.118,slate)
+      }
+    }
+    if(detail)for(const up of [4.606,5.254])box(edge,up,.11,3.26,.071,.061,steel)
     box(edge,4.93,0,3.51,1.07,0.18,white)
     sign(edge,4.93,-0.106,3.38,0.98,name,'#192d2a')
   }
@@ -1629,9 +1930,11 @@ export function landmarks(scene,path,settings={}){
     frame.makeRotationY(Math.atan2(approach.x-east,approach.z-south))
     frame.setPosition(east,point.y,south)
     const support=side*3.669,level=lesmo?7.65:7.216
-    monzaBases.push({orientation:frame.clone(),support,level,first:transforms.length})
+    monzaBases.push({orientation:frame.clone(),support,level,first:batch.count})
     monzaPost(support,level,.172,-.527)
-    for(const up of [level-.492,level+.513])box(side*.574,up,0,6.388,.167,.152,steel)
+    const lower=level-.492,upper=level+.513,tip=-side*2.562
+    for(const up of [lower,upper])box(side*.574,up,0,6.388,.167,.198,steel)
+    box(tip,(lower+upper)/2,0,.112,upper-lower,.128,slate)
     beam([support,4.43,0],[side*.856,level-.492,0],.158,steel)
     const width=lesmo?5.427:4.924,height=lesmo?1.388:1.367
     box(0,level,-.187,width,height,.198,white)
@@ -1639,11 +1942,11 @@ export function landmarks(scene,path,settings={}){
     for(const [stripe,tint] of italian.entries())box((stripe-1)*width/3,level-height*.5-.068,-.191,width/3,.136,.167,tint)
     if(detail){
       for(const wing of sides){
-        for(const up of [level-.491,level+.513])box(wing*2.269,up,-.107,.135,.189,.118,slate)
+        for(const up of [lower,upper])box(wing*2.269,up,-.107,.135,.189,.118,slate)
       }
       for(let section=0;section<7;section++){
-        const across=side*(3.652-.875*section),rise=section%2?.48:-.48
-        beam([across,level+rise,0],[across-side*.875,level-rise,0],.081,steel)
+        const start=T.MathUtils.lerp(support,tip,section/7),end=T.MathUtils.lerp(support,tip,(section+1)/7)
+        beam([start,section%2?upper:lower,0],[end,section%2?lower:upper,0],.081,steel)
       }
     }
   }
@@ -1666,7 +1969,7 @@ export function landmarks(scene,path,settings={}){
         for(const ratio of [0,.5,1])box(T.MathUtils.lerp(start,finish,ratio),.292-.47*ratio,T.MathUtils.lerp(joint,tip,ratio),.071,.61,.071,steel)
       }
     }
-    const silhouette=transforms.length
+    const silhouette=batch.count
     if(detail)for(const side of sides){
       const exterior=side*(spread+1.22)
       for(const end of sides){
@@ -1723,7 +2026,7 @@ export function landmarks(scene,path,settings={}){
     box(edge,25.14,0,11.79,.32,13.87,red)
     box(edge,22.76,-6.13,9.96,1.88,.18,red)
     sign(edge,22.76,-6.25,9.81,1.81,'IMOLA','#b21d22')
-    flag(edge-3.4,25.22,0,italian)
+    flag(edge-3.4,25.22,0)
     for(const side of sides){
       box(edge+side*2.16,28.41,2,.16,6.45,.16,steel)
       for(let arm=0;arm<3;arm++)box(edge+side*2.16,30.15+arm*.44,2,1.69,.09,.08,white)
@@ -1802,8 +2105,8 @@ export function landmarks(scene,path,settings={}){
     const vertices=[],tones=[],faces=[],paint=new T.Color()
     function tip(base,tint,light){
       vertices.push(base[0],base[1],-base[2])
-      paint.set(tint).multiplyScalar(light)
-      tones.push(paint.r,paint.g,paint.b)
+      paint.set(tint).multiplyScalar(light*65535)
+      tones.push(Math.round(paint.r),Math.round(paint.g),Math.round(paint.b))
     }
     for(let index=0;index<count;index++){
       const theta=index*2*Math.PI/count
@@ -1860,8 +2163,9 @@ export function landmarks(scene,path,settings={}){
     }
     const palms=new T.BufferGeometry()
     palms.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
-    palms.setAttribute('color',new T.Float32BufferAttribute(tones,3))
+    palms.setAttribute('color',new T.Uint16BufferAttribute(tones,3,true))
     palms.setIndex(faces);palms.computeVertexNormals()
+    packNormals(palms)
     const mesh=new T.Mesh(palms,new T.MeshLambertMaterial({side:T.DoubleSide,vertexColors:true}))
     mesh.applyMatrix4(frame);mesh.castShadow=detail;mesh.receiveShadow=true
     scene.add(mesh)
@@ -1869,19 +2173,25 @@ export function landmarks(scene,path,settings={}){
   function galleryLighting(mesh,panels,lamps){
     mesh.name='monaco-tunnel-shell'
     if(!detail)return
-    const centers=new Float32Array(mesh.count*3)
-    for(const [index,kind,edge,up] of panels)centers.set([kind,edge,up],index*3)
+    // Keep the panel type exact and pack local distances in 1/512 metre units.
+    const centers=new Int16Array(mesh.count*3)
+    for(const [index,kind,edge,up] of panels){
+      centers[index*3]=kind
+      centers[index*3+1]=Math.round(edge*512)
+      centers[index*3+2]=Math.round(up*512)
+    }
     mesh.geometry=geometry.clone()
     mesh.geometry.setAttribute('galleryCenter',new T.InstancedBufferAttribute(centers,3))
     const finish=mesh.material=material.clone()
-    finish.customProgramCacheKey=()=>'monaco-gallery-light-v2'
+    finish.customProgramCacheKey=()=>'monaco-gallery-light-v3'
     finish.onBeforeCompile=shader=>{
       shader.uniforms.galleryLamp={value:new T.Vector3(lamps.edge,lamps.up,lamps.length*.5)}
       shader.vertexShader='attribute vec3 galleryCenter; varying vec4 galleryPanel;\n'+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
         vec3 extent=vec3(length(instanceMatrix[0].xyz),length(instanceMatrix[1].xyz),length(instanceMatrix[2].xyz));
         float kind=galleryCenter.x;
         if(kind==2.0?normal.y>-.9:normal.x*galleryCenter.y>=0.0)kind=0.0;
-        galleryPanel=vec4(position.z*extent.z,galleryCenter.z+position.y*extent.y,kind,galleryCenter.y+position.x*extent.x);`)
+        vec2 center=galleryCenter.yz/512.0;
+        galleryPanel=vec4(position.z*extent.z,center.y+position.y*extent.y,kind,center.x+position.x*extent.x);`)
       shader.fragmentShader=`varying vec4 galleryPanel;
         uniform vec3 galleryLamp;
         float galleryStrip(float along,float distanceSq,float incidence){
@@ -1924,44 +2234,47 @@ export function landmarks(scene,path,settings={}){
   }
   function tunnel(){
     hotelIsland()
-    const strips=[],tilt=new T.Matrix4(),panels=[],lamps={edge:4.71,up:7.07,length:4.7}
-    const altitude=station=>{
-      const sample=station/step,index=Math.floor(sample)
-      return T.MathUtils.lerp(get(index).y,get(index+1).y,sample-index)
-    }
-    for(let index=0;index<40;index++){
+    const sections=40,tilt=new T.Matrix4(),panels=[],lamps={edge:4.71,up:7.07,length:4.7}
+    const luminaires=new T.InstancedMesh(geometry,new T.MeshBasicMaterial({color:0xfff4d7,toneMapped:false}),sections*2)
+    let strip=0
+    for(let index=0;index<sections;index++){
       const station=1578+index*6,wall=site(station,0,0,index>0,true)-0.92
       const entry=altitude(station-3),exit=altitude(station+3)
       const slope=(exit-entry)/6,pitch=Math.atan(slope),lengthScale=Math.hypot(1,slope)
       frame.elements[13]=(entry+exit)*.5
       tilt.makeRotationX(pitch)
       function span(edge,up,width,height,depth,tint,kind=0){
-        if(detail&&kind)panels.push([transforms.length,kind,edge,up])
+        if(detail&&kind)panels.push([batch.count,kind,edge,up])
         box(edge,up,0,width,height,depth*lengthScale,tint,0,0,pitch)
       }
       span(0,8.41,wall*2+2.32,1.34,6.45,0x666567,2)
       span(0,9.17,wall*2+2.47,0.21,6.44,stone)
       span(wall,3.31,1.11,9.25,6.48,0x777878,1)
-      if(detail)panels.push([transforms.length,3,-wall,3.57])
+      if(detail)panels.push([batch.count,3,-wall,3.57])
       box(-wall,3.57,0,1.18,9.09,1.15,0xc5c2b9)
       for(const side of sides){
         span(side*wall,1.22,1.29,0.56,6.54,index%3?white:red,4)
         span(side*wall,6.7,1.31,2.23,6.49,0xafafad)
-        span(side*(wall-0.72),2.15,0.13,0.23,6.49,0xd35b3f)
-        span(side*4.71,7.29,0.46,0.19,6.5,slate)
-        const light=frame.clone().multiply(new T.Matrix4().makeTranslation(side*lamps.edge,lamps.up,0))
-        light.multiply(tilt).scale(scale.set(0.37,0.25,lamps.length*lengthScale))
-        strips.push(light)
+        // Keep the visible faces fixed while bedding the service trunking
+        // into the solid wall and the piers along the open gallery.
+        span(side*(wall-.655),2.15,.26,.23,6.49,0xd35b3f)
+        span(side*lamps.edge,7.29,.46,.198,6.5,slate)
+        transform.makeTranslation(side*lamps.edge,lamps.up,0).premultiply(frame)
+        transform.multiply(tilt).scale(scale.set(0.37,0.25,lamps.length*lengthScale))
+        luminaires.setMatrixAt(strip++,transform)
         if(detail){
-          span(side*(wall-0.74),6.03,0.14,0.56,6.5,0x4e5254)
+          span(side*(wall-.71),6.03,.20,.56,6.5,0x4e5254)
           beam([side*(wall-2),7.67,0],[side*(wall-0.51),5.73,0],0.45,0xbdbdb3)
-          span(side*(wall-1.09),7.17,.17,.19,6.46,steel)
+          const conduit=T.MathUtils.lerp(2,.51,(7.67-7.17)/(7.67-5.73))
+          span(side*(wall-conduit),7.17,.17,.19,6.46,steel)
           for(const forward of [-1.74,1.74])box(side*4.71,7.52+forward*slope,forward,.08,.46,.09,stone)
           for(let strip=-2;strip<=2;strip++)box(side*4.71,6.933+strip*.9*slope,strip*.9,.36,.025,.04,steel,0,0,pitch)
           if(index%4===0)box(side*(wall-.71),4.21,0,.18,.81,.18,0xd89c55)
         }
       }
-      box(0,7.53,0,wall*2,0.24,0.35,0x393d3e)
+      // The low tier omits the thin hangers. The cross member must still
+      // meet the slab and both lamp housings along the curved approach.
+      box(0,7.56,0,wall*2,.39,.35,0x393d3e)
       if(detail){
         for(const height of [2.46,3.15,3.84,4.53,5.22])span(wall-0.568,height,0.044,0.045,6.42,0x585b5d)
         box(wall-0.59,3.55-2.9*slope,-2.9,0.081,4.11,0.082,0x555758)
@@ -1991,13 +2304,11 @@ export function landmarks(scene,path,settings={}){
       if(index%6===5)sign(wall-0.71,4.58,0,2.63,1.15,'SORTIE   ↗','#07724d','#ffffff',-Math.PI/2)
     }
     galleryLighting(flush(),panels,lamps)
-    const luminaires=new T.InstancedMesh(geometry,new T.MeshBasicMaterial({color:0xfff4d7,toneMapped:false}),strips.length)
-    strips.forEach((matrix,index)=>luminaires.setMatrixAt(index,matrix))
     luminaires.name='monaco-tunnel-lamps'
     scene.add(luminaires)
     const first=Math.floor(1568/step),last=Math.ceil(1822/step),divisions=detail?3:2
     const rows=(last-first)*divisions+1,columns=13
-    const paving=new Float32Array(rows*columns*3),tones=new Float32Array(rows*columns*4)
+    const paving=new Float32Array(rows*columns*3),tones=new Uint16Array(rows*columns*4)
     const faces=new Uint16Array((rows-1)*(columns-1)*6)
     let cursor=0
     for(let row=0;row<rows;row++){
@@ -2017,10 +2328,10 @@ export function landmarks(scene,path,settings={}){
         paving[vertex*3]=mix(from.x,to.x)+mix(from.rx,to.rx)*edge
         paving[vertex*3+1]=mix(from.y,to.y)-mix(from.bank,to.bank)*edge+.018
         paving[vertex*3+2]=mix(from.z,to.z)+mix(from.rz,to.rz)*edge
-        tones[vertex*4]=.018+light*.39+daylight*.025
-        tones[vertex*4+1]=.022+light*.3+daylight*.052
-        tones[vertex*4+2]=.033+light*.19+daylight*.08
-        tones[vertex*4+3]=shade*(.48-light-daylight+.125*contact)
+        tones[vertex*4]=Math.round((.018+light*.39+daylight*.025)*65535)
+        tones[vertex*4+1]=Math.round((.022+light*.3+daylight*.052)*65535)
+        tones[vertex*4+2]=Math.round((.033+light*.19+daylight*.08)*65535)
+        tones[vertex*4+3]=Math.round(shade*(.48-light-daylight+.125*contact)*65535)
         if(row&&column){
           const back=vertex-columns
           faces[cursor++]=back-1;faces[cursor++]=back;faces[cursor++]=vertex-1
@@ -2030,7 +2341,7 @@ export function landmarks(scene,path,settings={}){
     }
     const shadeGeometry=new T.BufferGeometry()
     shadeGeometry.setAttribute('position',new T.BufferAttribute(paving,3))
-    shadeGeometry.setAttribute('color',new T.BufferAttribute(tones,4))
+    shadeGeometry.setAttribute('color',new T.BufferAttribute(tones,4,true))
     shadeGeometry.setIndex(new T.BufferAttribute(faces,1))
     const shadeMaterial=new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide,transparent:true,depthWrite:false,
       blending:T.CustomBlending,blendSrc:T.SrcAlphaFactor,blendDst:T.OneMinusSrcAlphaFactor,
@@ -2045,18 +2356,36 @@ export function landmarks(scene,path,settings={}){
   function wing(){
     const span=site(0),front=span+8.41,back=span+29.75
     const vertices=[],colors=[],shades=[0xa7b6c1,0xd5dde0,0xc4cfd4,0xbccad0].map(value=>new T.Color(value))
-    function face(first,second,third,shade){
-      for(const [edge,up,forward] of [first,second,third]){
+    function vertex([edge,up,forward],shade){
         position.set(edge,up,-forward).applyMatrix4(frame)
         vertices.push(position.x,position.y,position.z)
         colors.push(shade.r,shade.g,shade.b)
+    }
+    function face(first,second,third,shade){
+      vertex(first,shade);vertex(second,shade);vertex(third,shade)
+    }
+    function panel(a,b,c,d,low,high=low){
+      vertex(a,low);vertex(b,low);vertex(c,high)
+      vertex(c,high);vertex(b,low);vertex(d,high)
+    }
+    // The local building remains visible while the HD trim is streaming.
+    // Set the glass behind that model's reveals and leave its central sign clear.
+    const sill=new T.Color(0x253b4b),lintel=new T.Color(0x1e3546),trim=new T.Color(0x8c9da7)
+    const reflections=[0x7896a9,0x607f94,0x57768d,0x6d889b].map(tone=>new T.Color(tone))
+    function glazing(forward,lift,bay){
+      for(let k=0;k<6;k++){
+        const station=forward-5+k*2
+        if(Math.abs(station)<18)continue
+        const shade=reflections[(k+bay*3)%reflections.length]
+        const corner=(end,y)=>[front-.018,lift+y,station+end*.998]
+        const band=(bottom,top,low,high)=>panel(corner(1,bottom),corner(-1,bottom),corner(1,top),corner(-1,top),low,high)
+        band(11.975,13.72,sill,shade)
+        band(13.72,13.79,lintel,trim)
+        band(13.79,14.91,shade,lintel)
       }
     }
     const base=sample(0)
-    function rise(station){
-      const index=Math.floor(station/step)
-      return T.MathUtils.lerp(get(index).y,get(index+1).y,station/step-index)-base.y
-    }
+    const rise=station=>altitude(station)-base.y
     const interpolate=(start,end,ratio)=>start.map((value,index)=>T.MathUtils.lerp(value,end[index],ratio))
     function section(index){
       const forward=index*12-180,phase=index/30
@@ -2065,14 +2394,64 @@ export function landmarks(scene,path,settings={}){
       const lip=16.27+Math.cos(phase*5.62)*.68+fold*2.84
       return [[front-2.62-fold*3.72,lip+lift,forward],[front+4.72+phase*6.8,crest+lift,forward],[back+1.18,15.48+lift,forward]]
     }
+    const lower=([east,height,along])=>[east,height-.62,along]
+    function roofFrame(profile){
+      const forward=profile[0][2],lift=rise(forward)
+      for(let panel=0;panel<2;panel++)beam(profile[panel],profile[panel+1],.21,white)
+      beam(profile[0],lower(profile[0]),.24,white)
+      beam([front,11.84+lift,forward],profile[0],.25,white)
+      beam([front,15.12+lift,forward],profile[1],.22,steel)
+      beam([back,15.12+lift,forward],profile[1],.18,steel)
+      if(Math.abs(forward)!==180)return
+      for(let panel=0;panel<2;panel++){
+        const start=profile[panel],end=profile[panel+1]
+        face(start,lower(start),end,shades[3])
+        face(lower(start),lower(end),end,shades[3])
+        beam(lower(start),lower(end),.15,white)
+      }
+      for(const point of [profile[1],profile[2]])beam(point,lower(point),.16,white)
+      box(front-.13,13.44+lift,forward,.16,3.04,.118,steel)
+      // The end windows follow the folded soffit. At Abbey the shallower
+      // pitch runs through the sill, so clip the last pane to a triangle.
+      const end=Math.sign(forward),base=15.17+lift,plane=forward-end*.0565
+      for(let span=0;span<2;span++){
+        const a=profile[span],b=profile[span+1]
+        const from=Math.max(a[0],front),to=Math.min(b[0],back)
+        const cells=Math.ceil((to-from)/1.44),width=(to-from)/cells
+        const fall=(b[1]-a[1])/(b[0]-a[0])
+        const soffit=x=>a[1]+(x-a[0])*fall-.67
+        for(let cell=0;cell<cells;cell++){
+          let x0=from+cell*width,x1=x0+width,left=soffit(x0),right=soffit(x1)
+          if(Math.max(left,right)<=base)continue
+          if(left<base){x0+=(base-left)/fall;left=base}
+          if(right<base){x1+=(base-right)/fall;right=base}
+          const shade=reflections[cell%3===0?2:1]
+          if(left>base){
+            vertex([x0,base,plane],sill);vertex([x1,base,plane],sill);vertex([x0,left,plane],shade)
+            box(x0,(base+left)/2,forward,.079,left-base,.141,steel)
+          }
+          if(right>base){
+            vertex([x0,left,plane],shade);vertex([x1,base,plane],sill);vertex([x1,right,plane],shade)
+          }
+          if(detail)for(let up=base+1.22;up<Math.min(left,right);up+=1.22){
+            box((x0+x1)/2,up,forward,x1-x0,.061,.119,steel)
+          }
+        }
+        beam([from,soffit(from),forward],[to,soffit(to),forward],.135,white)
+      }
+      for(const [i,paint] of [0x203559,white,0xb52b35].entries()){
+        box((front+back)/2,lift+11.69-i*.126,forward+end*.132,back-front,.127,.139,paint)
+      }
+    }
+    let first=section(0)
+    roofFrame(first)
     for(let bay=0;bay<30;bay++){
       const forward=bay*12-174
-      const lift=rise(forward),first=section(bay),last=section(bay+1)
+      const lift=rise(forward),last=section(bay+1)
+      roofFrame(last)
       for(let panel=0;panel<2;panel++){
         face(first[panel],last[panel],first[panel+1],shades[panel*2])
         face(last[panel],last[panel+1],first[panel+1],shades[panel*2+1])
-        beam(first[panel],first[panel+1],.21,white)
-        if(bay===29)beam(last[panel],last[panel+1],.21,white)
         if(detail)for(let seam=1;seam<6;seam++){
           const weight=seam/6
           const joint=interpolate(last[panel],first[panel+1],weight)
@@ -2081,29 +2460,46 @@ export function landmarks(scene,path,settings={}){
         }
       }
       for(let seam=0;seam<3;seam++)beam(first[seam],last[seam],seam===0?.41:.23,white)
-      const lower=([east,height,along])=>[east,height-.62,along]
+      // Fold the leading edge back to the roof, following its varying camber.
+      // This closes the long open strip behind the triangular fascia braces.
+      const recess=([east,height,along])=>[east+.16,height,along]
+      panel(recess(lower(first[0])),recess(lower(last[0])),recess(first[0]),recess(last[0]),sill,trim)
       beam(lower(first[0]),lower(last[0]),.23,0x182e4c,.52)
-      beam(first[0],lower(first[0]),.24,white)
       for(let brace=0;brace<6;brace++){
         const inner=interpolate(first[0],last[0],brace/6),outer=interpolate(first[0],last[0],(brace+1)/6)
         beam(brace%2?inner:lower(inner),brace%2?lower(outer):outer,.096,white)
       }
       box((front+back)/2,13.42+lift,forward,back-front,3.31,12.03,0x304d5e)
       for(const level of [11.84,15.04])box((front+back)/2,lift+level,forward,back-front+.65,.28,12.04,white)
-      for(let mullion=-3;mullion<3;mullion++)box(front-.13,13.44+lift,forward+mullion*2,.16,3.04,.118,steel)
-      beam([front,11.84+lift,forward-6],first[0],.25,white)
-      beam([front,15.12+lift,forward-6],first[1],.22,steel)
-      beam([back,15.12+lift,forward-6],first[1],.18,steel)
-      if(detail)for(const along of [-4,0,4])box(front-.38,14.89+lift,forward+along,.08,.093,3.75,0xd2e4ec)
+      for(let mullion=bay===0?-2:-3;mullion<3;mullion++)box(front-.13,13.44+lift,forward+mullion*2,.16,3.04,.118,steel)
+      if(detail)glazing(forward,lift,bay)
+        if(bay%3===1){
+          const lip=interpolate(first[0],last[0],.5)
+          const arm=lip[0]+.71
+          beam([arm,lip[1]-.36,forward],[arm,lip[1]-1.22,forward],.088,steel)
+          beam([arm,lip[1]-1.12,forward],[front,15.11+lift,forward],.069,steel)
+          box(arm,lip[1]-1.29,forward,.59,.226,2.24,slate)
+          for(const side of sides){
+            box(arm-.227,lip[1]-1.395,forward+side*.544,.204,.143,1.008,0xe0edf0,.417)
+            if(detail)box(arm,lip[1]-1.294,forward+side*1.131,.627,.259,.076,steel)
+          }
+        }
+      first=last
     }
     const shell=new T.BufferGeometry()
     shell.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
     shell.setAttribute('color',new T.Float32BufferAttribute(colors,3))
     shell.computeVertexNormals()
     const roof=new T.Mesh(shell,new T.MeshStandardMaterial({side:T.DoubleSide,vertexColors:true,roughness:.48,metalness:.32}))
+    roof.name='silverstone-wing-shell'
+    roof.userData.photoArchitecture=true
     roof.castShadow=roof.receiveShadow=true
     scene.add(roof)
+    box(front-.25,13.4,0,.226,2.63,34.85,steel)
     sign(front-.38,13.4,0,34.6,2.45,'SILVERSTONE  WING','#1b2c42','#ffffff',-Math.PI/2)
+    const frameMesh=flush()
+    frameMesh.name='silverstone-wing-frame'
+    frameMesh.userData.photoArchitecture=true
     footbridge(1430,'SILVERSTONE    /    WELLINGTON')
     roadside(2980,-1,'COPSE')
     roadside(3440,1,'MAGGOTTS')
@@ -2198,7 +2594,10 @@ export function landmarks(scene,path,settings={}){
         }
       }
     }
-    const tubeSegments=detail?24:12,vertices=[],faces=[],rings=detail?8:5
+    const tubeSegments=detail?24:12,rings=detail?8:5
+    const pointsPerTube=(tubeSegments+1)*(rings+1),indicesPerTube=tubeSegments*rings*6
+    const vertices=new Float32Array(rays*pointsPerTube*3),normals=new Int16Array(vertices.length)
+    const faces=new Uint16Array(rays*indicesPerTube)
     for(let index=0;index<rays;index++){
       const offset=index/(rays-1)-0.5
       const path=new T.CatmullRomCurve3([
@@ -2210,15 +2609,19 @@ export function landmarks(scene,path,settings={}){
         new T.Vector3(offset*8,63,-4.55),new T.Vector3(offset*9.4,72,-3.34),
         new T.Vector3(offset*12,top-.17,2.3),new T.Vector3(offset*16,top-.69,10.46)
       ])
-      const mesh=new T.TubeGeometry(path,tubeSegments,radius,rings,false)
-      const first=vertices.length/3
-      vertices.push(...mesh.attributes.position.array)
-      for(const vertex of mesh.index.array)faces.push(first+vertex)
-      mesh.dispose()
+      const tube=new T.TubeGeometry(path,tubeSegments,radius,rings,false)
+      const first=index*pointsPerTube,start=index*indicesPerTube
+      vertices.set(tube.attributes.position.array,first*3)
+      // TubeGeometry shares the radial normal across both ends of each ring.
+      const radial=tube.attributes.normal.array
+      for(let component=0;component<radial.length;component++)normals[first*3+component]=Math.round(radial[component]*32767)
+      for(let corner=0;corner<indicesPerTube;corner++)faces[start+corner]=first+tube.index.array[corner]
+      tube.dispose()
     }
     const ribbons=new T.BufferGeometry()
-    ribbons.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
-    ribbons.setIndex(faces);ribbons.computeVertexNormals()
+    ribbons.setAttribute('position',new T.BufferAttribute(vertices,3))
+    ribbons.setAttribute('normal',new T.BufferAttribute(normals,3,true))
+    ribbons.setIndex(new T.BufferAttribute(faces,1))
     const canopy=new T.Mesh(ribbons,new T.MeshStandardMaterial({color:0xdf212b,roughness:.38,metalness:.23}))
     canopy.applyMatrix4(frame);canopy.castShadow=detail;canopy.receiveShadow=true;scene.add(canopy)
     if(clearance){
@@ -2284,21 +2687,23 @@ export function landmarks(scene,path,settings={}){
     const glazing=new T.MeshStandardMaterial({color:0x527d91,metalness:.38,roughness:settings.wet?.165:.24,envMapIntensity:.94})
     const windows=new T.InstancedMesh(geometry,glazing,sides*8)
     const lights=new T.InstancedMesh(geometry,new T.MeshBasicMaterial({color:0xffe7bd}),sides*8)
-    const random=generator(3221)
+    const random=generator(3221),shade=new T.Color(),axisY=new T.Vector3(0,1,0)
+    const panelWidth=2*Math.tan(Math.PI/sides)
     for(let floor=0;floor<8;floor++){
       const radius=8.88+floor*0.29,up=4.7*floor
       for(let segment=0;segment<sides;segment++){
-        const sector=segment*2*Math.PI/sides,span=2*radius*Math.tan(Math.PI/sides)
-        const shell=(size,low,high,depth,tint)=>box(Math.sin(sector)*size,low,-Math.cos(sector)*size,span*size/radius+.04,high,depth,tint,0,sector)
+        const sector=segment*2*Math.PI/sides,span=radius*panelWidth
         const pane=floor*sides+segment
         const sin=Math.sin(sector),cos=Math.cos(sector)
-        rotation.setFromAxisAngle(position.set(0,1,0),sector)
+        // Meet at the outer corners, including the thick balcony slabs.
+        const shell=(size,low,high,depth,tint)=>box(sin*size,low,-cos*size,(size+depth*.5)*panelWidth+.008,high,depth,tint,0,sector)
+        rotation.setFromAxisAngle(axisY,sector)
         transform.compose(position.set(sin*(radius+.52),up,cos*(radius+.52)),rotation,scale.set(span*(1+.62/radius)+.032,4.78,.128))
         windows.setMatrixAt(pane,transform.premultiply(frame))
-        windows.setColorAt(pane,new T.Color().setScalar(.62+.41*random()))
+        windows.setColorAt(pane,shade.setScalar(.62+.41*random()))
         transform.compose(position.set(sin*(radius+1.29),up+.87,cos*(radius+1.29)),rotation,scale.set(span*.93,.074,.052))
         lights.setMatrixAt(pane,transform.premultiply(frame))
-        lights.setColorAt(pane,new T.Color().setScalar(floor===7||floor===0?.92:.42))
+        lights.setColorAt(pane,shade.setScalar(floor===7||floor===0?.92:.42))
         shell(radius+0.43,up+1.58,1.75,1.68,0xe0d9c8)
         shell(radius+0.44,up+2.41,0.18,1.75,red)
         if(detail){
@@ -2505,43 +2910,55 @@ export function landmarks(scene,path,settings={}){
     ])
     loop.arcLengthDivisions=720
     const segments=Math.ceil(loop.getLength()/stride),upAxis=new T.Vector3(0,1,0)
-    let previous
+    const along=new T.Vector3(),normal=new T.Vector3(),offset=new T.Vector3(),base=new T.Vector3()
+    const center=new T.Vector3(),tangent=new T.Vector3(),joint=new T.Vector3()
+    const railSection=()=>({from:[0,0,0],to:[0,0,0],spine:[0,0,0]})
+    let previous=railSection(),current=railSection()
     for(let section=0;section<=segments;section++){
-      const fraction=section/segments,center=loop.getPointAt(fraction),tangent=loop.getTangentAt(fraction)
-      const along=upAxis.clone().cross(tangent).normalize(),normal=tangent.clone().cross(along)
+      const fraction=section/segments
+      loop.getPointAt(fraction,center)
+      loop.getTangentAt(fraction,tangent)
+      along.crossVectors(upAxis,tangent).normalize()
+      normal.crossVectors(tangent,along)
       const bank=Math.PI*.39*T.MathUtils.smoothstep(center.z,243,292)
       along.applyAxisAngle(tangent,bank);normal.applyAxisAngle(tangent,bank)
-      const from=center.clone().addScaledVector(along,-.67),to=center.clone().addScaledVector(along,.67)
-      const spine=center.clone().addScaledVector(normal,-.74)
-      if(previous){
-        beam(previous.from,from.toArray(),.114,pearl)
-        beam(previous.to,to.toArray(),.114,pearl)
-        beam(previous.spine,spine.toArray(),.286,garnet)
+      const {from,to,spine}=current
+      joint.copy(center).addScaledVector(along,-.67).toArray(from)
+      joint.copy(center).addScaledVector(along,.67).toArray(to)
+      joint.copy(center).addScaledVector(normal,-.74).toArray(spine)
+      if(section){
+        beam(previous.from,from,.114,pearl)
+        beam(previous.to,to,.114,pearl)
+        beam(previous.spine,spine,.286,garnet)
       }
       if(detail||section%2===0){
-        beam(from.toArray(),to.toArray(),.132,garnet)
-        for(const seat of [from,to])beam(spine.toArray(),seat.toArray(),.146,garnet)
+        beam(from,to,.132,garnet)
+        beam(spine,from,.146,garnet)
+        beam(spine,to,.146,garnet)
       }
       if(section%(detail?6:3)===0){
         const low=sample(center.z).y-sample(0).y-2.4
-        const reach=spine.y-low
+        const reach=joint.y-low
         if(reach>14){
-          const offset=along.clone().setY(0).normalize().multiplyScalar(reach*.21)
+          offset.copy(along).setY(0).normalize().multiplyScalar(reach*.21)
           for(const side of sides){
-            const base=spine.clone().addScaledVector(offset,side).setY(low)
-            beam(base.toArray(),spine.toArray(),.53,steel)
+            base.copy(joint).addScaledVector(offset,side).setY(low)
+            beam(base.toArray(),spine,.53,steel)
             box(base.x,low+1.33,base.z,1.69,3.39,1.68,stone)
           }
         }else{
-          box(spine.x,low+reach*.5,spine.z,.47,reach,.47,steel)
-          box(spine.x,low+1.33,spine.z,1.35,3.27,1.35,stone)
+          box(joint.x,low+reach*.5,joint.z,.47,reach,.47,steel)
+          box(joint.x,low+1.33,joint.z,1.35,3.27,1.35,stone)
         }
       }
-      previous={from:from.toArray(),to:to.toArray(),spine:spine.toArray()}
+      const reuse=previous
+      previous=current
+      current=reuse
     }
     box(edge-4,6.11,-236,15.61,16.36,31.25,0x38424c)
     box(edge-4,14.49,-236,16.61,.41,31.95,pearl)
     box(edge-4,13.96,-236,16.54,.52,31.77,garnet)
+    box(edge+3.833,10.27,-236,.091,3.72,26.38,steel)
     sign(edge+3.89,10.27,-236,26.14,3.53,'RING°RACER','#303f4a','#f7f8ee',Math.PI/2)
   }
   function nurburg(){
@@ -2604,7 +3021,14 @@ export function landmarks(scene,path,settings={}){
       tower(-27,side*18,4.11,13.61-side*2.12,true)
     }
     tower(6,-1.4,5.64,25.4,false)
-    flag(6,crest+25.1,-1.4,[0x17171a,red,0xf2c332])
+    const platform=new T.CylinderGeometry(5.51,5.51,.38,detail?27:16)
+    platform.translate(6,crest+25.12,1.4)
+    const lookout=new T.Mesh(platform,material)
+    lookout.applyMatrix4(frame)
+    lookout.receiveShadow=true
+    scene.add(lookout)
+    box(6,crest+25.39,-1.4,.49,.19,.49,slate)
+    flag(6,crest+25.1,-1.4)
     flush()
   }
   function sheares(){
@@ -2623,7 +3047,7 @@ export function landmarks(scene,path,settings={}){
         if(detail)box(0,deck-.43,center+flank*7.5,length,.15,.13,steel)
       }
       for(const rise of [1.24,1.57])box(0,deck+rise,outside,length,.069,.064,rail)
-      for(let post=-half;post<=half;post+=2.52)box(post,deck+1.29,outside,.09,.68,.071,steel)
+      for(let post=-50;post<=50;post++)box(post*half/50,deck+1.29,outside,.09,.68,.071,steel)
       for(let lane=-1;lane<=1;lane++){
         for(let edge=-half+2.7;edge<half;edge+=6)box(edge,deck+.307,center+lane*3.52,2.63,.019,.125,white)
       }
@@ -2704,6 +3128,7 @@ export function landmarks(scene,path,settings={}){
         const start=2*rib/arches-1,end=2*(rib+1)/arches-1
         const left=outline(side,start),right=outline(side,end)
         beam(left,right,.72,enamel,.94)
+        if(detail)for(const shift of sides)beam([offset-side*.435,left[1]+shift*.312,left[2]],[offset-side*.435,right[1]+shift*.312,right[2]],.079,white)
         if(!rib)continue
         const low=[offset,1.52,left[2]]
         beam(low,left,.24,enamel)
@@ -2713,7 +3138,6 @@ export function landmarks(scene,path,settings={}){
           box(offset,left[1],left[2],.89,.78,.53,joint)
           for(const end of sides)box(offset+end*.47,left[1],left[2],.1,.68,.46,enamel)
           for(const shift of sides)for(const rise of [-.224,0,.224])box(offset-side*.537,left[1]+rise,left[2]+shift*.143,.056,.071,.071,steel)
-          for(const shift of sides)beam([offset-side*.435,left[1]+shift*.312,left[2]],[offset-side*.435,right[1]+shift*.312,right[2]],.079,white)
         }
       }
       for(const end of sides)portal(side,end)
@@ -2728,6 +3152,7 @@ export function landmarks(scene,path,settings={}){
         if(rib!==spans)beam(outline(side,phase),outline(-side,phase+1.25/spans),.116,joint)
       }
     }
+    box(0,7.056,-19.552,6.24,1.01,.157,enamel)
     sign(0,7.056,-19.65,6.1,.88,'ANDERSON  BRIDGE','#283835','#fffcde')
     roadside(2944,1,'FULLERTON')
   }
@@ -2759,27 +3184,53 @@ export function landmarks(scene,path,settings={}){
     }
     for(let index=-4;index<=4;index++)box(0,8.4,index*1.36,edge*2,.17,.25,steel)
     const segments=detail?148:74,facets=detail?75:39
-    const shell=(station,rib)=>{
+    const arches=Array.from({length:segments+1},(_,station)=>{
       const local=2*station/segments-1,extent=Math.abs(local)*108.5
       const wing=T.MathUtils.smoothstep(extent,1,25)*(1-T.MathUtils.smoothstep(extent,65,114))
-      const theta=Math.PI*rib/facets,flare=1-.31*Math.abs(local)**7
-      const height=8+flare*(12.5+26.5*wing+3.1*local)*Math.max(0,Math.sin(theta))**.77
-      const depth=flare*(14+21*wing+4*local**2)*Math.cos(theta)+local*4
-      return [local*108.5,height,depth]
+      const flare=1-.31*Math.abs(local)**7
+      return {east:local*108.5,rise:flare*(12.5+26.5*wing+3.1*local),depth:flare*(14+21*wing+4*local**2),shift:local*4}
+    })
+    const ribs=Array.from({length:facets+1},(_,rib)=>{
+      const theta=Math.PI*rib/facets
+      return {lift:Math.max(0,Math.sin(theta))**.77,along:Math.cos(theta)}
+    })
+    const shell=(station,rib)=>{
+      const arch=arches[station],section=ribs[rib]
+      return [arch.east,8+arch.rise*section.lift,arch.depth*section.along+arch.shift]
     }
-    const vertices=[],coords=[],indices=[],phases=[]
-    for(let station=1;station<segments;station++){
-      for(let rib=1;rib<facets;rib++){
-        if((station+rib)%2)continue
-        if((rib===1||rib===facets-1)&&station>=segments/2-(detail?25:12)&&station<segments/2+(detail?25:12))continue
-        const first=vertices.length/3,phase=station*.106+rib*.055+random()*.13
-        for(const [along,across] of [[-1,0],[0,1],[1,0],[0,-1]]){
-          const [east,up,forward]=shell(station+along,rib+across)
-          vertices.push(east,up,-forward)
-          coords.push(along,across)
-          phases.push(phase)
+    // Each alternating row has at most this many full diamonds before clipping.
+    const capacity=(segments+1)*Math.ceil((facets+1)/2)
+    const vertices=new Float32Array(capacity*12),coords=new Int8Array(capacity*8)
+    const indices=new Uint16Array(capacity*6),phases=new Uint16Array(capacity*4)
+    let vertexCount=0,indexCount=0
+    const diamond=[[-1,0],[0,1],[1,0],[0,-1]],opening=detail?25:12
+    function corner(station,rib,along,across,phase){
+      const arch=arches[station+along],section=ribs[rib+across]
+      vertices[vertexCount*3]=arch.east
+      vertices[vertexCount*3+1]=8+arch.rise*section.lift
+      vertices[vertexCount*3+2]=-arch.depth*section.along-arch.shift
+      coords[vertexCount*2]=along
+      coords[vertexCount*2+1]=across
+      phases[vertexCount++]=phase
+    }
+    for(let station=0;station<=segments;station++){
+      for(let rib=station%2;rib<=facets;rib+=2){
+        if((rib<=1||rib>=facets-1)&&station>=segments/2-opening&&station<segments/2+opening)continue
+        const rim=station===0||station===segments||rib===0||rib===facets
+        const first=vertexCount,phase=Math.round((station*.106+rib*.055+(rim?.065:random()*.13))*2048)
+        // Clip half diamonds against the end frames and quarter diamonds at the corners.
+        for(const [along,across] of diamond){
+          if(arches[station+along]&&ribs[rib+across])corner(station,rib,along,across,phase)
         }
-        indices.push(first,first+1,first+2,first+2,first+3,first)
+        if(vertexCount===first+2)corner(station,rib,0,0,phase)
+        indices[indexCount++]=first
+        indices[indexCount++]=first+1
+        indices[indexCount++]=first+2
+        if(!rim){
+          indices[indexCount++]=first+2
+          indices[indexCount++]=first+3
+          indices[indexCount++]=first
+        }
       }
     }
     for(const rim of [0,segments])for(let rib=0;rib<facets;rib++)beam(shell(rim,rib),shell(rim,rib+1),.45,white)
@@ -2795,18 +3246,19 @@ export function landmarks(scene,path,settings={}){
       }
     }
     const facade=new T.BufferGeometry()
-    facade.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
-    facade.setAttribute('diamond',new T.Float32BufferAttribute(coords,2))
-    facade.setAttribute('phase',new T.Float32BufferAttribute(phases,1))
-    facade.setIndex(indices)
+    facade.setAttribute('position',new T.BufferAttribute(vertices.subarray(0,vertexCount*3),3))
+    facade.setAttribute('diamond',new T.BufferAttribute(coords.subarray(0,vertexCount*2),2))
+    facade.setAttribute('phase',new T.BufferAttribute(phases.subarray(0,vertexCount),1))
+    facade.setIndex(new T.BufferAttribute(indices.subarray(0,indexCount),1))
     facade.computeVertexNormals()
+    packNormals(facade)
     const clock={value:0},skin=new T.MeshStandardMaterial({color:0x879aaf,metalness:.54,roughness:.28,transparent:true,depthWrite:false,side:T.DoubleSide})
     skin.forceSinglePass=true
     skin.onBeforeCompile=shader=>{
       shader.uniforms.raceTime=clock
       shader.vertexShader=`attribute vec2 diamond; attribute float phase; varying vec2 panelCoord; varying float tintPhase;
         ${shader.vertexShader}`.replace('#include <begin_vertex>',`#include <begin_vertex>
-        panelCoord=diamond; tintPhase=phase;`)
+        panelCoord=diamond; tintPhase=phase/2048.0;`)
       shader.fragmentShader=`uniform float raceTime; varying vec2 panelCoord; varying float tintPhase;
         ${shader.fragmentShader}`.replace('#include <color_fragment>',`#include <color_fragment>
         float border=abs(panelCoord.x)+abs(panelCoord.y);
@@ -2827,17 +3279,18 @@ export function landmarks(scene,path,settings={}){
       update?.(sim)
       clock.value=sim.clock??0
     }
+    box(0,11.5,-6.238,15.23,2.54,.139,steel)
     sign(0,11.5,-6.32,15,2.32,'YAS    •    MARINA','#12556c')
   }
   function floatingMosque(){
     const pearl=0xf8f5e9,gold=0xc49243,turquoise=0x249f9d
-    const domes=[],columns=[],shades=[],windows=[]
+    const domes=[],columns=[],shades=[],windows=[],shade=new T.Color()
     frame.makeTranslation(rahmah.east,0,rahmah.south)
     function repeat(shape,locations){
       const batch=new T.InstancedMesh(shape,material,locations.length)
       locations.forEach(([edge,up,forward,tint,yaw=0],index)=>{
         transform.makeRotationY(yaw).setPosition(edge,up,-forward).premultiply(frame)
-        batch.setMatrixAt(index,transform);batch.setColorAt(index,new T.Color(tint))
+        batch.setMatrixAt(index,transform);batch.setColorAt(index,shade.setHex(tint))
       })
       batch.castShadow=detail;batch.receiveShadow=true;scene.add(batch)
     }
@@ -3067,6 +3520,7 @@ export function landmarks(scene,path,settings={}){
     map.colorSpace=T.SRGBColorSpace;map.wrapS=T.RepeatWrapping;map.anisotropy=4
     const radius=258*.3048,center=108*.3048,angle=Math.acos((4-center)/radius)
     const geometry=new T.SphereGeometry(radius,detail?144:72,detail?79:36,0,2*Math.PI,0,angle)
+    packNormals(geometry)
     const screen=new T.MeshBasicMaterial({map}),clock={value:0}
     screen.onBeforeCompile=shader=>{
       shader.uniforms.showTime=clock
@@ -3120,7 +3574,7 @@ export function landmarks(scene,path,settings={}){
     }
     roadside(2023,1,'SPHERE')
   }
-  function galleryModule(phase,side,front,forward,rows,span){
+  function galleryModule({index:phase,side,front,shift:forward,rows,span,first,last}){
     const depth=rows*.89,height=rows*.62+1.55
     box(side*(front+depth-.6),height*.5-1,forward,1.5,height+1.3,span,stone)
     box(side*(front+depth/2),height*.5-.06,forward,depth*1.218,1.43,span,steel,side*.607)
@@ -3136,12 +3590,20 @@ export function landmarks(scene,path,settings={}){
     beam([side*(front+.12),2.79,lane],[side*(front+depth-.25),height+.84,lane],.071,white)
     for(const rail of [2.12,2.78])box(side*(front-.058),rail,forward,.073,.066,span,white)
     for(let post=-3;post<3;post++)box(side*(front-.058),2.25,forward+span*post/6,.077,1.15,.072,steel)
+    if(last)box(side*(front-.058),2.25,forward+span/2,.077,1.15,.072,steel)
+    for(const end of sides){
+      if((end===-1&&!first)||(end===1&&!last))continue
+      const border=forward+end*(span/2-.036)
+      for(const level of [.56,1.13])beam([side*(front-.058),1.65+level,border],[side*(front+depth-.25),height+level-.29,border],.068,white)
+      for(let row=1;row<rows;row+=2)box(side*(front+row*.89+.41),2.23+row*.62,border,.071,1.22,.071,steel)
+    }
     return height
   }
   function foroSol(){
-    for(const {station,side,span,front,index,shift,rows} of foroSolSections(path,detail)){
-        site(station,0,0,true)
-        const height=galleryModule(index,side,front,shift,rows,span)
+    for(const section of foroSolSections(path,detail)){
+        const {station,side,span,front,index,shift,rows}=section
+        if(section.first)site(station,0,0,true)
+        const height=galleryModule(section)
         const top=height+6.2,edge=side*(front+rows*.89)
         box(edge,top-3.06,shift,.59,6.12,span,0x343a42)
         box(edge,top-.21,shift,.71,.42,span,0xc3232b)
@@ -3149,7 +3611,7 @@ export function landmarks(scene,path,settings={}){
         if(index%4===1){
           box(edge,top+4.31,shift,.31,8.62,.31,steel)
           for(let lamp=0;lamp<4;lamp++)box(edge-side*.33,top+8.4,shift+(lamp-1.5)*1.08,.45,1.23,.93,white)
-          flag(edge,top,shift+2,[0x056441,white,red])
+          flag(edge,top,shift+2)
         }
     }
     roadside(3242,1,'FORO SOL')
@@ -3170,14 +3632,14 @@ export function landmarks(scene,path,settings={}){
       }
     }
     site(0,-hairpin.radius)
-    const base=sample(0).y,top=station=>16.9+Math.max(sample(station).y,sample(opposite-station).y)-base
+    const base=sample(0).y,top=station=>16.9+Math.max(altitude(station),altitude(opposite-station))-base
     for(let index=-14;index<=14;index++){
       const station=index*span,level=top(station)
       box(0,level/2-2,station,16.86,level+1,span+.14,stone)
       box(0,level-2.47,station,17.21,3.61,span,0x486171)
       box(0,level-.61,station,17.56,.38,span+.22,white)
       for(const wing of sides){
-        const entry=sample(wing===1?station:opposite-station).y+10.34-base
+        const entry=altitude(wing===1?station:opposite-station)+10.34-base
         box(wing*9.02,entry-.14,station,2.15,.28,span+.13,stone)
         box(wing*8.89,entry+.61,station,.085,1.24,span,steel)
         box(wing*8.89,entry+1.27,station,.19,.082,span,white)
@@ -3187,18 +3649,20 @@ export function landmarks(scene,path,settings={}){
           return [wing*(5.72+reach*19.47),height,along]
         }
         skin(roof,arches,panels)
-        for(const phase of [0,.5]){
-          const root=roof(0,phase)
-          beam([wing*6.75,level-1.13,root[2]],root,.35,white)
-          beam([wing*6.75,level-1.13,root[2]],roof(.76,phase),.21,steel)
-          for(let arc=0;arc<arches;arc++)beam(roof(arc/arches,phase),roof((arc+1)/arches,phase),phase?.12:.2,white)
+        for(const phase of index===14?[0,.5,1]:[0,.5]){
+          const root=roof(0,phase),foot=[wing*6.75,root[1]-3.61,root[2]]
+          beam(foot,root,.35,white)
+          beam(foot,roof(.75,phase),.21,steel)
+          for(let arc=0;arc<arches;arc++)beam(roof(arc/arches,phase),roof((arc+1)/arches,phase),phase===.5?.12:.2,white)
         }
+        for(const phase of [0,.5])beam(roof(0,phase),roof(0,phase+.5),.182,white)
         for(let edge=0;edge<panels;edge++)beam(roof(1,edge/panels),roof(1,(edge+1)/panels),.195,steel)
-        for(let pane=-3;pane<3;pane++)box(wing*8.65,level-2.47,station+pane*span/6,.15,3.63,.11,white)
+        for(let pane=-3;pane<=(index===14?3:2);pane++)box(wing*8.65,level-2.47,station+pane*span/6,.15,3.63,.11,white)
         box(wing*8.72,level-4.25,station,.2,.38,span+.05,0x08726f)
       }
     }
     const end=-14.5*span,level=top(end)
+    box(0,level-2.45,end-.092,13.64,2.96,.189,steel)
     sign(0,level-2.45,end-.21,13.4,2.73,'SEPANG','#095350')
     const center=end-27
     box(0,level/2,center,3.27,level+5.72,3.27,stone)
@@ -3215,8 +3679,9 @@ export function landmarks(scene,path,settings={}){
     box(0,level+3.42,center,3.55,5.84,3.55,0x08726f)
     const fabric=new T.BufferGeometry()
     fabric.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
-    fabric.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+    fabric.setAttribute('color',packedColors(colors))
     fabric.setIndex(faces);fabric.computeVertexNormals()
+    packNormals(fabric)
     const mesh=new T.Mesh(fabric,new T.MeshStandardMaterial({vertexColors:true,side:T.DoubleSide,roughness:settings.wet?.47:.77}))
     mesh.castShadow=detail;mesh.receiveShadow=true;scene.add(mesh)
     roadside(hairpin.entry-71,1,'MALAYSIA')
@@ -3248,6 +3713,7 @@ export function landmarks(scene,path,settings={}){
     chalet()
     footbridge(1387,'KEMMEL    /    SPA')
     spaFacilities()
+    addSpaEnduranceDetails(scene,path,settings,{frame,box,beam,sign,flush,batch})
   }else if(track.id==='JP'){
     crossing()
     wheel()
@@ -3310,18 +3776,28 @@ export function landmarks(scene,path,settings={}){
     footbridge(867,'INTERLAGOS   /   SÃO PAULO')
     for(let index=0;index<12;index++){
       const edge=site(209+index*7,0,0,true)+2.62
-      flag(edge,2.15,0,[0x128e41,0xffda21,0x2066ad])
+      flag(edge,2.15,0)
     }
     roadside(147,1,'S DO SENNA')
     roadside(2960,1,'JUNÇÃO')
   }
   flush()
+  hoistFlags()
   if(!boards.length)return
   const atlas=document.createElement('canvas'),rowHeight=96
-  atlas.width=1024
-  atlas.height=rowHeight*boards.length
-  const context=atlas.getContext('2d'),vertices=[],uv=[],indices=[]
   const enamel=track.id==='IT'&&detail
+  const artwork=new Map()
+  for(const [index,board] of boards.entries()){
+    const {title,width,height,base,color}=board
+    const key=enamel?index:JSON.stringify([title,width,height,base,color])
+    if(!artwork.has(key)){
+      board.top=artwork.size*rowHeight
+      artwork.set(key,board)
+    }else board.top=artwork.get(key).top
+  }
+  atlas.width=1024
+  atlas.height=rowHeight*artwork.size
+  const context=atlas.getContext('2d'),vertices=[],uv=[],indices=[]
   function enamelTrim(top,width,height,index){
     const random=generator(1922+index*173),panes=Math.max(1,Math.round(width/2.71))
     const horizontal=atlas.width/width,vertical=(rowHeight-8)/height
@@ -3363,8 +3839,7 @@ export function landmarks(scene,path,settings={}){
     }
     context.restore()
   }
-  boards.forEach(({matrix,title,width,height,base,color,station},index)=>{
-    const top=rowHeight*index
+  for(const {title,width,height,base,color,top} of artwork.values()){
     context.fillStyle=base
     context.fillRect(0,top,atlas.width,rowHeight)
     context.fillStyle=color
@@ -3377,7 +3852,9 @@ export function landmarks(scene,path,settings={}){
     context.scale(stretch,1)
     context.fillText(title,0,0)
     context.restore()
-    if(enamel)enamelTrim(top,width,height,index)
+    if(enamel)enamelTrim(top,width,height,top/rowHeight)
+  }
+  boards.forEach(({matrix,width,height,station,top})=>{
     const first=vertices.length/3
     if(station!==undefined){
       const start=station-width/2,end=station+width/2,rows=[start]
@@ -3414,7 +3891,7 @@ export function landmarks(scene,path,settings={}){
   panels.setIndex(indices)
   const finish=enamel?new T.MeshStandardMaterial({map,roughness:settings.wet?.38:.61,metalness:.045,
     emissive:0xffffff,emissiveMap:map,emissiveIntensity:.27,envMapIntensity:settings.wet?.47:.31}):new T.MeshBasicMaterial({map})
-  if(enamel)panels.computeVertexNormals()
+  if(enamel){panels.computeVertexNormals();luminousPrint(finish)}
   const signs=new T.Mesh(panels,finish)
   if(track.id==='IT'){
     signs.name='monza-signs'
@@ -3518,19 +3995,18 @@ function courseDetails(scene,path,settings){
   const vertices=[],colors=[],indices=[],paint=new T.Color()
   const closeMarks=new Map()
   let detailIndices
-  function panel(index,from,to,left,right,level,tint,shade=1){
-    const first=vertices.length/3
-    paint.set(tint).multiplyScalar(shade)
+  function panel(index,side,from,to,left,right,level,tint,shade=1){
+    const first=vertices.length/3,point=get(index),next=get(index+1)
+    paint.set(tint).multiplyScalar(shade*65535)
+    const red=Math.round(paint.r),green=Math.round(paint.g),blue=Math.round(paint.b)
     const edge=(progress,lateral)=>{
-      const point=get(index),next=get(index+1)
-      const firstEdge=typeof lateral==='function'?lateral(point):lateral
-      const lastEdge=typeof lateral==='function'?lateral(next):lateral
+      const firstEdge=side*(point.width+lateral),lastEdge=side*(next.width+lateral)
       const east=T.MathUtils.lerp(point.x+point.rx*firstEdge,next.x+next.rx*lastEdge,progress)
       const up=T.MathUtils.lerp(point.y-point.bank*firstEdge,next.y-next.bank*lastEdge,progress)
       const south=T.MathUtils.lerp(point.z+point.rz*firstEdge,next.z+next.rz*lastEdge,progress)
       const lift=typeof level==='function'?level(progress,lateral===left,east,up,south):level
       vertices.push(east,up+lift,south)
-      colors.push(paint.r,paint.g,paint.b)
+      colors.push(red,green,blue)
     }
     edge(from,left);edge(from,right);edge(to,left);edge(to,right)
     const triangles=detailIndices??indices
@@ -3542,40 +4018,46 @@ function courseDetails(scene,path,settings){
       const bend=turns.get(zone.turn)
       return {side:zone.side,start:bend.distance+zone.start,end:bend.exit+zone.exit,green:zone.green}
     })
+    const ray=new T.Ray(new T.Vector3(),new T.Vector3(0,-1,0)),hit=new T.Vector3()
+    const start=new T.Vector3(),end=new T.Vector3()
+    function edgePoint(target,point,side,delta,height){
+      const offset=side*(point.width+delta)
+      target.set(point.x+offset*point.rx,point.y-offset*point.bank+height,point.z+offset*point.rz)
+    }
+    const first=new T.Vector3(),second=new T.Vector3(),third=new T.Vector3(),last=new T.Vector3()
     function wearHeight(index,zone){
       const from=Math.max(0,zone.start/step-index),to=Math.min(1,zone.end/step-index)
-      const edge=(point,delta)=>{
-        const shift=zone.side*(point.width+delta)
-        return new T.Vector3(point.x+point.rx*shift,point.y-point.bank*shift,point.z+point.rz*shift)
+      const edge=(delta,near,far)=>{
+        edgePoint(start,get(index),zone.side,delta,0)
+        edgePoint(end,get(index+1),zone.side,delta,0)
+        near.lerpVectors(start,end,from)
+        far.lerpVectors(start,end,to)
       }
-      const corner=(progress,delta)=>edge(get(index),delta).lerp(edge(get(index+1),delta),progress)
-      const first=corner(from,1.05),second=corner(from,zone.green),third=corner(to,1.05),last=corner(to,zone.green)
-      const cast=new T.Ray(new T.Vector3(),new T.Vector3(0,-1,0)),hit=new T.Vector3()
+      edge(1.05,first,third)
+      edge(zone.green,second,last)
       return (progress,inside,east,up,south)=>{
         if(progress<from||progress>to)return .006
-        cast.origin.set(east,up+1,south)
-        if(cast.intersectTriangle(first,second,third,false,hit)||cast.intersectTriangle(second,last,third,false,hit))return hit.y-up+.009
+        ray.origin.set(east,up+1,south)
+        if(ray.intersectTriangle(first,second,third,false,hit)||ray.intersectTriangle(second,last,third,false,hit))return hit.y-up+.009
         return .009
       }
     }
     const divisions=kerbDivisions(track,settings.quality),[edge,base]=kerbProfile[1],[crest,peak]=kerbProfile[2]
     const wear=generator(73651),polish=generator(98172)
     const rises=Array.from({length:divisions+1},(_,row)=>Math.sin(row*Math.PI*2/divisions)*.008)
-    const ray=new T.Ray(new T.Vector3(),new T.Vector3(0,-1,0)),hit=new T.Vector3()
+    // Each strip is sampled immediately, so the next strip can reuse both columns.
+    const lower=rises.map(()=>new T.Vector3()),upper=rises.map(()=>new T.Vector3())
     function shoulder(index,side){
-      const column=(delta,height)=>{
-        const at=point=>{
-          const offset=side*(point.width+delta)
-          return new T.Vector3(point.x+offset*point.rx,point.y-offset*point.bank+height,point.z+offset*point.rz)
+      const column=(points,delta,height)=>{
+        edgePoint(start,get(index),side,delta,height)
+        edgePoint(end,get(index+1),side,delta,height)
+        for(let row=0;row<=divisions;row++){
+          points[row].lerpVectors(start,end,row/divisions)
+          points[row].y+=rises[row]
         }
-        const start=at(get(index)),end=at(get(index+1))
-        return rises.map((lift,row)=>{
-          const corner=start.clone().lerp(end,row/divisions)
-          corner.y+=lift
-          return corner
-        })
       }
-      const lower=column(edge,base),upper=column(crest,peak)
+      column(lower,edge,base)
+      column(upper,crest,peak)
       return (progress,inside,east,up,south)=>{
         const slot=Math.min(divisions-1,Math.floor(progress*divisions))
         ray.origin.set(east,up+1,south)
@@ -3589,13 +4071,12 @@ function courseDetails(scene,path,settings){
       if(!zones.some(([from,to])=>distance>=from&&distance<=to))continue
       const curve=get(index).curve,load=T.MathUtils.smoothstep(Math.abs(curve),.0016,.013)
       for(const side of sides){
-        const offset=delta=>point=>side*(point.width+delta)
         const contact=load*(curve*side>0?1:.24)
         const stress=contact*(.78+.22*Math.sin(distance*.22+side))
-        panel(index,0,1,offset(-.114),offset(-.032),.021,0x1265bc,1-.34*stress)
+        panel(index,side,0,1,-.114,-.032,.021,0x1265bc,1-.34*stress)
         if(Math.abs(curve)<.0016)continue
         const raised=runoff.find(zone=>zone.side===side&&distance+step>zone.start&&distance<zone.end)
-        const strip=(from,to)=>panel(index,from,to,offset(1.1),offset(1.46),.003,0x167841,1-.27*stress)
+        const strip=(from,to)=>panel(index,side,from,to,1.1,1.46,.003,0x167841,1-.27*stress)
         if(!raised)strip(0,1)
         else{
           if(raised.start>distance)strip(0,(raised.start-distance)/step)
@@ -3608,20 +4089,20 @@ function courseDetails(scene,path,settings){
           const grooveHeight=shoulder(index,side)
           for(let ridge=0;ridge<6;ridge++){
             const from=(ridge+.19)/6,to=from+.019
-            panel(index,from,to,offset(.67),offset(crest),grooveHeight,0x625f52,(.94+.13*wear())*(1-.39*stress))
+            panel(index,side,from,to,.67,crest,grooveHeight,0x625f52,(.94+.13*wear())*(1-.39*stress))
           }
           if(stress>.238){
             for(let section=0;section<divisions;section++){
               if(polish()>stress*.76)continue
               const start=(section+.06+polish()*.13)/divisions,finish=(section+.76+polish()*.18)/divisions
               const center=.21+polish()*.38,width=.017+polish()*.052
-              panel(index,start,finish,offset(center-width),offset(center),grooveHeight,0x484848,.9-.39*stress)
+              panel(index,side,start,finish,center-width,center,grooveHeight,0x484848,.9-.39*stress)
             }
             const level=raised?wearHeight(index,raised):.006
             for(const end of sides){
               const center=end<0?.07:.32,span=.026+wear()*.041
               const dark=1-(.5+.37*wear())*stress
-              panel(index,.07+wear()*.211,.59+wear()*.333,offset(1.1+center-span),offset(1.1+center),level,0x214837,dark)
+              panel(index,side,.07+wear()*.211,.59+wear()*.333,1.1+center-span,1.1+center,level,0x214837,dark)
             }
           }
           detailIndices=null
@@ -3635,10 +4116,9 @@ function courseDetails(scene,path,settings){
       const distance=index*step,row=get(index)
       if(Math.abs(row.curve)<.0018||!zones.some(mark=>distance>=mark.entry&&distance<=mark.exit))continue
       const side=-Math.sign(row.curve)
-      const edge=delta=>point=>side*(point.width+delta)
-      for(let band=0;band<bands.length;band++)panel(index,0,1,edge(1.02+band*.17),edge(1.19+band*.17),.009,bands[band])
+      for(let band=0;band<bands.length;band++)panel(index,side,0,1,1.02+band*.17,1.19+band*.17,.009,bands[band])
       if(settings.quality>.8)for(let groove=0;groove<5;groove++){
-        panel(index,groove/5,groove/5+.028,edge(1.54),edge(1.74),.009,0x57534c)
+        panel(index,side,groove/5,groove/5+.028,1.54,1.74,.009,0x57534c)
       }
     }
   }else if(track.id==='DE2'){
@@ -3646,10 +4126,11 @@ function courseDetails(scene,path,settings){
   }
   const geometry=new T.BufferGeometry()
   geometry.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
-  geometry.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  geometry.setAttribute('color',new T.Uint16BufferAttribute(colors,3,true))
   const distant=indices.length
   for(const parts of closeMarks.values())indices.push(...parts)
   geometry.setIndex(indices);geometry.computeVertexNormals()
+  packNormals(geometry)
   const material=new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide,transparent:true,opacity:settings.wet?.47:.81,depthWrite:false})
   const mesh=new T.Mesh(geometry,material)
   if(track.id==='IT')mesh.name='monza-course-markings'
@@ -3673,11 +4154,14 @@ function courseDetails(scene,path,settings){
       scene.add(local)
       tiles.push({local,bounds})
     }
-    const observer=new T.Vector3()
+    const observer=new T.Vector3(),nearest=new T.Vector3()
     scene.userData.update=sim=>{
       update?.(sim)
       observer.set(sim.x,sim.y??0,sim.z)
-      for(const {local,bounds} of tiles)local.visible=bounds.distanceToPoint(observer)<(local.visible?146:128)
+      for(const {local,bounds} of tiles){
+        bounds.clampPoint(observer,nearest)
+        local.visible=nearest.distanceToSquared(observer)<(local.visible?146**2:128**2)
+      }
     }
   }
 }

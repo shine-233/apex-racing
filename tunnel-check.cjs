@@ -374,19 +374,29 @@ function prepare(){
       return difference
     }
     rig.body.rotation.x=.079
-    const noseUp=beam(0,4.5,undefined,.46)
+    refreshMist()
+    const noseUp=mist.material.uniforms.headTilt.value[0].y
     rig.body.rotation.x=-.079
-    const noseDown=beam(0,4.5,undefined,.46)
-    if(!(noseUp>noseDown*2&&noseDown>=0))throw Error('Headlight cone ignored suspension pitch')
+    refreshMist()
+    const noseDown=mist.material.uniforms.headTilt.value[0].y
+    const pitchFrame=rig.body.matrix.elements
+    const pitchCosine=pitchFrame[0]/Math.hypot(pitchFrame[0],pitchFrame[1])
+    if(!(Math.abs(noseUp-noseDown-.026*pitchCosine)<1e-6))throw Error('Headlight cone ignored partial pitch compensation')
     rig.body.rotation.x=.024
     result.beam=beam(0,1.5);result.limit=beam(0,9)
+    const tiltHead=mist.material.uniforms.headTilt.value[0],cleanAim=tiltHead.clone()
     Object.assign(driver.damage,{left:1,right:0,rear:0,front:.92,total:.95})
     result.dim=beam(0,1.5);result.other=beam(1,1.5)
-    const tiltHead=mist.material.uniforms.headTilt.value[0]
-    if(!(tiltHead.lengthSq()>0&&tiltHead.equals(headLamps(rig.body).lens.material.userData.beamTilt)))throw Error('Headlight slope not applied to spray')
+    const damageAim=headLamps(rig.body).lens.material.userData.beamTilt
+    const headFrame=rig.body.matrix.elements,lateral=Math.hypot(headFrame[0],headFrame[1])
+    const cosine=headFrame[0]/lateral,sine=headFrame[1]/lateral
+    const expectedAim=cleanAim.clone().add(new THREE.Vector4(
+      damageAim.x*cosine+damageAim.y*sine,-damageAim.x*sine+damageAim.y*cosine,
+      damageAim.z*cosine+damageAim.w*sine,-damageAim.z*sine+damageAim.w*cosine))
+    if(!(damageAim.lengthSq()>0&&expectedAim.sub(tiltHead).lengthSq()<1e-10))throw Error('Headlight slope not applied to spray')
     result.nearLeft=beam(0,4.2,-.005);result.nearRight=beam(0,4.2,.005)
     driver.damage.total=0;result.restored=beam(0,1.5)
-    if(tiltHead.lengthSq())throw Error('Headlight slope not restored')
+    if(cleanAim.sub(tiltHead).lengthSq()>1e-10)throw Error('Headlight slope not restored')
     const traffic=new Drive(track,driver.car,{...settings,race:true}).rivals[0]
     Object.assign(traffic,{side:0,heading:0,roll:0,pitch:0,heave:0})
     Object.assign(traffic.road,{grade:0,bank:0,x:0,y:0,z:-5.28,yaw:0,rx:1,rz:0})
@@ -733,7 +743,7 @@ function prepare(){
       const expectedGain=profile.level*((.12+driver.rev*.074)*(1-.57*cut)+expectedLoad*.29)
       const gear=driver.gear,load=original.driveLoad,fuelCut=original.fuelCut
       sound(null,false)
-      return {id:car.id,boxer:profile.boxer,angle:profile.banks.slice(0,6),boost:targets.get(boost.gain),frequency,expected:car.rpm/20,level,gear,load,expectedLoad,fuelCut,cut,shifted,expectedGain}
+      return {id:car.id,boxer:profile.boxer,angle:profile.banks.slice(0,6),boost:boost?targets.get(boost.gain):0,frequency,expected:car.rpm/20,level,gear,load,expectedLoad,fuelCut,cut,shifted,expectedGain}
     })
   }
   function turboVent(){
@@ -1822,7 +1832,7 @@ function prepare(){
         phase:flat.getX(2)-flat.getX(0),flat:flat.getY(2),
         from:rubber.attributes.uv.getX(0),to:rubber.attributes.uv.getX(1),
         intensity:track.getY(1)-track.getY(0),grooves:track.getZ(1)-track.getZ(0),
-        travel:rubber.attributes.uv.getY(2)-rubber.attributes.uv.getY(0),left:target(left.squeal.gain),right:target(right.squeal.gain),road:target(left.road.gain),spray:target(left.spray.gain)}
+        travel:rubber.attributes.uv.getY(2)-rubber.attributes.uv.getY(0),left:target(left.squeal.gain),right:target(right.squeal.gain),road:target(left.road.gain),spray:left.spray?target(left.spray.gain):0}
       particles.dispose();sound(null,false)
       return result
     }
@@ -1909,7 +1919,8 @@ function prepare(){
     for(let frame=0;frame<16;frame++)advanceFrame()
     const airborne=!spray.geometry.instanceCount&&!rubber.geometry.drawRange.count
     const channels=['road','spray','scrub','kerb','squeal']
-    const levels=side=>channels.map(name=>original.targets.get(side[name].gain))
+    // Spray layers are created on demand and retired once silent.
+    const levels=side=>channels.map(name=>side[name]?original.targets.get(side[name].gain):0)
     for(const wheel of driver.wheels){wheel.road='curb';wheel.curb=.84}
     sound(driver,true)
     const quiet=original.sides.every(side=>levels(side).every(level=>level===0))&&!original.bursts.size

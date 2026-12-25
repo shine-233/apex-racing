@@ -1,5 +1,5 @@
 import {Vector3} from 'three'
-import {at,blend,coachTools,diffuserBlade,ease,honeycomb,hump,mix,steel,wave,windscreenArms,wingLettering,wingEndplate,marking,mirrorMount,roadEye,socketScrew,sideDuct,lampHousing,roadShifter} from './coachkit.js'
+import {at,blend,coachTools,diffuserBlade,ease,honeycomb,hump,mix,steel,wave,windscreenArms,wingLettering,wingEndplate,marking,mirrorMount,roadEye,socketScrew,sideDuct,lampHousing,roundGrid,roadShifter} from './coachkit.js'
 import {touringDriver,shoulderHarness} from './roadster.js'
 
 const profiles={
@@ -63,8 +63,17 @@ export function prototypeBody(car,radius=car.wheelRadius??0.35){
     if(!wheel)return height
     const [track,breadth,level]=wheel,span=level+0.073,delta=Math.abs(depth)-axle
     if(Math.abs(delta)>=span)return height
-    const overlap=ease((across-(track-breadth)/2+(depth<0?.115:.139))/.111)
+    // The 499P rear fairing spans both the engine cover and the wheel
+    // crown. Begin the shoulder inboard, keeping the same full-clearance
+    // point and the original tyre envelope at every steering angle.
+    const fairing=id===6&&depth>0
+    const overlap=fairing?ease((across-(track-breadth)/2+.265)/.237):
+      ease((across-(track-breadth)/2+(depth<0?.115:.139))/.111)
     const roof=level+Math.sqrt(span**2-delta**2)
+    if(fairing){
+      const step=roof-height
+      return height+overlap*(Math.abs(step)<.044?(step+.044)**2/.176:Math.max(0,step))
+    }
     const raised=height+overlap*Math.max(0,roof-height)
     if(depth>=0)return raised
     const offset=track/2-across,halfTyre=breadth/2+.016
@@ -77,7 +86,19 @@ export function prototypeBody(car,radius=car.wheelRadius??0.35){
   }
   const spineHeight=(depth,ratio)=>{
     const ridge=0.023*hump((ratio-0.713)/0.113)*hump((depth+axle)/0.744)
-    return at(deck,depth,2)-(0.029+0.053*archShape(depth))*ratio**3+ridge
+    const level=at(deck,depth,2),drop=0.029+0.053*archShape(depth)
+    if(id===6&&depth>.96&&depth<rear){
+      // Run a tapered convex engine cover into the fin, then roll it down
+      // into the two channels beside the rear arches. Keep the lamp rail,
+      // wing feet and the full width of the existing centre panel.
+      const envelope=ease((depth-.96)/.47)*ease((rear-depth)/.226)
+      const fraction=(depth-.96)/(rear-.96)
+      const rise=.067*(1-.64*fraction**2)
+      const roll=1-ease(ratio/(.88-.22*fraction))
+      const panel=rise*roll-drop*ease(ratio)
+      return level+mix(-drop*ratio**3,panel,envelope)+ridge
+    }
+    return level-drop*ratio**3+ridge
   }
   const center=(side,depth,ratio,lift=0)=>{
     const span=at(deck,depth,1),height=spineHeight(depth,ratio)
@@ -104,6 +125,29 @@ export function prototypeBody(car,radius=car.wheelRadius??0.35){
 
 const raceNumbers=['51','06','08','93','02','55']
 
+// The two composite skins share stations but have different across-car
+// sampling. Give their common edge one reflection normal in both LODs.
+function fairRearSeam(inner,outer){
+  const stride=inner.userData.gridColumns
+  const {position,normal:a}=inner.attributes,b=outer.attributes.normal
+  const start=position.count-stride
+  const left=new Vector3(),right=new Vector3(),seam=new Vector3()
+  for(let i=0;i<stride;i++){
+    const depth=position.getZ(start+i)
+    if(depth<=.88)continue
+    left.fromBufferAttribute(a,start+i)
+    right.fromBufferAttribute(b,i)
+    const blend=.5*ease((depth-.88)/.28)
+    seam.copy(left).lerp(right,blend).normalize()
+    a.setXYZ(start+i,seam.x,seam.y,seam.z)
+    if(blend===.5)b.setXYZ(i,seam.x,seam.y,seam.z)
+    else{
+      right.lerp(left,blend).normalize()
+      b.setXYZ(i,right.x,right.y,right.z)
+    }
+  }
+}
+
 function fenderMirror(config,tools,mirror,side,shell,glass){
   const {car,parent,black,low}=config
   const {path,grid,trim,oval,carbon,grate}=tools
@@ -119,12 +163,12 @@ function fenderMirror(config,tools,mirror,side,shell,glass){
   }
   mirrorMount(parent,side,stem[0],center,lens,0.064,0.03,{elbow:stem[1],support:stem[2]})
   path(carbon,0.014,stem,18).name='fender-mirror-stem'
-  grid(shell,40,14,(around,along)=>{
+  roundGrid(grid,shell,40,14,(around,along)=>{
     const angle=along*Math.PI/2,span=Math.sin(angle)
     return ring(around,0.078*span,0.037*span,-0.007-0.095*Math.cos(angle))
-  }).name='fender-mirror-shell'
-  grid(black,40,5,(around,ratio)=>ring(around,0.078-0.014*ratio,0.037-0.007*ratio,-0.007+0.007*ratio+0.003*wave(ratio))).name='fender-mirror-seal'
-  grid(glass,40,9,(around,ratio)=>ring(around,0.064*ratio,0.03*ratio,0.001*(1-ratio**2))).name='fender-mirror-pane'
+  },true).name='fender-mirror-shell'
+  roundGrid(grid,black,40,5,(around,ratio)=>ring(around,0.078-0.014*ratio,0.037-0.007*ratio,-0.007+0.007*ratio+0.003*wave(ratio))).name='fender-mirror-seal'
+  roundGrid(grid,glass,40,9,(around,ratio)=>ring(around,0.064*ratio,0.03*ratio,0.001*(1-ratio**2)),true).name='fender-mirror-pane'
   if(low)return
   trim(carbon,0.0016,around=>ring(around,0.065,0.031,0),42).name='pod-trim'
   trim(grate,0.0014,around=>ring(around,0.078,0.037,-0.007),42)
@@ -174,7 +218,8 @@ export function prototypes(config){
   const canopy=[
     [windshield,wide,at(deck,windshield,2)+0.009],[mix(windshield,header,0.431),wide-0.049,mix(at(deck,windshield,2),cabinHeight,0.597)],
     [header,narrow+0.017,cabinHeight-0.029],[mix(header,corner,0.456),narrow,cabinHeight],[corner,narrow-0.011,cabinHeight-0.018],
-    [mix(corner,hatch,0.456),narrow-0.043,mix(cabinHeight,at(deck,hatch,2),0.477)],[hatch,0.116,at(deck,hatch,2)+0.009]
+    [mix(corner,hatch,0.456),narrow-0.043,mix(cabinHeight,at(deck,hatch,2),0.477)],
+    [hatch,0.116,(id===6?center(1,hatch,0)[1]:at(deck,hatch,2))+0.009]
   ]
   const roof=(side,depth,ratio,lift=0)=>{
     const warp=0.232*hump((depth-windshield)/0.681)-0.071*hump((depth-corner)/0.416)
@@ -212,7 +257,9 @@ export function prototypes(config){
     })
     spine.name='coach-deck'
     spine.userData.midDeck=true
-    grid(paint,208,44,(along,ratio)=>crown(side,mix(front,rear,along),ratio)).name='coach-deck'
+    const shoulder=grid(paint,208,44,(along,ratio)=>crown(side,mix(front,rear,along),ratio))
+    shoulder.name='coach-deck'
+    if(id===6)fairRearSeam(spine.geometry,shoulder.geometry)
     grid(paint,27,12,(along,ratio)=>tip(side,along,ratio))
     for(const [start,end] of [[front,-axle-frontWheel.size],[-axle+frontWheel.size,axle-rearWheel.size],[axle+rearWheel.size,rear]]){
       grid(paint,Math.ceil(42*(end-start)),22,(along,ratio)=>flank(side,mix(start,end,along),ratio))
@@ -503,9 +550,9 @@ function optics({id,side,front,axle,period,tools,crown,podFace,center,white,silv
       return [center[0]+east,center[1]+rise*Math.cos(tilt)+lift*Math.sin(tilt),center[2]+rise*Math.sin(tilt)-lift*Math.cos(tilt)]
     }
     const columns=period?48:32
-    grid(carbon,columns,6,(around,ratio)=>ring(around,1+.076*wave(ratio),mix(-depth,.69*depth,ratio))).name='prototype-cup'
-    grid(silver,columns,7,(around,ratio)=>ring(around,1-.181*ratio,depth*(.69+.112*wave(ratio)))).name='prototype-ring'
-    grid(white,columns,8,(around,ratio)=>ring(around,.819*ratio,depth*(1.29-.6*ratio**2))).name='prototype-lens'
+    roundGrid(grid,carbon,columns,6,(around,ratio)=>ring(around,1+.076*wave(ratio),mix(-depth,.69*depth,ratio))).name='prototype-cup'
+    roundGrid(grid,silver,columns,7,(around,ratio)=>ring(around,1-.181*ratio,depth*(.69+.112*wave(ratio)))).name='prototype-ring'
+    roundGrid(grid,white,columns,8,(around,ratio)=>ring(around,.819*ratio,depth*(1.29-.6*ratio**2)),true).name='prototype-lens'
     if(!low){
       for(let fin=0;fin<12;fin++)grid(lens,2,3,(along,ratio)=>ring((fin+.24*along)/12,.846+.096*ratio,.81*depth))
       if(period)for(let index=-3;index<=3;index++){
@@ -813,11 +860,11 @@ function tailwork({id,tools,rear,half,axle,tyre,header,corner,height,cabinHeight
       point[2]=mix(point[2],inletDepth+.085,ratio)
       return point
     }
-    grid(paint,56,26,profile).name='prototype-duct-shell'
-    grid(carbon,56,8,lip).name='prototype-duct-lip'
-    grid(grate,56,11,port).name='prototype-duct-wall'
-    grid(low?inlet:honeycomb(136),56,8,(around,scale)=>port(around,1,scale)).name='prototype-duct-screen'
-    grid(carbon,56,6,(around,scale)=>section(around,scale,1)).name='prototype-duct-tail'
+    roundGrid(grid,paint,56,26,profile).name='prototype-duct-shell'
+    roundGrid(grid,carbon,56,8,lip).name='prototype-duct-lip'
+    roundGrid(grid,grate,56,11,port).name='prototype-duct-wall'
+    roundGrid(grid,low?inlet:honeycomb(136),56,8,(around,scale)=>port(around,1,scale),true).name='prototype-duct-screen'
+    roundGrid(grid,carbon,56,6,(around,scale)=>section(around,scale,1),true).name='prototype-duct-tail'
     for(const side of [-1,1]){
       const skirt=(around,along,ratio)=>{
         const shoulder=profile(around,along)

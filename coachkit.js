@@ -1,7 +1,36 @@
 import * as T from 'three'
 import {carbonWeight} from './panel-layers.js'
+import {bodyTube} from './body-tube.js'
 import {transmission} from './transmission.js'
 export {steeringAngle} from './steering.js'
+
+// Once an end panel is in body space, fitting the overhang only moves Z.
+// Preserve measured X/Y bounds and update Z during the vertex pass.
+export function fitOverhang(geometries,fixed,forward,rear=1,measured=false){
+  const normal=new T.Vector3()
+  for(const geometry of geometries){
+    const {position,normal:normals}=geometry.attributes
+    let minimum=Infinity,maximum=-Infinity
+    for(let index=0;index<position.count;index++){
+      let depth=position.getZ(index)
+      if(Math.abs(depth)>fixed){
+        const amount=depth<0?forward:rear
+        if(Number.isFinite(amount)&&amount>1e-6){
+          position.setZ(index,Math.sign(depth)*(fixed+(Math.abs(depth)-fixed)*amount))
+          normal.fromBufferAttribute(normals,index);normal.z/=amount;normal.normalize()
+          normals.setXYZ(index,normal.x,normal.y,normal.z)
+        }
+        depth=position.getZ(index)
+      }
+      minimum=Math.min(minimum,depth)
+      maximum=Math.max(maximum,depth)
+    }
+    if(measured){
+      geometry.boundingBox.min.z=minimum
+      geometry.boundingBox.max.z=maximum
+    }else geometry.computeBoundingBox()
+  }
+}
 
 export function carbonPanels(mesh,point,id){
   const {position}=mesh.geometry.attributes
@@ -21,18 +50,23 @@ export function shiftLights(lights,id,pattern=shiftPattern(id)){
   const paired=id===24||pattern==='center'||pattern==='split'
   const count=shiftLightCount(id),middle=(count-1)/2
   const onset=id===23?0.69:id===24?0.63:0.56
-  const color=new T.Color()
+  const off=new T.Color(0x222631),flash=new T.Color(0x93caff)
+  const lamps=Array.from({length:count},(_,index)=>{
+    const rank=paired?(pattern==='split'?Math.abs(index-middle):middle-Math.abs(index-middle)):index
+    const tint=paired?rank<4?0x39f6d8:rank<7?0xffcb40:0xff303b:rank<count-8?id===23?0xb7f248:0x46f3a1:rank<count-3?0xffcc00:0xff3221
+    return {rank,color:new T.Color(tint)}
+  })
   let previous=-1
   return (rev=0,clock=0)=>{
     const flashing=rev>0.957&&Math.floor(clock*13)%2===1
     const active=flashing?count+1:Math.floor(T.MathUtils.clamp((rev-onset)/(0.955-onset),0,1)*(paired?middle+1:count))
     if(previous===active)return
-    previous=active
+    const refreshAll=flashing||previous===count+1||previous<0
     for(let index=0;index<count;index++){
-      const rank=paired?(pattern==='split'?Math.abs(index-middle):middle-Math.abs(index-middle)):index
-      const tint=paired?rank<4?0x39f6d8:rank<7?0xffcb40:0xff303b:rank<count-8?id===23?0xb7f248:0x46f3a1:rank<count-3?0xffcc00:0xff3221
-      lights.setColorAt(index,color.set(flashing?0x93caff:rank>=active?0x222631:tint))
+      const {rank,color}=lamps[index],on=rank<active
+      if(refreshAll||on!==(rank<previous))lights.setColorAt(index,flashing?flash:on?color:off)
     }
+    previous=active
     lights.instanceColor.needsUpdate=true
   }
 }
@@ -83,8 +117,9 @@ export function rearWing(parent,center,travel,deploy){
       hinge.add(part)
     }
     parent.add(hinge)
-    const update=deploy?deploy(hinge,depth=>depth>fixed?fixed+(depth-fixed)*rear:depth):trim=>{hinge.rotation.x=travel*clamp(trim)}
-    parent.userData.activeWing={hinge,update}
+    const bind=target=>trim=>{target.rotation.x=travel*clamp(trim)}
+    const motion=deploy?deploy(hinge,depth=>depth>fixed?fixed+(depth-fixed)*rear:depth):{bind,update:bind(hinge)}
+    parent.userData.activeWing=typeof motion==='function'?{hinge,update:motion}:{hinge,...motion}
     delete parent.userData.mountWing
   }
   return draw=>{
@@ -111,8 +146,15 @@ export function hingedWing(config,kit,pivot,travel,foot,eye,control=trim=>trim){
   const {parent,silver,low}=config
   const {line,oval,grate,carbon}=kit
   const axis=[0,pivot[1],pivot[2]]
-  const rotate=(hinge,trim,speed,brake)=>{hinge.rotation.x=travel*clamp(control(trim,speed,brake))}
-  if(low)return rearWing(parent,axis,travel,hinge=>(trim,speed,brake)=>rotate(hinge,trim,speed,brake))
+  const rotate=(hinge,angle)=>{
+    if(angle===hinge.rotation.x)return false
+    hinge.rotation.x=angle
+    return true
+  }
+  if(low){
+    const bind=hinge=>(trim,speed,brake)=>rotate(hinge,travel*clamp(control(trim,speed,brake)))
+    return rearWing(parent,axis,travel,hinge=>({bind,update:bind(hinge)}))
+  }
   const deploy=(hinge,correct)=>{
     const carrier=new T.Group(),vertical=new T.Vector3(0,1,0),delta=new T.Vector3()
     const rods=[]
@@ -128,8 +170,12 @@ export function hingedWing(config,kit,pivot,travel,foot,eye,control=trim=>trim){
       rods.push({base,joint:end.sub(hinge.position),shaft,sleeve,seal,sleeveLength})
     }
     parent.userData.wingRods=rods
+    let previousAngle=NaN
     return (trim,speed,brake)=>{
-      rotate(hinge,trim,speed,brake)
+      const angle=travel*clamp(control(trim,speed,brake))
+      if(angle===previousAngle)return
+      previousAngle=angle
+      rotate(hinge,angle)
       for(const {base,joint,shaft,sleeve,seal,sleeveLength} of rods){
         delta.copy(joint).applyQuaternion(hinge.quaternion).add(hinge.position).sub(base)
         shaft.scale.y=delta.length()
@@ -155,15 +201,45 @@ export function hingedWing(config,kit,pivot,travel,foot,eye,control=trim=>trim){
   return moving
 }
 
+// Anchors and deployment curves are fixed by the model. The hinge, rods
+// and cached pose must belong to the car receiving the steering inputs.
+function liftController(rest,anchors,rise,angle,start,incidence){
+  return (hinge,supports)=>{
+    const vertical=new T.Vector3(0,1,0),axis=new T.Vector3()
+    const rods=anchors.map(({foot,joint},i)=>({foot,joint,shaft:supports.children[2*i],sleeve:supports.children[2*i+1]}))
+    let lastY=NaN,lastZ=NaN,lastAngle=NaN
+    return (trim,speed=0,brake=false,steer=0)=>{
+      const deployment=ease((speed*3.6-start)/41)
+      const y=rest.y+rise*deployment,z=rest.z+rise*0.191*deployment
+      const lowDrag=1-0.887*clamp(trim)
+      const pitch=incidence?incidence(brake,steer,lowDrag):lowDrag
+      const tilt=-angle*deployment*pitch
+      if(y===lastY&&z===lastZ&&tilt===lastAngle)return
+      lastY=y;lastZ=z;lastAngle=tilt
+      hinge.position.y=y
+      hinge.position.z=z
+      hinge.rotation.x=tilt
+      for(const {shaft,sleeve,foot,joint} of rods){
+        axis.copy(joint).applyQuaternion(hinge.quaternion).add(hinge.position).sub(foot)
+        shaft.scale.y=axis.length()
+        shaft.position.copy(foot).addScaledVector(axis,0.5)
+        shaft.quaternion.setFromUnitVectors(vertical,axis.normalize())
+        sleeve.position.copy(foot).addScaledVector(axis,.036)
+        sleeve.quaternion.copy(shaft.quaternion)
+      }
+    }
+  }
+}
+
 export function liftingWing(config,kit,surface,{rise,angle,start,spacing,edge,light,incidence}){
   const {parent,paint,low,silver}=config
   const {grid,trim,border,grate,carbon,line}=kit
   const mount=side=>surface(.5+spacing*side,.521)
   const housing=[[.018,-.036],[.028,-.036],[.029,-.034],[.029,-.029],[.026,-.027],[.025,.009],[.028,.011],[.028,.015],[.026,.017],[.026,.019],[.028,.021],[.028,.025],[.026,.027],[.022,.027],[.021,.025],[.021,.019],[.018,-.036]]
   const deploy=(hinge,correct)=>{
-    const rest=hinge.position.clone(),vertical=new T.Vector3(0,1,0),axis=new T.Vector3()
+    const rest=hinge.position.clone()
     const supports=new T.Group()
-    const rods=[]
+    const anchors=[]
     parent.add(supports)
     for(const side of [-1,1]){
       const foot=new T.Vector3(...mount(side))
@@ -177,23 +253,10 @@ export function liftingWing(config,kit,surface,{rise,angle,start,spacing,edge,li
       shaft.name='lift-shaft'
       sleeve.name='lift-sleeve'
       supports.add(shaft,sleeve)
-      rods.push({shaft,sleeve,foot,joint})
+      anchors.push({foot,joint})
     }
-    return (trim,speed=0,brake=false,steer=0)=>{
-      const deployment=ease((speed*3.6-start)/41)
-      hinge.position.y=rest.y+rise*deployment
-      hinge.position.z=rest.z+rise*0.191*deployment
-      const pitch=incidence?incidence(brake,steer):1-0.887*clamp(trim)
-      hinge.rotation.x=-angle*deployment*pitch
-      for(const {shaft,sleeve,foot,joint} of rods){
-        axis.copy(joint).applyQuaternion(hinge.quaternion).add(hinge.position).sub(foot)
-        shaft.scale.y=axis.length()
-        shaft.position.copy(foot).addScaledVector(axis,0.5)
-        shaft.quaternion.setFromUnitVectors(vertical,axis.normalize())
-        sleeve.position.copy(foot).addScaledVector(axis,.036)
-        sleeve.quaternion.copy(shaft.quaternion)
-      }
-    }
+    const bind=liftController(rest,anchors,rise,angle,start,incidence)
+    return {supports,bind,update:bind(hinge,supports)}
   }
   const moving=rearWing(parent,surface(0.5,0.521),0,deploy)
   const underside=(along,ratio,amount=1)=>{
@@ -250,9 +313,9 @@ export function ovalMirror(tools,config,side,material,anchor,center,lens,housing
     const offset=mix(center[2]-depth-lens[2],-0.006,along**1.49)
     return ring(around,width*scale,height*scale,offset,bias)
   }
-  grid(material,44,16,shell).name='pod-shell'
-  grid(carbon,44,5,(around,ratio)=>ring(around,mix(width*Math.sin(1.851),radiusX,ratio),mix(height*Math.sin(1.851),radiusY,ratio),mix(-0.006,-0.002,ratio)+0.005*wave(ratio))).name='pod-seal'
-  grid(silver,44,10,(around,ratio)=>ring(around,radiusX*ratio,radiusY*ratio,-0.002*ratio**2)).name='pod-pane'
+  roundGrid(grid,material,44,16,shell,true).name='pod-shell'
+  roundGrid(grid,carbon,44,5,(around,ratio)=>ring(around,mix(width*Math.sin(1.851),radiusX,ratio),mix(height*Math.sin(1.851),radiusY,ratio),mix(-0.006,-0.002,ratio)+0.005*wave(ratio))).name='pod-seal'
+  roundGrid(grid,silver,44,10,(around,ratio)=>ring(around,radiusX*ratio,radiusY*ratio,-0.002*ratio**2),true).name='pod-pane'
   if(low)return
   trim(grate,0.0017,around=>ring(around,radiusX,radiusY,-0.001),43).name='pod-trim'
   trim(carbon,0.0022,around=>shell(around,0.993),43)
@@ -319,8 +382,9 @@ export function lampScrews({parent,black,silver,low,car},surface){
   }
 }
 
-export function gt40Filler({grid,cap,widthAt,grate,inlet,trim,line,oval},side,low=false){
-  const nickel=steel(0xc4c2b9,.855,.229)
+export function gt40Filler(kit,side,low=false){
+  const {grid,cap,widthAt,grate,inlet,trim,line,oval}=kit
+  const nickel=kit.fillerNickel??=steel(0xc4c2b9,.855,.229)
   const station=-1.062,center=widthAt(station)*.79
   const surface=(across,south,lift)=>cap(side,station+south,(center+across)/widthAt(station+south),lift)
   const ring=(around,radius,rise)=>surface(radius*Math.cos(2*Math.PI*around),radius*Math.sin(2*Math.PI*around),rise)
@@ -373,6 +437,7 @@ export function hoodLouvers(kit,{name,low,surface,count,height,finish,frame,rim,
   const panel=(part,...args)=>{
     const mesh=grid(...args)
     if(mesh)mesh.name=name+'-louver-'+part
+    if(part==='wall'&&mesh?.geometry?.userData.gridColumns)collapseGridColumn(mesh.geometry,true)
   }
   panel('bed',inlet,27,16,surface)
   border(frame,gauge,surface)
@@ -402,8 +467,8 @@ export function hoodCatch(kit,silver,side,depth,level,vintage=false){
     const east=0.027*ratio*Math.cos(angle)*(vintage?1:1+0.16*Math.sin(angle))
     return station(east,(vintage?0.024:0.051)*ratio*Math.sin(angle),0.009+rise)
   }
-  const plate=grid(vintage?silver:carbon,32,6,edge)
-  const shell=grid(carbon,32,4,(around,reach)=>edge(around,1+.055*reach,.001*wave(reach)-.018*reach))
+  const plate=roundGrid(grid,vintage?silver:carbon,32,6,edge,true)
+  const shell=roundGrid(grid,carbon,32,4,(around,reach)=>edge(around,1+.055*reach,.001*wave(reach)-.018*reach))
   if(plate)plate.name='hood-catch-plate'
   if(shell)shell.name='hood-catch-shell'
   trim(grate,0.0021,around=>edge(around,1),33)
@@ -433,15 +498,15 @@ export function hoodCatch(kit,silver,side,depth,level,vintage=false){
 
 export function towEye(kit,silver,anchor,end){
   const {grid,line,trim,oval,grate,carbon}=kit
-  const enamel=steel(0xdd1c0e,0.33,0.207)
+  const enamel=kit.towEnamel??=steel(0xdd1c0e,0.33,0.207)
   const point=(east,up,push)=>[anchor[0]+east,anchor[1]+up,anchor[2]+end*push]
   const mount=(around,reach)=>{
     const angle=around*2*Math.PI,round=value=>Math.sign(value)*Math.abs(value)**.515
     const size=1+.134*reach**2
     return point(.042*size*round(Math.cos(angle)),.019*size*round(Math.sin(angle)),.02-.099*reach)
   }
-  grid(carbon,40,6,mount).name='tow-base'
-  grid(grate,40,4,(around,ratio)=>blend(point(0,0,.02),mount(around,0),ratio)).name='tow-cap'
+  roundGrid(grid,carbon,40,6,mount).name='tow-base'
+  roundGrid(grid,grate,40,4,(around,ratio)=>blend(point(0,0,.02),mount(around,0),ratio),true).name='tow-cap'
   trim(grate,.0019,around=>mount(around,.017),40)
   for(const side of [-1,1]){
     oval(silver,point(side*0.034,0,0.02),[0.0044,0.0044,0.0026])
@@ -592,11 +657,11 @@ export function intakeTrumpet(kit,config,profile,rise,seat){
   const {grid,grate,inlet,trim}=kit
   const segments=32,depth=rise-seat
   const shell=(around,ratio,inside=0)=>profile(around,.757+.243*ratio**3-.104*inside,seat+depth*ratio)
-  grid(config.silver,segments,8,shell).name='stack-bell'
-  grid(config.silver,segments,6,(around,ratio)=>profile(around,.948+.052*Math.cos(Math.PI*ratio),rise+.0027*Math.sin(Math.PI*ratio))).name='stack-lip'
-  grid(grate,segments,7,(around,ratio)=>shell(around,1-.833*ratio,1)).name='stack-throat'
+  roundGrid(grid,config.silver,segments,8,shell).name='stack-bell'
+  roundGrid(grid,config.silver,segments,6,(around,ratio)=>profile(around,.948+.052*Math.cos(Math.PI*ratio),rise+.0027*Math.sin(Math.PI*ratio))).name='stack-lip'
+  roundGrid(grid,grate,segments,7,(around,ratio)=>shell(around,1-.833*ratio,1)).name='stack-throat'
   const floor=(around,ratio,lift=0)=>profile(around,ratio*(.653+.243*.167**3),seat+.167*depth+lift)
-  grid(inlet,segments,2,floor).name='stack-screen'
+  roundGrid(grid,inlet,segments,2,floor,true).name='stack-screen'
   for(const axis of [0,.25])trim(grate,.00083,along=>floor(axis,2*along-1,.001+axis*.004),8)
 }
 
@@ -615,7 +680,7 @@ export function raceRoundel(kit,config,enamel,ink,side=0){
     return cap(east>0?-1:1,station,radius*Math.abs(east)/widthAt(station),base+lift)
   }
   const field=(around,reach)=>surface(Math.cos(around*2*Math.PI)*reach,Math.sin(around*2*Math.PI)*reach)
-  const backing=grid(enamel,64,20,field)
+  const backing=roundGrid(grid,enamel,64,20,field,true)
   if(backing)backing.name=prefix+'field'
   const pen=(rows,project)=>{
     const stroke=grid(ink,6,rows,(along,ratio)=>{
@@ -879,34 +944,32 @@ export function roadHandle(config,{grid,trim,grate,inlet},wall,side,start,level,
     const raised=radius*(flush?0.02:hidden?0.036:0.042)*shape(Math.sin(turn))
     return point(along,raised-(hidden?0.013:0),0.002+lift)
   }
-  grid(flush||hidden?inlet:grate,40,6,profile)
+  roundGrid(grid,flush||hidden?inlet:grate,40,6,profile,true)
   trim(flush?black:paint,0.0022,around=>profile(around,1,0.0007),41)
   if(flush){
     const paddle=(around,radius)=>profile(around,0.884*radius,0.005-0.002*radius**2)
-    grid(finish,40,7,paddle).name='door-handle'
+    roundGrid(grid,finish,40,7,paddle,true).name='door-handle'
     trim(grate,0.0011,around=>paddle(around,1),41)
     trim(black,0.0009,ratio=>point(0.788+0.009*ratio,-0.016+0.032*ratio,0.007),7)
     return
   }
-  const grip=(along,around)=>{
-    const turn=2*Math.PI*around,taper=Math.sqrt(Math.max(0,1-(2*along-1)**10))
+  const grip=(around,along)=>{
+    const turn=2*Math.PI*around,taper=Math.sqrt(1-.75*(2*along-1)**10)
     const arch=wave(along)**0.671
     const raised=0.016*taper*Math.sin(turn)+0.006*arch
     const push=(hidden?0.006:0.026)*arch+0.007+0.012*taper*Math.cos(turn)
     return point(along,raised,push)
   }
-  grid(finish,29,14,grip).name='door-handle'
-  trim(grate,0.0011,around=>grip(0.809,around),19)
+  roundGrid(grid,finish,14,29,grip).name='door-handle'
+  trim(grate,0.0011,around=>grip(around,0.809),19)
   for(const end of [0,1]){
-    const collar=(along,around)=>{
-      const depth=mix(end,end?0.914:0.086,along)
-      const point=grip(depth,around)
-      point[0]-=side*(0.01+0.007*along)
-      return point
+    const collar=(around,reach)=>{
+      const base=point(end+(2*end-1)*.009*Math.cos(2*Math.PI*around)/span,.01*Math.sin(2*Math.PI*around),-.003)
+      return blend(grip(around,end),base,reach)
     }
-    grid(finish,6,13,collar)
+    roundGrid(grid,finish,14,6,collar).name='door-handle-collar'
   }
-  for(let ridge=0;ridge<3;ridge++)trim(grate,0.00068,along=>grip(0.697+0.017*ridge,0.924+0.155*along),7)
+  for(let ridge=0;ridge<3;ridge++)trim(grate,0.00068,along=>grip(0.924+0.155*along,0.697+0.017*ridge),7)
 }
 export const steel=(color,metalness=0.45,roughness=0.275)=>new T.MeshStandardMaterial({color,metalness,roughness,side:T.DoubleSide})
 export function shoulderDuct(kit,config,side){
@@ -994,16 +1057,47 @@ export function serviceCover(kit,paint,side,depth,height,halfLength,halfHeight,r
     }
     return wall(side,station,level,lift)
   }
-  grid(paint,64,15,(around,reach)=>profile(around,.945*reach,.0032+.0008*(1-reach**3))).name='service-cover'
-  grid(paint,64,4,(around,reach)=>profile(around,.945+.021*reach,.0032-.0022*reach**2)).name='service-bevel'
-  grid(inlet,64,4,(around,reach)=>profile(around,.966+.034*reach,.001+.0011*reach)).name='service-gasket'
-  grid(grate,64,4,(around,reach)=>profile(around,1+.014*reach,.0021-.009*reach)).name='service-seat'
+  roundGrid(grid,paint,64,15,(around,reach)=>profile(around,.945*reach,.0032+.0008*(1-reach**3)),true).name='service-cover'
+  roundGrid(grid,paint,64,4,(around,reach)=>profile(around,.945+.021*reach,.0032-.0022*reach**2)).name='service-bevel'
+  roundGrid(grid,inlet,64,4,(around,reach)=>profile(around,.966+.034*reach,.001+.0011*reach)).name='service-gasket'
+  roundGrid(grid,grate,64,4,(around,reach)=>profile(around,1+.014*reach,.0021-.009*reach)).name='service-seat'
 }
 
 export function lampGlass(color,opacity){
   const cover=steel(color,.392,.065)
   Object.assign(cover,{transparent:true,opacity,depthWrite:false,forceSinglePass:true})
   return cover
+}
+
+// A polar grid duplicates the meridian and, on disks, every vertex at the pole.
+// Give those vertices a shared highlight and omit the collapsed half of each fan cell.
+export function roundGrid(grid,material,segments,rows,surface,disk=false){
+  const mesh=grid(material,segments,rows,surface)
+  // Bonnet views also supply a callback that records surfaces or builds a PlaneGeometry.
+  if(!mesh?.geometry?.userData.gridColumns)return mesh
+  const geometry=mesh.geometry,stride=geometry.userData.gridColumns
+  const {normal}=geometry.attributes,direction=new T.Vector3(),other=new T.Vector3()
+  const store=index=>normal.setXYZ(index,direction.x,direction.y,direction.z)
+  if(disk){
+    for(let index=0;index<stride;index++)direction.add(other.fromBufferAttribute(normal,index))
+    direction.normalize()
+    for(let index=0;index<stride;index++)store(index)
+    const indices=geometry.index.array,skip=3*(stride-1)
+    // Keep the winding and the stride marker in the first triangle's third index.
+    for(let col=0;col<stride-1;col++){
+      indices[col*3]=stride+col
+      indices[col*3+1]=col
+      indices[col*3+2]=stride+col+1
+    }
+    indices.copyWithin(skip,2*skip)
+    geometry.setIndex(new T.BufferAttribute(indices.subarray(0,indices.length-skip),1))
+  }
+  for(let start=disk?stride:0;start<normal.count;start+=stride){
+    const end=start+stride-1
+    direction.fromBufferAttribute(normal,start).add(other.fromBufferAttribute(normal,end)).normalize()
+    store(start);store(end)
+  }
+  return mesh
 }
 
 export function smokedPane(mesh,low,side=false){
@@ -1024,6 +1118,25 @@ export function smokedPane(mesh,low,side=false){
   mesh.name=side?'tinted-door':'tinted-screen'
 }
 
+// Preserve row order at the mating edge when the opposite column converges to a point.
+function collapseGridColumn(geometry,last){
+  const stride=geometry.userData.gridColumns,indices=geometry.index.array
+  const {normal}=geometry.attributes,axis=new T.Vector3(),sample=new T.Vector3()
+  const start=last?stride-1:0
+  for(let index=start;index<normal.count;index+=stride)axis.add(sample.fromBufferAttribute(normal,index))
+  axis.normalize()
+  for(let index=start;index<normal.count;index+=stride)normal.setXYZ(index,axis.x,axis.y,axis.z)
+  // The two triangles per cell are ordered top-right then bottom-left.
+  const rowLength=(stride-1)*6,skip=last?rowLength-6:3
+  let cursor=0
+  for(let row=0;row<indices.length;row+=rowLength){
+    indices.copyWithin(cursor,row,row+skip)
+    indices.copyWithin(cursor+skip,row+skip+3,row+rowLength)
+    cursor+=rowLength-3
+  }
+  geometry.setIndex(new T.BufferAttribute(indices.subarray(0,cursor),1))
+}
+
 export function lightPipe(grid,red,segments,profile,{joined=false,loop=false}={}){
   const section=(along,around,radius=1)=>{
     const angle=Math.PI*2*around
@@ -1032,26 +1145,31 @@ export function lightPipe(grid,red,segments,profile,{joined=false,loop=false}={}
   }
   grid(red,segments,12,section).name='tail-light-pipe'
   if(loop)return
-  for(const end of joined?[1]:[0,1])grid(red,1,12,(radius,around)=>section(end,around,radius)).name='tail-light-cap'
+  for(const end of joined?[1]:[0,1]){
+    const cap=grid(red,1,12,(radius,around)=>section(end,around,radius))
+    cap.name='tail-light-cap'
+    collapseGridColumn(cap.geometry,false)
+  }
 }
 
 export function coveredProjector(parent,tools,material,light,ring,depth,period=false){
   const first=parent.children.length
   tools.headlamp(ring,light,period)
   for(const mesh of parent.children.slice(first))mesh.name='covered-optic'
-  tools.grid(material,38,3,(around,ratio)=>ring(around,1,-depth*ratio)).name='covered-head-barrel'
+  roundGrid(tools.grid,material,38,3,(around,ratio)=>ring(around,1,-depth*ratio)).name='covered-head-barrel'
 }
 
 export function lampHousing(tools,name,cols,rows,material,lamp,seat,{round=false,joined=false,bead=.004,frame=tools.carbon}={}){
   const {grid,carbon,trim}=tools
-  grid(material,cols,rows,lamp).name=name+'-lens'
+  const lens=round?roundGrid(grid,material,cols,rows,lamp,true):grid(material,cols,rows,lamp)
+  lens.name=name+'-lens'
   for(const edge of [0,1])for(const vertical of [false,true]){
     if(round&&(!edge||vertical)||joined&&vertical&&!edge)continue
     const enclosure=(along,reach)=>{
       const across=vertical?edge:along,up=vertical?along:edge
       return blend(seat(across,up),lamp(across,up),reach)
     }
-    const wall=vertical?grid(carbon,4,rows,(reach,along)=>enclosure(along,reach)):grid(carbon,cols,4,enclosure)
+    const wall=round?roundGrid(grid,carbon,cols,4,enclosure):vertical?grid(carbon,4,rows,(reach,along)=>enclosure(along,reach)):grid(carbon,cols,4,enclosure)
     wall.name=name+'-wall'
     trim(frame,bead,along=>enclosure(along,1),vertical?rows:cols)
   }
@@ -1202,7 +1320,7 @@ export function classicGrille(kit,config,profile,frame,bars,rails,depth,vertical
   sideDuct(kit,'classic-duct-',columns,rows,screen,mouth,shoulder,()=>paint,frame)
   if(low)return
   const [across,down]=bars<10?[21,7]:bars===31?[75,16]:bars===24?[67,9]:[81,11]
-  wovenScreen(grid,mouth,across,down,depth,-1,'grille-')
+  wovenScreen(kit,mouth,across,down,depth,-1,'grille-')
   for(const vertical of [true,false]){
     const count=vertical?bars:rails
     for(let index=1;index<count;index++){
@@ -1214,8 +1332,9 @@ export function classicGrille(kit,config,profile,frame,bars,rails,depth,vertical
   }
 }
 
-function wovenScreen(grid,mouth,across,down,depth,direction,prefix){
-  const wire=steel(0x555456,.761,.396)
+function wovenScreen(kit,mouth,across,down,depth,direction,prefix){
+  const {grid}=kit
+  const wire=kit.grilleWire??=steel(0x555456,.761,.396)
   wire.userData.panelFollower=true
   for(const vertical of [true,false]){
     const count=vertical?across:down,span=vertical?down:across
@@ -1251,11 +1370,34 @@ export function classicRearGrille(kit,{car,paint,low},surface){
   sideDuct(kit,'classic-rear-',80,28,inlet,mouth,frame,()=>finish,finish)
   if(ford)trim(grate,.011,along=>mouth(along,.396,.77),64)
   if(low)return
-  wovenScreen(grid,mouth,ford?82:65,ford?24:18,depth,1,'classic-rear-')
+  wovenScreen(kit,mouth,ford?82:65,ford?24:18,depth,1,'classic-rear-')
   for(const up of [.029,.971])for(const station of [.053,.236,.5,.764,.947]){
     const pad=(around,radius,offset)=>mouth(station+radius*Math.cos(2*Math.PI*around)*.004,up+radius*Math.sin(2*Math.PI*around)*.015,offset)
-    grid(grate,12,3,(around,radius)=>pad(around,radius,.54+.12*wave(radius))).name='classic-rear-fastener'
-    grid(grate,12,1,(around,along)=>pad(around,1,.54*along))
+    roundGrid(grid,grate,12,3,(around,radius)=>pad(around,radius,.54+.12*wave(radius)),true).name='classic-rear-fastener'
+    roundGrid(grid,grate,12,1,(around,along)=>pad(around,1,.54*along))
+  }
+}
+
+// Roll the outer face of an intake lip back into the bumper. The two edges of a
+// corner must land on the same point even on a tapered or swept opening.
+export function intakeFlange(grid,material,cols,rows,lip,seat,name){
+  const flange=(across,up,ratio)=>{
+    const front=lip(across,up),back=seat(across,up)
+    const spread=1-(1-ratio)**2
+    return [mix(front[0],back[0],spread),mix(front[1],back[1],spread),mix(front[2],back[2],ratio**1.4)]
+  }
+  for(const edge of [0,1]){
+    grid(material,cols,3,(along,ratio)=>flange(along,edge,ratio)).name=name
+    grid(material,3,rows,(ratio,along)=>flange(edge,along,ratio)).name=name
+  }
+  return (fastener,along,up,gauge)=>{
+    const span=.001
+    const horizontal=vector(lip(along+span,up)).sub(vector(lip(along-span,up)))
+    const vertical=vector(lip(along,up+span)).sub(vector(lip(along,up-span)))
+    const normal=horizontal.cross(vertical).normalize()
+    if(normal.z>0)normal.negate()
+    const center=vector(lip(along,up)).addScaledVector(normal,gauge-.0005)
+    fastener(center.toArray(),normal.toArray(),.0036)
   }
 }
 
@@ -1344,6 +1486,7 @@ export function flankDuct(kit,profile,cols,rows,depth,finish,low){
 
 export function honeycomb(scale=51,projection='xy'){
   const netting=steel(0x3c4147,0.422,0.451)
+  netting.grille={scale,projection}
   netting.customProgramCacheKey=()=>`hexagonal-grille-${projection}-${scale}`
   netting.onBeforeCompile=shader=>{
     shader.vertexShader='varying vec2 gridCell;\n'+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
@@ -1371,6 +1514,69 @@ export function at(stations,depth,key){
   const entry=(end[key]-before[key])/(end[0]-before[0]),exit=(after[key]-start[key])/(after[0]-start[0])
   return mix(start[key],end[key],ease(ratio))+span*ratio*(1-ratio)*mix(entry,-exit,ratio)
 }
+// Panel grids always use packed Float32 positions and distinct triangle indices.
+// Keep Three's face order and Float32 accumulation for identical shading at seams.
+function panelNormals(positions,indices){
+  const normals=new Float32Array(positions.length)
+  for(let i=0;i<indices.length;i+=3){
+    const a=3*indices[i],b=3*indices[i+1],c=3*indices[i+2]
+    const ux=positions[c]-positions[b],uy=positions[c+1]-positions[b+1],uz=positions[c+2]-positions[b+2]
+    const vx=positions[a]-positions[b],vy=positions[a+1]-positions[b+1],vz=positions[a+2]-positions[b+2]
+    const x=uy*vz-uz*vy,y=uz*vx-ux*vz,z=ux*vy-uy*vx
+    normals[a]+=x;normals[a+1]+=y;normals[a+2]+=z
+    normals[b]+=x;normals[b+1]+=y;normals[b+2]+=z
+    normals[c]+=x;normals[c+1]+=y;normals[c+2]+=z
+  }
+  for(let i=0;i<normals.length;i+=3){
+    const x=normals[i],y=normals[i+1],z=normals[i+2]
+    const scale=1/(Math.sqrt(x*x+y*y+z*z)||1)
+    normals[i]=x*scale
+    normals[i+1]=y*scale
+    normals[i+2]=z*scale
+  }
+  return new T.BufferAttribute(normals,3)
+}
+export function panelGrid(cols,rows,project,reverseDiagonal=false){
+  const count=(cols+1)*(rows+1)
+  const positions=new Float32Array(count*3)
+  const indices=count>65535?new Uint32Array(6*cols*rows):new Uint16Array(6*cols*rows)
+  let cursor=0
+  for(let row=0;row<=rows;row++)for(let col=0;col<=cols;col++){
+    const current=row*(cols+1)+col,prev=current-cols-1
+    positions.set(project(col/cols,row/rows),current*3)
+    if(!col||!row)continue
+    indices[cursor++]=prev-1
+    indices[cursor++]=prev
+    indices[cursor++]=reverseDiagonal?current-1:current
+    indices[cursor++]=reverseDiagonal?current-1:current
+    indices[cursor++]=reverseDiagonal?prev:current-1
+    indices[cursor++]=reverseDiagonal?current:prev-1
+  }
+  const geometry=new T.BufferGeometry()
+  geometry.userData.gridColumns=cols+1
+  geometry.setAttribute('position',new T.BufferAttribute(positions,3))
+  geometry.setIndex(new T.BufferAttribute(indices,1))
+  geometry.setAttribute('normal',panelNormals(positions,indices))
+  return geometry
+}
+
+// Rivets, trim buttons, LEDs and joints use just three sphere meshes. Build
+// each tessellation once and copy its packed arrays for the local sculptor.
+// A caller can still trim a lens or change its normals independently.
+const unitOvals=new Map()
+function ovalGeometry(columns,rows){
+  let source=unitOvals.get(columns)
+  if(!source){
+    source=new T.SphereGeometry(1,columns,rows)
+    unitOvals.set(columns,source)
+  }
+  // SphereGeometry.clone() tessellates the default 32 by 16 shell first.
+  const geometry=new T.BufferGeometry().copy(source)
+  geometry.type=source.type
+  geometry.parameters={...source.parameters}
+  return geometry
+}
+
 export function coachTools({parent,silver,low}){
   const carbon=steel(0x1c2026,0.54,0.248),inlet=steel(0x040509,0.03,0.86),lens=steel(0x26333f,0.631,0.112),grate=steel(0x323740,0.41,0.378)
   carbon.userData.panelFollower=inlet.userData.panelFollower=true
@@ -1380,7 +1586,8 @@ export function coachTools({parent,silver,low}){
     parent.add(mesh);return mesh
   }
   function oval(material,center,size){
-    const mesh=add(material,new T.SphereGeometry(1,low?10:26,low?6:14),center)
+    const small=Math.max(...size)<=.008
+    const mesh=add(material,ovalGeometry(low?10:small?16:26,low?6:small?8:14),center)
     mesh.scale.set(...size);return mesh
   }
   const block=(material,center,size)=>add(material,new T.BoxGeometry(...size),center)
@@ -1388,32 +1595,15 @@ export function coachTools({parent,silver,low}){
   function trim(material,gauge,project,detail=24){
     const count=low?Math.max(3,Math.ceil(detail/3)):detail
     const path=new T.CatmullRomCurve3(Array.from({length:count+1},(_,index)=>vector(project(index/count))))
-    return add(material,new T.TubeGeometry(path,count,gauge,low?4:gauge<0.006?5:8))
+    return add(material,bodyTube(path,count,gauge,low?4:gauge<0.006?5:8))
   }
   function path(material,gauge,points,detail=28){
     const curve=new T.CatmullRomCurve3(points.map(vector))
-    return add(material,new T.TubeGeometry(curve,low?Math.ceil(detail/3):detail,gauge,low?4:8))
+    return add(material,bodyTube(curve,low?Math.ceil(detail/3):detail,gauge,low?4:8))
   }
   function grid(material,width,height,project,reverseDiagonal=false){
     const cols=low?Math.max(1,Math.ceil(width*0.345)):width,rows=low?Math.max(1,Math.ceil(height*0.365)):height
-    const vertexCount=(cols+1)*(rows+1),positions=new Float32Array(vertexCount*3)
-    const indices=vertexCount>65535?new Uint32Array(6*cols*rows):new Uint16Array(6*cols*rows)
-    let cursor=0
-    for(let row=0;row<=rows;row++)for(let col=0;col<=cols;col++){
-      const current=row*(cols+1)+col,prev=current-cols-1
-      positions.set(project(col/cols,row/rows),current*3)
-      if(!col||!row)continue
-      indices[cursor++]=prev-1
-      indices[cursor++]=prev
-      indices[cursor++]=reverseDiagonal?current-1:current
-      indices[cursor++]=reverseDiagonal?current-1:current
-      indices[cursor++]=reverseDiagonal?prev:current-1
-      indices[cursor++]=reverseDiagonal?current:prev-1
-    }
-    const geometry=new T.BufferGeometry()
-    geometry.userData.gridColumns=cols+1
-    geometry.setAttribute('position',new T.BufferAttribute(positions,3));geometry.setIndex(new T.BufferAttribute(indices,1));geometry.computeVertexNormals()
-    return add(material,geometry)
+    return add(material,panelGrid(cols,rows,project,reverseDiagonal))
   }
   function border(material,gauge,project,cols=26,rows=14){
     for(const edge of [0,1]){
@@ -1429,16 +1619,22 @@ export function coachTools({parent,silver,low}){
   }
   function headlamp(project,light,period=false,depth=0){
     const rim=period?0.007:0.004
-    grid(inlet,38,5,project)
-    if(depth)grid(carbon,38,3,(around,ratio)=>project(around,1,-depth*ratio)).name='headlamp-collar'
+    roundGrid(grid,inlet,38,5,project,true)
+    if(depth)roundGrid(grid,carbon,38,3,(around,ratio)=>project(around,1,-depth*ratio)).name='headlamp-collar'
     trim(silver,rim,around=>project(around,1),39)
     if(low){
-      grid(light,24,4,(around,ratio)=>project(around,ratio*0.718,rim))
+      roundGrid(grid,light,24,4,(around,ratio)=>project(around,ratio*0.718,rim),true)
       return
     }
     const facets=period?24:16
     const cup=(around,ratio,lift=0)=>project(around,0.21+0.653*ratio,0.002+rim*(1.3*ratio**2+0.326*wave(around*facets)**2)+lift)
-    grid(silver,facets*6,8,cup)
+    const start=period?.226:(.711-.21)/.653
+    const sections=period?7:4
+    roundGrid(grid,silver,facets*6,sections,(around,ratio)=>cup(around,mix(start,1,ratio))).name='headlamp-reflector'
+    roundGrid(grid,grate,facets*6,2,(around,ratio)=>{
+      const seat=project(around,period?.914:.947,0)
+      return blend(cup(around,1),seat,ratio)
+    }).name='headlamp-return'
     trim(grate,0.0022,around=>cup(around,1,0.0006),46)
     if(period){
       const pane=(east,up)=>{
@@ -1449,11 +1645,14 @@ export function coachTools({parent,silver,low}){
         const across=bar/6.7,height=Math.sqrt(1-across**2)
         trim(silver,bar%3===0?0.00083:0.00053,ratio=>pane(across,height*(2*ratio-1)),12)
       }
-      grid(light,36,5,(around,ratio)=>project(around,0.358*ratio,0.013+0.005*(1-ratio**2)))
+      roundGrid(grid,grate,36,1,(around,ratio)=>blend(cup(around,start),project(around,.358,.013),ratio)).name='headlamp-socket'
+      roundGrid(grid,light,36,5,(around,ratio)=>project(around,0.358*ratio,0.013+0.005*(1-ratio**2)),true)
       trim(light,0.0023,around=>cup(around,0.623,0.0065),48)
     }else{
-      grid(lens,43,9,(around,ratio)=>project(around,0.711*ratio,0.008+0.007*(1-ratio**2)))
-      const emitter=grid(light,36,7,(around,ratio)=>project(around,0.443*ratio,0.015+0.003*(1-ratio**2)))
+      roundGrid(grid,grate,48,1,(around,ratio)=>blend(cup(around,start),project(around,.711,.008),ratio)).name='headlamp-socket'
+      roundGrid(grid,lens,48,9,(around,ratio)=>project(around,0.711*ratio,0.008+0.007*(1-ratio**2)),true)
+      roundGrid(grid,silver,36,1,(around,ratio)=>project(around,.443,.011+.004*ratio)).name='headlamp-emitter-seat'
+      const emitter=roundGrid(grid,light,36,7,(around,ratio)=>project(around,0.443*ratio,0.015+0.003*(1-ratio**2)),true)
       if(depth)emitter.name='headlamp-emitter'
       trim(silver,0.0016,around=>project(around,0.694,0.009),38)
       trim(light,0.0018,along=>project(0.116+0.265*along,0.574,0.011),17)
@@ -1467,9 +1666,9 @@ export function coachTools({parent,silver,low}){
     if(tieIn){
       const seat=low?1.06:1.054,segments=low?38:64
       const section=(around,ratio)=>ring(around,seat+.018*wave(ratio),mix(-reach,-tieIn,ratio))
-      grid(grate,segments,5,section).name='outlet-sleeve'
+      roundGrid(grid,grate,segments,5,section).name='outlet-sleeve'
       if(!low){
-        grid(outer,segments,6,(around,ratio)=>ring(around,seat+.013+.046*wave(ratio),-reach-.004-.009*ratio)).name='outlet-band'
+        roundGrid(grid,outer,segments,6,(around,ratio)=>ring(around,seat+.013+.046*wave(ratio),-reach-.004-.009*ratio)).name='outlet-band'
         trim(grate,.0018,around=>ring(around,seat+.018,-reach-.004),64)
         trim(grate,.0018,around=>ring(around,seat+.018,-reach-.013),64)
       }
@@ -1481,29 +1680,29 @@ export function coachTools({parent,silver,low}){
       }
       const metal=finish?.at(-1)??outer
       const shell=(around,ratio,lift=0)=>ring(around,1.054-.054*ratio+lift,-reach+ratio*(reach-.026))
-      grid(welded?weldMetal[0]:carbon,64,7,shell).name='outlet-shell'
+      roundGrid(grid,welded?weldMetal[0]:carbon,64,7,shell).name='outlet-shell'
       if(welded){
         const welds=wide>.06?66:54
-        grid(weldMetal[3],welds*5,7,(around,ratio)=>{
+        roundGrid(grid,weldMetal[3],welds*5,7,(around,ratio)=>{
           const ridge=wave(ratio),pattern=Math.cos(2*Math.PI*around*welds+ridge*2.1)
           return shell(around,.59+.137*ratio,(-.0006+(.0023+.00057*pattern)*ridge)/wide)
         }).name='outlet-weld'
       }
       const sleeve=finish??[outer]
-      for(const [index,material] of sleeve.entries())grid(material,64,4,(around,ratio)=>{
+      for(const [index,material] of sleeve.entries())roundGrid(grid,material,64,4,(around,ratio)=>{
         const position=(index+ratio)/sleeve.length
         return ring(around,1+0.037*wave(position),-0.026*(1-position))
       })
-      grid(metal,64,12,(around,ratio)=>ring(around,0.944+0.056*Math.cos(Math.PI*ratio),gauge*wave(ratio))).name='outlet-rim'
-      grid(grate,64,6,(around,ratio)=>ring(around,0.888-0.091*ratio,-0.016*ratio))
-      grid(inlet,64,7,(around,ratio)=>ring(around,0.797-0.083*ratio,-0.016-0.019*ratio))
-      grid(inlet,64,4,(around,ratio)=>ring(around,0.714*ratio,-0.042+0.007*ratio)).name='outlet-bore'
+      roundGrid(grid,metal,64,12,(around,ratio)=>ring(around,0.944+0.056*Math.cos(Math.PI*ratio),gauge*wave(ratio))).name='outlet-rim'
+      roundGrid(grid,grate,64,6,(around,ratio)=>ring(around,0.888-0.091*ratio,-0.016*ratio))
+      roundGrid(grid,inlet,64,7,(around,ratio)=>ring(around,0.797-0.083*ratio,-0.016-0.019*ratio))
+      roundGrid(grid,inlet,64,4,(around,ratio)=>ring(around,0.714*ratio,-0.042+0.007*ratio),true).name='outlet-bore'
       trim(grate,0.0013,around=>ring(around,1.008,-0.026),51)
       return
     }
-    grid(carbon,38,4,(around,ratio)=>ring(around,1.06-ratio*0.07,-reach+ratio*reach)).name='outlet-shell'
-    grid(inlet,38,3,(around,ratio)=>ring(around,.796*ratio,-.026+ratio*.009)).name='outlet-bore'
-    grid(grate,38,3,(around,ratio)=>ring(around,.933-.137*ratio,-.017*ratio))
+    roundGrid(grid,carbon,38,4,(around,ratio)=>ring(around,1.06-ratio*0.07,-reach+ratio*reach)).name='outlet-shell'
+    roundGrid(grid,inlet,38,3,(around,ratio)=>ring(around,.796*ratio,-.026+ratio*.009),true).name='outlet-bore'
+    roundGrid(grid,grate,38,3,(around,ratio)=>ring(around,.933-.137*ratio,-.017*ratio))
     trim(outer,gauge,around=>ring(around,1,0),42)
   }
   const steering=(hub,tilt)=>low?()=>{}:beginSteering(parent,hub,tilt)
@@ -1534,7 +1733,7 @@ export function coachTools({parent,silver,low}){
   }
   return {carbon,inlet,lens,grate,grid,trim,line,oval,block,path,border,duct,outlet,headlamp,steering,lights,pointer}
 }
-const boltProfile=[[1,-0.53],[1,0.06],[0.837,0.38],[0.431,0.38],[0.382,0.04],[0,0.04]]
+const boltProfile=[[0,0.04],[0.382,0.04],[0.431,0.38],[0.837,0.38],[1,0.06],[1,-0.53]]
 
 export function socketScrew(grid,metal,inner,base){
   return (center,normal,radius)=>{
@@ -1550,10 +1749,10 @@ export function socketScrew(grid,metal,inner,base){
       const angle=(around*6%1-.5)*Math.PI/3
       return ring(around,.374/Math.cos(angle),rise)
     }
-    grid(metal,18,3,(around,ratio)=>ring(around,1-.16*ratio**3,-.58+1.02*ratio)).name='socket-head'
-    grid(metal,18,1,(around,ratio)=>blend(ring(around,.84,.44),socket(around,.44),ratio)).name='socket-lip'
-    grid(inner,6,1,(around,ratio)=>socket(around,.44-.56*ratio)).name='socket-wall'
-    grid(base,6,1,(around,ratio)=>blend(ring(around,0,-.12),socket(around,-.12),ratio)).name='socket-floor'
+    roundGrid(grid,metal,18,3,(around,ratio)=>ring(around,1-.16*ratio**3,-.58+1.02*ratio)).name='socket-head'
+    roundGrid(grid,metal,18,1,(around,ratio)=>blend(ring(around,.84,.44),socket(around,.44),ratio)).name='socket-lip'
+    roundGrid(grid,inner,6,1,(around,ratio)=>socket(around,.44-.56*ratio)).name='socket-wall'
+    roundGrid(grid,base,6,1,(around,ratio)=>blend(ring(around,0,-.12),socket(around,-.12),ratio),true).name='socket-floor'
   }
 }
 
@@ -1655,11 +1854,11 @@ export function roadDiffuser(kit,low,fascia,{stations,depth,thickness,accent}){
 
 function socketHead(grid,material,center,angle,gauge){
   const normal=Math.sin(angle),vertical=Math.cos(angle)
-  return grid(material,6,5,(around,row)=>{
+  return roundGrid(grid,material,6,5,(around,row)=>{
     const [radius,height]=boltProfile[Math.round(5*row)]
-    const phase=2*Math.PI*around,run=radius*Math.sin(phase)
+    const phase=-2*Math.PI*around,run=radius*Math.sin(phase)
     return [center[0]+gauge*radius*Math.cos(phase),center[1]+gauge*(run*vertical-height*normal),center[2]+gauge*(run*normal+height*vertical)]
-  })
+  },true)
 }
 
 export function sillTray({grid,trim},material,fastener,side,wall,floor,start,end,low){
@@ -1697,20 +1896,21 @@ export function coachCap(car,options,radius=car.wheelRadius??0.35){
   return {nose,tail,axle,widthAt,sweep,deck,cap,corner}
 }
 
-function stitchQuarter(side,quarter,rear){
-  const cols=quarter.geometry.userData.gridColumns,width=rear.geometry.userData.gridColumns
-  const {position,normal}=quarter.geometry.attributes,other=rear.geometry.attributes
-  const rows=position.count/cols,first=new T.Vector3(),second=new T.Vector3()
+export function stitchQuarter(side,quarter,fascia,front=false,topFirst=false){
+  const cols=quarter.geometry.userData.gridColumns,width=fascia.geometry.userData.gridColumns
+  const {position,normal}=quarter.geometry.attributes,other=fascia.geometry.attributes
+  const rows=other.position.count/width,first=new T.Vector3(),second=new T.Vector3()
+  const direction=side*(front?-1:1)*(topFirst?-1:1)
   for(let row=0;row<rows;row++){
-    const slot=(row+1)*cols-1,edge=(rows-1-row)*width+(side>0?width-1:0)
+    const slot=row*cols+(front?0:cols-1)
+    const edge=(topFirst?row:rows-1-row)*width+(side>0?width-1:0)
     first.fromBufferAttribute(other.position,edge)
     position.setXYZ(slot,first.x,first.y,first.z)
-    first.fromBufferAttribute(normal,slot).multiplyScalar(side)
+    first.fromBufferAttribute(normal,slot).multiplyScalar(direction)
     second.fromBufferAttribute(other.normal,edge).add(first).normalize()
     other.normal.setXYZ(edge,second.x,second.y,second.z)
-    normal.setXYZ(slot,side*second.x,side*second.y,side*second.z)
+    normal.setXYZ(slot,direction*second.x,direction*second.y,direction*second.z)
   }
-  quarter.name='rolled-quarter'
 }
 
 export function coachkit(config,options){
@@ -1745,22 +1945,47 @@ export function coachkit(config,options){
     const point=[across*edge-Math.sign(across)*corner(depth,ratio),level,sweep(depth,ratio)+end*(push+bow)]
     return options.bumperShape?options.bumperShape(point,depth,ratio):point
   }
-  let rearPanel
+  let frontPanel,rearPanel
+  const joinCorners=(car.type==='G'||options.joinCorners)&&!config.low
+  const deckSpan=ratio=>1-(1-ratio)**1.625
   for(const end of [-1,1]){
     const depth=end<0?nose:tail
     const fasciaPanel=(along,ratio)=>{
-      const across=along*2-1
+      let across=along*2-1
+      if(joinCorners){
+        const edge=deckSpan(Math.abs(across))
+        if(ratio===1)return cap(Math.sign(across),depth,edge)
+        across=mix(across,Math.sign(across)*edge,ease((ratio-.6)/.4))
+      }
       const base=end===1&&options.rearFloor?options.rearFloor(across):floor
       return face(end,across,mix(base,deck(depth,Math.abs(across)),ratio))
     }
-    const panel=grid(paint,102,42,fasciaPanel)
+    const panel=grid(paint,joinCorners?88:102,42,fasciaPanel)
     if(end===1)options.rearOutlets?.(panel,fasciaPanel,{...tools,face})
     if(end===1)rearPanel=panel
+    else frontPanel=panel
     panel.userData[end===1?'rearPanel':'frontPanel']=true
     if(end===1&&[12,13,14].includes(car.id))panel.name='classic-valance'
     if(end===1&&car.type==='G')panel.name='gt-valance'
     if(car.type==='R')panel.name=end===1?'rally-valance':'rally-nose'
+    if(end<0&&options.frontLip===false)continue
     if(end===1&&(options.rearFloor||[44,45,55].includes(car.id)))continue
+    if(options.wrapLip&&!config.low){
+      const blade=(along,depth,under)=>{
+        const across=along*2-1
+        const point=face(end,across,floor,.042-.152*depth)
+        point[0]+=across*(.036-.084*depth**2)
+        point[1]+=.007+.01*depth-.019*under
+        return point
+      }
+      for(const edge of [0,1]){
+        grid(carbon,88,9,(along,depth)=>blade(along,depth,edge)).name='hatch-lip-skin'
+        grid(carbon,88,2,(along,under)=>blade(along,edge,under)).name='hatch-lip-edge'
+        grid(carbon,2,9,(under,depth)=>blade(edge,depth,under)).name='hatch-lip-side'
+      }
+      trim(tools.grate,.003,along=>blade(along,0,.179),88)
+      continue
+    }
     const lip=(along,ratio)=>{
       const across=along*2-1,point=face(end,across,floor,0.042-0.152*ratio)
       point[0]+=0.054*across;point[1]+=0.015*ratio-0.015;return point
@@ -1769,7 +1994,7 @@ export function coachkit(config,options){
   }
   const shoulderRise={
     0:[9,22],12:[9],24:[18],25:[18],26:[18],27:[29],29:[8],30:[14],37:[22],39:[12],40:[33],41:[18],42:[35,5],
-    43:[9,6],46:[22],48:[15],50:[45,10],51:[31],52:[46,29],53:[34],54:[19],55:[34,5],58:[11],59:[6]
+    43:[9,6],46:[22],48:[15],50:[45,10],51:[31],52:[46,29],53:[34],54:[19],55:[34,5],58:[15],59:[15]
   }[car.id]
   const arches=[-1,1].map((end,index)=>{
     const level=car.wheels?.[index]?.[2]??radius
@@ -1785,7 +2010,7 @@ export function coachkit(config,options){
   for(const side of [-1,1]){
     const skin=grid(paint,196,44,(along,ratio)=>{
       const depth=mix(nose,tail,along)
-      return cap(side,depth,mix(opening(depth),1,1-(1-ratio)**1.625))
+      return cap(side,depth,mix(opening(depth),1,deckSpan(ratio)))
     })
     skin.name='coach-deck'
     options.deckVents?.(skin.geometry,tools,side,cap)
@@ -1799,8 +2024,10 @@ export function coachkit(config,options){
         const depth=mix(start,end,along)
         return wall(side,depth,mix(deck(depth,1),floor,ratio))
       }
-      const panel=grid(paint,Math.ceil((end-start)*(rolled?86:48)),rolled?42:30,sidePanel)
-      if(rolled)stitchQuarter(side,panel,rearPanel)
+      const panel=grid(paint,Math.ceil((end-start)*(rolled?86:48)),rolled||joinCorners&&start!==startDoor?42:30,sidePanel)
+      if(rolled||joinCorners&&end===tail)stitchQuarter(side,panel,rearPanel)
+      if(rolled)panel.name='rolled-quarter'
+      if(joinCorners&&start===nose)stitchQuarter(side,panel,frontPanel,true)
       if(end===tail)options.quarterOutlets?.(panel,sidePanel,{...tools,wall},side)
       if(start===nose&&car.type==='G')panel.name='gt-dive-mount'
       if(start===startDoor&&car.type==='G')panel.name='gt-side-panel'
@@ -1890,11 +2117,11 @@ export function coachkit(config,options){
     mirrorMount(parent,side,anchor,center,local(0,0,0.052),radiusX*size*0.852,radiusY*size*0.852,{size,exponent,lean,elbow,support})
     path(carbon,race?0.014:0.019,[anchor,elbow,support],16)
     const shell=(around,along)=>profile(around,Math.sin(1.828*along),-0.071+0.119*along**1.497)
-    grid(material,44,18,shell).name='pod-shell'
-    grid(black,44,5,(around,ratio)=>profile(around,mix(Math.sin(1.828),0.881,ratio),0.048+0.012*ratio)).name='pod-seal'
+    roundGrid(grid,material,44,18,shell,true).name='pod-shell'
+    roundGrid(grid,black,44,5,(around,ratio)=>profile(around,mix(Math.sin(1.828),0.881,ratio),0.048+0.012*ratio)).name='pod-seal'
     reflectiveGlass??=steel(0xabbfc8,0.941,0.072)
-    grid(reflectiveGlass,44,8,(around,ratio)=>profile(around,0.852*ratio,0.047+0.005*(1-ratio**2))).name='pod-pane'
-    grid(inlet,44,3,(around,ratio)=>profile(around,mix(0.881,0.852,ratio),0.06-0.013*ratio)).name='pod-inset'
+    roundGrid(grid,reflectiveGlass,44,8,(around,ratio)=>profile(around,0.852*ratio,0.047+0.005*(1-ratio**2)),true).name='pod-pane'
+    roundGrid(grid,inlet,44,3,(around,ratio)=>profile(around,mix(0.881,0.852,ratio),0.06-0.013*ratio)).name='pod-inset'
     if(config.low)return
     trim(carbon,0.003,around=>profile(around,0.881,0.06),43)
     trim(black,0.0014,around=>profile(around,0.845,0.047),43).name='pod-trim'
@@ -2249,6 +2476,7 @@ export function manualLever(parent,car,lever,base,side=1,flex,sequential=false){
   pose()
   function update(sim){
     if(!Number.isFinite(sim?.clock)||!Number.isFinite(sim?.gear)){
+      if(gear===null)return
       gear=null;player=undefined;shift.weight=0;east=south=pressure=pull=0;pose()
       return
     }
@@ -2262,6 +2490,11 @@ export function manualLever(parent,car,lever,base,side=1,flex,sequential=false){
       start=reachStart+.105*(1-fromGrip)
       fromEast=east;fromSouth=south;fromPressure=pressure
       direction=Math.sign(next-gear);priorPull=pull
+    }else if(prior>=start+shiftTime+.14){
+      // The last frame already reached the slot and released the grip.
+      // Keep tracking time so a replay seek still resets the lever.
+      prior=sim.clock
+      return
     }
     prior=sim.clock;gear=next;resetSerial=sim.resetSerial;player=sim.player
     const grip=sim.clock>=start?1:mix(fromGrip,1,T.MathUtils.smoothstep(sim.clock,reachStart,start))

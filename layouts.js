@@ -52,7 +52,8 @@ US5|沃特金斯格伦|Watkins Glen|5430|hill|
 US6|印第安纳波利斯椭圆|Indianapolis 500 Oval|4023.36|park|
 US7|代托纳国际赛道|Daytona International Speedway|4023.36|park|
 US8|马丁斯维尔短椭圆|Martinsville Speedway|846.514944|park|
-US9|拉古纳塞卡|Laguna Seca|3602|hill|`
+US9|拉古纳塞卡|Laguna Seca|3602|hill|
+A04|青岚环道|Mistwood Park|2110|hill|-22 -44 2 -42 26 -35 46 -22 54 -5 50 12 37 21 20 20 5 16 -8 18 -19 30 -34 39 -50 34 -61 20 -65 8 -62 0 -58 -24 -45 -39`
 
 function startingGrid(knots){
   const start=knots[0].clone().lerp(knots[1],0.41)
@@ -211,6 +212,11 @@ const banking={
 }
 
 const originals={
+  // The Drive Sim outline starts on its long northern tangent here.
+  A04:{
+    heightAt:profile([[0,0],[.06,.3],[.17,4.6],[.26,7.2],[.39,2.8],[.51,-2.4],[.61,-.9],[.69,1.6],[.81,-3.6],[.93,-.5],[1,0]]),
+    widthAt:profile([[0,7.4],[.105,7.4],[.24,6.3],[.33,6.55],[.46,5.95],[.59,6.25],[.73,6.13],[.9,6.8],[1,7.4]])
+  },
   A01:{
     heightAt:profile([[0,0],[.093,-1.71],[.151,.45],[.249,1.81],[.349,6.91],[.421,1.04],[.55,4.6],[.719,-1.8],[.84,.94],[1,0]]),
     widthAt:profile([[0,7.61],[.072,7.42],[.143,7.83],[.28,6.28],[.324,6.53],[.432,7.19],[.551,6.06],[.701,6.62],[.802,7.71],[.889,6.47],[1,7.61]])
@@ -238,7 +244,7 @@ function bankProfile(ranges,length){
   }
 }
 
-export const tracks=layouts.split('\n').map((line,index)=>{
+function makeTrack(line,index){
   const [id,title,name,meters,region,coords]=line.split('|')
   const length=Number(meters),city=region==='city',desert=region==='desert'
   const bankAt=banking[id]?bankProfile(banking[id],length):undefined
@@ -259,4 +265,24 @@ export const tracks=layouts.split('\n').map((line,index)=>{
   const path=new CatmullRomCurve3(nodes,true)
   const points=path.getPoints(nodes.length*10)
   return {id,index,title,name,region,city,desert,length,points,original:true,width:7.1,...originals[id],landmarks:geometricCorners(points,length)}
-})
+}
+
+// Opening the garage needs one course. Keep stable indices and cache each
+// finished course directly in the array so driving reads ordinary objects.
+const trackIndices=new Map()
+export const tracks=[]
+for(const [index,line] of layouts.split('\n').entries()){
+  trackIndices.set(line.slice(0,line.indexOf('|')),index)
+  function store(value){
+    Object.defineProperty(tracks,index,{value,writable:true,enumerable:true,configurable:true})
+    return value
+  }
+  Object.defineProperty(tracks,index,{
+    enumerable:true,configurable:true,
+    get(){return store(makeTrack(line,index))},set:store
+  })
+}
+export function trackById(id){
+  const index=trackIndices.get(id)
+  return index===undefined?undefined:tracks[index]
+}

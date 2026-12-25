@@ -1,4 +1,16 @@
 import * as T from 'three'
+import {radianceFormat} from './native-radiance.js'
+import {applyCabinIrradiance,cockpitLightField} from './cockpit-light.js'
+import {mountConsoleControls,mountConsoleAir,mountIgnition,mountDrsGuard,mountThumbRoller,mountWheelDial} from './pdk-console.js'
+import {offlineTrim,batchWheelTrim} from './pdk-trim.js'
+import {selectorNeck,selectorSeams,selectorClimate} from './pdk-selector.js'
+import {tachShiftStrips} from './cockpit-992-shift.js'
+import {doorPull992,pullEdges992} from './cockpit-992-pull.js'
+import {chrono992} from './cockpit-992-chrono.js'
+import {media992,outlet992,binnacle992,wheel992,selector992,release992} from './cockpit-992-interior.js'
+import {gt3BucketSeat} from './cockpit-gt3-seat.js'
+import {gt3FireBottle} from './cockpit-gt3-safety.js'
+import {displayedTrackSignal} from './race-caution.js'
 import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js'
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
 import {metal,basic,add,texture} from './models.js'
@@ -13,7 +25,7 @@ import {kurzheckProfile,kurzheckMirror} from './kurzheck.js'
 import {gtfortyProfile} from './gtforty.js'
 import {maranelloProfile,maranelloMirror} from './maranello.js'
 import {gt3Top,gt3Cap,gt3Outlets} from './gt3.js'
-import {vehicleFinish,wetFinish,updateWetFinish} from './vehicle-finish.js'
+import {vehicleFinish,wetFinish,updateWetFinish,updateRaceFinish} from './vehicle-finish.js'
 import {deformation,mirrorCracks,mirrorSeverity,mirrorTurn,mirrorVibration} from './crumple.js'
 import {glazingResponse,lampPower} from './scrape.js'
 import {headLamps} from './reflection-hulls.js'
@@ -23,21 +35,155 @@ import {instrumentPanel,indicatedGear,netBatteryPower,brakeRequest,driveRequest,
 import {transmission} from './transmission.js'
 import {shelter,sprayWash,sampledWash,rainfallWind,windscreenRain,rainShelter} from './weather-cover.js'
 import {roadFrame} from './road-frame.js'
+import {prepareSleeveMorphs,sleeveElbowBlend,sleeveMorphWeights} from './driver-sleeve-shape.js'
 import {liveTraffic,nearbyLane,nearDistanceLabel,reverseMotion,separateRoads,vehicleDirection} from './lap-results.js'
 
-function batch(group){
+const padTemplates=new Map()
+function padTemplate(segments){
+  // Each face needs a separate grid for its UV seam. The corner directions and
+  // fractions of the rounded UV arcs depend only on the subdivision count.
+  const steps=2*segments+1,grid=new T.BoxGeometry(1,1,1,steps,steps,steps)
+  const {position,normal}=grid.attributes
+  // Keep the full precision directions for the positions before the final Float32 write.
+  const directions=new Float64Array(position.array.length),arcs=[]
+  const point=new T.Vector3(),face=new T.Vector3(),projected=new T.Vector3()
+  function arc(axis,projection,flip){
+    projected.copy(point);projected[projection]=0
+    const ratio=1-projected.normalize().angleTo(face)/(Math.PI/4)
+    arcs.push({dimension:'xyz'.indexOf(axis),negative:point[axis]<=0,ratio,flip})
+  }
+  for(let index=0;index<position.count;index++){
+    point.fromBufferAttribute(position,index);face.fromBufferAttribute(normal,index)
+    for(const axis of ['x','y','z'])point[axis]-=Math.sign(point[axis])*0.5/steps
+    point.normalize().toArray(directions,index*3)
+    normal.setXYZ(index,point.x,point.y,point.z)
+    const horizontal=face.x?'z':'x',vertical=face.y?'z':'y'
+    arc(horizontal,vertical,face.x!==1&&face.z!==-1)
+    arc(vertical,horizontal,face.y!==1)
+  }
+  return {grid,directions,arcs}
+}
+
+function roundedPad(width,height,depth,segments,bevel){
+  if(!padTemplates.has(segments))padTemplates.set(segments,padTemplate(segments))
+  const {grid,directions,arcs}=padTemplates.get(segments)
+  const geometry=new T.BufferGeometry().copy(grid)
+  const {position,uv}=geometry.attributes
+  const radius=Math.min(width/2,height/2,depth/2,bevel),arc=Math.PI*radius/2
+  const sizes=[width,height,depth].map(length=>{
+    const center=Math.max(length-2*radius,0)
+    return {half:center/2,straight:center/(arc+center),curve:0.5*arc/(arc+center)}
+  })
+  for(let i=0;i<position.array.length;i++){
+    position.array[i]=Math.sign(position.array[i])*sizes[i%3].half+directions[i]*radius
+  }
+  for(let i=0;i<arcs.length;i++){
+    const {dimension,negative,ratio,flip}=arcs[i],{straight,curve}=sizes[dimension]
+    const value=negative?straight+curve+curve*(1-ratio):ratio*curve
+    uv.array[i]=flip?1-value:value
+  }
+  return geometry
+}
+
+// Keep each rim's own normals and UV seam. The triangles of a flat cap
+// all have the same center position, normal and UV, so one center suffices.
+const discTemplates=new Map()
+function discTemplate(segments){
+  const ring=segments+1,top=ring*2,bottom=ring*3,center=ring*4
+  const geometry=new T.BufferGeometry(),indices=[]
+  const normal=new T.BufferAttribute(new Float32Array((center+2)*3),3)
+  const uv=new T.BufferAttribute(new Float32Array((center+2)*2),2)
+  const circle=new Float64Array(ring*2),axis=new T.Vector3()
+  for(let i=0;i<ring;i++){
+    const u=i/segments,angle=u*(Math.PI*2),x=Math.sin(angle),z=Math.cos(angle)
+    circle[2*i]=x;circle[2*i+1]=z
+    axis.set(x,0,z).normalize()
+    normal.setXYZ(i,axis.x,0,axis.z);normal.setXYZ(i+ring,axis.x,0,axis.z)
+    uv.setXY(i,u,1);uv.setXY(i+ring,u,0)
+    normal.setY(top+i,1);normal.setY(bottom+i,-1)
+    uv.setXY(top+i,0.5+z*0.5,0.5+x*0.5);uv.setXY(bottom+i,0.5+z*0.5,0.5-x*0.5)
+  }
+  normal.setY(center,1);normal.setY(center+1,-1)
+  uv.setXY(center,0.5,0.5);uv.setXY(center+1,0.5,0.5)
+  for(let i=0;i<segments;i++)indices.push(i,ring+i,i+1,ring+i,ring+i+1,i+1)
+  for(let i=0;i<segments;i++)indices.push(top+i,top+i+1,center)
+  for(let i=0;i<segments;i++)indices.push(bottom+i+1,bottom+i,center+1)
+  geometry.addGroup(0,segments*6,0)
+  geometry.addGroup(segments*6,segments*3,1)
+  geometry.addGroup(segments*9,segments*3,2)
+  geometry.setIndex(indices);geometry.setAttribute('normal',normal);geometry.setAttribute('uv',uv)
+  return {geometry,circle}
+}
+
+function discGeometry(radius,depth,segments){
+  if(!discTemplates.has(segments))discTemplates.set(segments,discTemplate(segments))
+  const {geometry,circle}=discTemplates.get(segments)
+  const ring=segments+1,half=depth/2
+  const position=new T.BufferAttribute(new Float32Array((ring*4+2)*3),3)
+  for(let i=0;i<ring;i++){
+    const x=radius*circle[2*i],z=radius*circle[2*i+1]
+    position.setXYZ(i,x,half,z);position.setXYZ(ring+i,x,-half,z)
+    position.setXYZ(2*ring+i,x,half,z);position.setXYZ(3*ring+i,x,-half,z)
+  }
+  position.setY(4*ring,half);position.setY(4*ring+1,-half)
+  return geometry.clone().setAttribute('position',position)
+}
+
+function mergeIndexed(geometries){
+  if(!geometries.some(geometry=>geometry.index))return mergeGeometries(geometries)
+  // Keep shared vertices on curved parts, even when the same material has flat cutouts.
+  let vertices=0,count=0
+  for(const geometry of geometries){
+    vertices+=geometry.attributes.position.count
+    count+=geometry.index?.count??geometry.attributes.position.count
+  }
+  const indices=vertices>65535?new Uint32Array(count):new Uint16Array(count)
+  let offset=0,cursor=0
+  for(const geometry of geometries){
+    const index=geometry.index,points=geometry.attributes.position.count
+    if(index){
+      for(let i=0;i<index.count;i++)indices[cursor++]=offset+index.getX(i)
+      geometry.setIndex(null)
+    }else{
+      for(let i=0;i<points;i++)indices[cursor++]=offset+i
+    }
+    offset+=points
+  }
+  return mergeGeometries(geometries).setIndex(new T.BufferAttribute(indices,1))
+}
+
+// Only opt in for static colors on otherwise identical materials.
+function colorBatch(materials){
+  const shared=materials[0].clone()
+  shared.color.setScalar(1);shared.vertexColors=true
+  return {materials,shared}
+}
+
+function batch(group,keepIndices=true,palette){
   const batches=new Map()
   for(const child of [...group.children]){
-    if(!child.isMesh)continue
+    if(!child.isMesh||child.isInstancedMesh)continue
     child.updateMatrix()
-    const geo=child.geometry.index?child.geometry.toNonIndexed():child.geometry.clone()
+    // Keep per-corner addressing only on parts that use it.
+    const byCorner=child.geometry.userData.byCorner
+    const geo=child.geometry.index&&(!keepIndices||byCorner)?child.geometry.toNonIndexed():new T.BufferGeometry().copy(child.geometry)
     geo.applyMatrix4(child.matrix)
-    if(!batches.has(child.material))batches.set(child.material,[])
-    batches.get(child.material).push(geo)
+    let material=child.material
+    if(palette?.materials.includes(material)){
+      const values=new Float32Array(geo.attributes.position.count*3)
+      for(let i=0;i<values.length;i+=3)material.color.toArray(values,i)
+      geo.setAttribute('color',new T.BufferAttribute(values,3))
+      material=palette.shared
+    }
+    if(!batches.has(material))batches.set(material,[])
+    batches.get(material).push(geo)
     child.geometry.dispose();child.removeFromParent()
   }
   try{
-    for(const [material,geos] of batches)add(group,mergeGeometries(geos),material)
+    for(const [material,geos] of batches){
+      const geometry=geos.length===1?geos.pop():keepIndices?mergeIndexed(geos):mergeGeometries(geos)
+      add(group,geometry,material).matrixAutoUpdate=false
+    }
   }finally{
     for(const geos of batches.values())for(const geometry of geos)geometry.dispose()
   }
@@ -52,13 +198,102 @@ function curve(geometry,across,depth,radius=1.86){
   return geometry
 }
 
-function formulaWarnings(cluster,marshals){
-  const off=0x222733,colors={yellow:0xffd32b,doubleYellow:0xffd32b,blue:0x3e8bff,green:0x46ed72,chequered:0xffffff,nextSlow:0xffcd25,slow80:0xff9826}
+function lampSockets(parent,material,lamps){
+  const {radius}=lamps.geometry.parameters
+  const profile=[new T.Vector2(1.26*radius,-radius),new T.Vector2(1.26*radius,-0.34*radius),
+    new T.Vector2(1.14*radius,-0.16*radius),new T.Vector2(0.97*radius,-0.16*radius)]
+  const socket=new T.LatheGeometry(profile,12),center=new T.Vector3()
+  for(let index=0;index<lamps.count;index++){
+    center.fromArray(lamps.instanceMatrix.array,16*index+12)
+    add(parent,socket,material,center.x,center.y,center.z).rotation.x=Math.PI/2
+  }
+}
+
+// A five-light red bar follows the carbon rim. Thresholds are fractions of
+// this car's game rev limit, with the final light tied to the shift prompt.
+function ferrariShiftLamps(wheel,trim,black){
+  const rim=wheel.userData.rim,steps=[.65,.725,.8,.875,.95],count=steps.length,diameter=.0054
+  const lamps=new T.InstancedMesh(new T.SphereGeometry(diameter/2,12,7),new T.MeshBasicMaterial(),count)
+  const matrix=new T.Matrix4(),arc=[]
+  for(let offset=-3;offset<=3;offset++){
+    const angle=offset*.066,level=Math.cos(angle)
+    const x=rim.radius*Math.sin(angle),y=rim.radius*level+rimLift(level,rim.flatten,rim.upperFlatten)
+    arc.push(new T.Vector3(x,y,.0147))
+    if(Math.abs(offset)<=2)lamps.setMatrixAt(offset+2,matrix.makeTranslation(x,y,.0207))
+  }
+  add(wheel,new T.TubeGeometry(new T.CatmullRomCurve3(arc),24,.0054,8),black)
+  lampSockets(wheel,trim,lamps)
+  lamps.name='shift-lights';wheel.add(lamps);wheel.userData.revLights=lamps
+  const dark=new T.Color(0x37120e),lit=new T.Color(0xff2917),flash=new T.Color(0xff9675)
+  let prior=-1
+  const update=(rev=0,clock=0)=>{
+    let active=0
+    while(active<count&&rev>=steps[active])active++
+    if(active===count&&Math.floor(clock*13)%2===1)active++
+    if(active===prior)return
+    prior=active
+    for(let i=0;i<count;i++)lamps.setColorAt(i,active>count?flash:i<active?lit:dark)
+    lamps.instanceColor.needsUpdate=true
+  }
+  update();wheel.userData.updateLights=update
+  return update
+}
+
+function lensTint(lamps){
+  const {geometry,material}=lamps
+  const normals=geometry.attributes.normal
+  const colors=new T.BufferAttribute(new Float32Array(normals.count*3),3)
+  for(let index=0;index<normals.count;index++){
+    const x=normals.getX(index),y=normals.getY(index),front=Math.max(0,normals.getZ(index))
+    const reflection=Math.exp(-9*((x+0.32)**2+(y-0.47)**2))*front
+    const core=0.48+0.65*front+0.75*reflection
+    colors.setXYZ(index,core,core+0.16*reflection,core+0.28*reflection)
+  }
+  geometry.setAttribute('color',colors)
+  material.vertexColors=true
+}
+
+function screenBezel(parent,material,width,height,depth,shade=0){
+  // Keep the LCD opening square while the outer chamfer rises into the sun hood.
+  const positions=[],uv=[],indices=[]
+  for(const [margin,corner,level] of [[0.003,0.0026,-0.0015],[0.003,0.0026,0.0003],[0.0022,0.002,0.0013],[0.001,0.001,0.0013],[0.0001,0.0001,-0.0006]]){
+    const half=width/2+margin,rise=height/2+margin
+    const loop=[[half,corner-rise],[half,rise-corner],[half-corner,rise],[corner-half,rise],
+      [-half,rise-corner],[-half,corner-rise],[corner-half,-rise],[half-corner,-rise]]
+    const start=positions.length/3
+    for(const [index,[x,y]] of loop.entries()){
+      const hood=level>0?shade*T.MathUtils.smoothstep(y,-height/2,height/2):0
+      positions.push(x,y,depth+level+hood)
+      uv.push(x/width+0.5,y/height+0.5)
+      if(start){
+        const a=start+index,b=start+(index+1)%8
+        indices.push(a-8,b-8,a,a,b-8,b)
+      }
+    }
+  }
+  const bezel=new T.BufferGeometry()
+  bezel.setAttribute('position',new T.Float32BufferAttribute(positions,3))
+  bezel.setAttribute('uv',new T.Float32BufferAttribute(uv,2))
+  bezel.setIndex(indices);bezel.computeVertexNormals()
+  add(parent,bezel,material)
+}
+
+export function marshalLampActive(signal,index){
+  if(signal==='yellow')return index%3===1
+  if(signal==='fullCourse')return index%3<2
+  if(signal==='nextSlow')return index%3!==1
+  if(signal==='chequered')return index%2===0
+  return true
+}
+
+function formulaWarnings(cluster,marshals,anodized){
+  const off=0x222733,colors={yellow:0xffd32b,fullCourse:0xffd32b,doubleYellow:0xffd32b,blue:0x3e8bff,green:0x46ed72,chequered:0xffffff,nextSlow:0xffcd25,slow80:0xff9826}
   const face=new T.MeshBasicMaterial({toneMapped:false})
   const lamps=new T.InstancedMesh(new T.SphereGeometry(0.0023,16,8),face,6)
   const matrix=new T.Matrix4(),color=new T.Color()
   lamps.name='marshal-lights';cluster.add(lamps)
   for(let index=0;index<6;index++)lamps.setMatrixAt(index,matrix.makeTranslation(index<3?-0.055:0.055,0.021-index%3*0.009,0.0074))
+  lampSockets(cluster,anodized,lamps)
   let previous=null,over=false
   return {
     update(){
@@ -66,7 +301,7 @@ function formulaWarnings(cluster,marshals){
       if(signal===previous&&excess===over)return
       previous=signal;over=excess
       for(let index=0;index<6;index++){
-        const active=signal==='yellow'?index%3===1:signal==='chequered'?index%2===0:signal==='nextSlow'?index%3!==1:true
+        const active=marshalLampActive(signal,index)
         const tint=excess?0xff3229:colors[signal]
         lamps.setColorAt(index,color.set(active&&tint?tint:off))
       }
@@ -75,7 +310,7 @@ function formulaWarnings(cluster,marshals){
   }
 }
 
-function gtWarnings(cluster,offset,span){
+function gtWarnings(cluster,offset,span,anodized){
   const lamps=new T.InstancedMesh(new T.SphereGeometry(0.0034,12,8),basic(0xffffff),8)
   const matrix=new T.Matrix4(),color=new T.Color(),previous=new Int32Array(8).fill(-1)
   const off=0x1e2126
@@ -85,6 +320,7 @@ function gtWarnings(cluster,offset,span){
     const side=index<4?-1:1,front=index%4<2
     lamps.setMatrixAt(index,matrix.makeTranslation(offset*side,(front?span:-span)+(index%2?-0.0045:0.0045),0.006))
   }
+  lampSockets(cluster,anodized,lamps)
   function set(index,tint){
     if(previous[index]===tint)return
     lamps.setColorAt(index,color.set(tint))
@@ -374,22 +610,38 @@ function frontWishbones(root,car,hub,side,width,radius,carbon,alloy,black,bonnet
   align();return align
 }
 
-function darkWeave(){
-  const map=texture(128,128,ctx=>{
-    for(let row=0;row<16;row++)for(let column=0;column<16;column++){
-      const vertical=(row+column)%4<2
-      for(let stripe=0;stripe<8;stripe++){
-        const grey=vertical?[23,32,28,39,50,46,37,32][stripe]:[29,38,42,55,62,71,57,45][stripe]
-        ctx.fillStyle=`rgb(${grey},${grey+1},${grey+4})`
-        ctx.fillRect(column*8+(vertical?stripe:0),row*8+(vertical?0:stripe),vertical?1:8,vertical?8:1)
-      }
+// Reuse the immutable canvas between races. Every cockpit owns its sampler
+// transform and can dispose its GPU texture independently on garage return.
+function trimMap(create){
+  let template
+  return ()=>{
+    template??=create()
+    return template.clone()
+  }
+}
+
+const darkWeave=trimMap(()=>{
+  const map=texture(256,256,ctx=>{
+    const pixels=ctx.createImageData(256,256),data=pixels.data
+    // Two-over-two twill. Shade each tow across its width and roll both ends
+    // under the crossing bundle, keeping the tile continuous at all four edges.
+    const warp=[25,33,31,38,45,39,51,48,53,47,45,41,44,34,35,23]
+    const weft=[29,44,38,55,50,61,68,57,76,69,74,58,60,56,47,35]
+    for(let row=0;row<256;row++)for(let column=0;column<256;column++){
+      const phase=((row>>4)+(column>>4))&3,vertical=phase<2
+      const across=(vertical?column:row)&15,along=((vertical?row:column)&15)+16*(phase&1)
+      const bend=(along-15.5)/16,squared=bend*bend,face=1-squared*squared
+      const grey=(vertical?warp:weft)[across]*(0.63+0.48*face)
+      const offset=(row*256+column)*4
+      data[offset]=grey;data[offset+1]=grey+1;data[offset+2]=grey+4;data[offset+3]=255
     }
+    ctx.putImageData(pixels,0,0)
   })
   map.wrapS=map.wrapT=T.RepeatWrapping;map.repeat.set(12,5);map.rotation=0.57
   return map
-}
+})
 
-function hideGrain(){
+const hideGrain=trimMap(()=>{
   let seed=74163
   const random=()=>{
     seed=Math.imul(seed,1664525)+1013904223>>>0
@@ -397,27 +649,29 @@ function hideGrain(){
   }
   const map=texture(384,384,ctx=>{
     const pixels=ctx.createImageData(384,384)
-    const count=64,centers=Array.from({length:count*count},()=>[random(),random(),random()])
+    const count=64,centers=Float64Array.from({length:count*count*3},random)
+    const data=pixels.data
     for(let row=0;row<384;row++)for(let column=0;column<384;column++){
       const cellX=column/6,cellY=row/6,offset=(row*384+column)*4
       let nearest=5,next=5,pigment=0
       for(let up=Math.floor(cellY)-1;up<=Math.floor(cellY)+1;up++)for(let across=Math.floor(cellX)-1;across<=Math.floor(cellX)+1;across++){
-        const center=centers[(up+count)%count*count+(across+count)%count]
-        const distance=(cellX-across-center[0])**2+(cellY-up-center[1])**2
-        if(distance<nearest){next=nearest;nearest=distance;pigment=center[2]}
+        const center=((up+count)%count*count+(across+count)%count)*3
+        const distance=(cellX-across-centers[center])**2+(cellY-up-centers[center+1])**2
+        if(distance<nearest){next=nearest;nearest=distance;pigment=centers[center+2]}
         else next=Math.min(next,distance)
       }
-      const shade=141+Math.min(1,(next-nearest)*9)*56+pigment*23+random()*28
-      pixels.data.set([shade,shade,shade,255],offset)
+      const grain=T.MathUtils.smoothstep(next-nearest,0,0.145)
+      const shade=133+grain*68+pigment*24+random()*26
+      data[offset]=data[offset+1]=data[offset+2]=shade;data[offset+3]=255
     }
     ctx.putImageData(pixels,0,0)
   })
   map.wrapS=map.wrapT=T.RepeatWrapping
   map.repeat.set(8,1)
   return map
-}
+})
 
-function brushedFabric(){
+const suedeMap=trimMap(()=>{
   const map=texture(256,256,ctx=>{
     const pixels=ctx.createImageData(256,256),grain=new Float32Array(65536)
     let seed=13221
@@ -425,17 +679,27 @@ function brushedFabric(){
       seed=Math.imul(1664525,seed)+1013904223>>>0
       grain[index]=seed/4294967296-0.5
     }
-    for(let row=0;row<256;row++)for(let column=0;column<256;column++){
-      const index=row*256+column,phase=Math.PI/128
-      const nap=column*phase*7+Math.sin(row*phase*3)*1.3,slant=Math.sign(Math.cos(nap))
-      const adjacent=((row+1)&255)*256+((column+slant)&255)
-      const shade=180+Math.sin(nap)*12+grain[index]*88+grain[adjacent]*53
-      pixels.data.set([shade,shade,shade+2,255],index*4)
+    const data=pixels.data,phase=Math.PI/128
+    for(let row=0;row<256;row++){
+      const curl=Math.sin(row*phase*3)*1.3,backing=Math.cos(row*phase*5)*0.8
+      for(let column=0;column<256;column++){
+        const index=row*256+column,offset=index*4
+        const nap=column*phase*7+curl,slant=Math.sign(Math.cos(nap))
+        const adjacent=((row+1)&255)*256+((column+slant)&255)
+        const brushed=Math.sin(nap)*12+Math.sin((column+row)*phase*2+backing)*9
+        const shade=188+brushed+grain[index]*81+grain[adjacent]*57
+        data[offset]=data[offset+1]=shade;data[offset+2]=shade+2;data[offset+3]=255
+      }
     }
     ctx.putImageData(pixels,0,0)
   })
   map.wrapS=map.wrapT=T.RepeatWrapping;map.repeat.set(10,1)
-  return new T.MeshPhysicalMaterial({color:0x424246,map,roughness:0.96,bumpMap:map,bumpScale:0.00075,sheen:0.56,sheenColor:0x777579,sheenRoughness:0.85})
+  return map
+})
+
+function brushedFabric(){
+  const map=suedeMap()
+  return new T.MeshPhysicalMaterial({color:0x48484c,map,roughness:0.94,bumpMap:map,bumpScale:0.00075,sheen:0.64,sheenColor:0x838186,sheenRoughness:0.82})
 }
 
 function openWheelNose(hood,car,paint,bonnet){
@@ -472,13 +736,19 @@ function openWheelNose(hood,car,paint,bonnet){
   }
 }
 
-function tunnelFinish(paint){
+function tunnelFinish(paint,sunGain){
+  paint.vehicleFinish.sunGain=sunGain
   const pose={value:new T.Vector4()},compile=paint.onBeforeCompile
-  const signature=paint.customProgramCacheKey()+'-tunnel-strips'
+  paint.webgpuTunnelPose=pose.value
+  const signature=paint.customProgramCacheKey()+'-tunnel-strips-bonnet-sun'
   paint.customProgramCacheKey=()=>signature
   paint.onBeforeCompile=function(shader,renderer){
     compile.call(this,shader,renderer)
     shader.uniforms.tunnelPose=pose
+    shader.uniforms.bonnetSunGain=sunGain
+    // vehicleFinish has expanded lights_fragment_begin for panel shadows.
+    const light='getDirectionalLightInfo( directionalLight, directLight );'
+    shader.fragmentShader='uniform float bonnetSunGain;\n'+shader.fragmentShader.replace(light,light+' directLight.color*=bonnetSunGain;')
     const axes='varying vec3 cabinAcross;\nvarying vec3 cabinUp;\n'
     shader.vertexShader=axes+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
       cabinAcross=normalize(modelViewMatrix[0].xyz);
@@ -516,8 +786,12 @@ function tunnelFinish(paint){
   }
 }
 
-const gt3Eye={height:1,depth:0.064}
+// Body-space estimates from the head restraint, dashboard and steering hub.
+// Mirror radii are effective optical radii in metres, driver then passenger.
+const gt3Eye={height:1,depth:0.064,curvature:[1.55,1.22],shoulder:[.185,-.209,.081],interior:[.317,.161,-.449]}
 const driverEyes={
+  28:{height:.914,depth:.127,curvature:[1.47,1.21],shoulder:[.182,-.203,.069],interior:[.291,.13,-.455]},
+  34:{height:.952,depth:.150,curvature:[1.62,1.24],shoulder:[.19,-.216,.056],interior:[.311,.139,-.468]},
   6:{height:0.738,depth:-0.166},
   7:{height:0.743,depth:-0.069},
   8:{height:0.833,depth:-0.105},
@@ -552,7 +826,12 @@ function eyeDepth(car){
   return driverEyes[car.id]?.depth??-0.24
 }
 
-function visibleBonnet(root,car,centerline,black,prototype,bonnet){
+function sideMirrorRadius(car,side,mirrorSide){
+  const radii=driverEyes[car.id]?.curvature
+  return radii?radii[side===mirrorSide?0:1]:side===mirrorSide||'FCGPR'.includes(car.type)?0:1.2
+}
+
+function visibleBonnet(root,car,centerline,black,prototype,bonnet,native){
   const hood=new T.Group(),touring=car.id===60||car.id===61
   const formula=car.type==='F'
   const historic=car.type==='C'?bonnet:null
@@ -560,6 +839,8 @@ function visibleBonnet(root,car,centerline,black,prototype,bonnet){
   hood.name=formula?'formula-nose':prototype?'endurance-bonnet':historic?'classic-bonnet':road?'road-bonnet':'flat-six-bonnet';root.add(hood)
   hood.position.set(centerline,-eyeHeight(car),formula?0:-eyeDepth(car))
   const paint=new T.MeshPhysicalMaterial({color:car.color,metalness:0.47,roughness:0.211,clearcoat:1,clearcoatRoughness:0.091,side:T.DoubleSide})
+  if(car.id===34)paint.setValues({metalness:.245,roughness:.233,clearcoat:.64,clearcoatRoughness:.097})
+  if(car.id===33)paint.setValues({metalness:.318,roughness:.229,clearcoat:1,clearcoatRoughness:.101})
   const graphite=formula||prototype||historic||road?null:metal(0x22252c,0.39,0.29),voidMat=formula||prototype||road?null:metal(0x05070a,0.05,0.86)
   const gt=car.type==='G',rally=car.type==='R'
   const cowl=road?metal(0x232629,0.23,0.56):null
@@ -661,30 +942,64 @@ function visibleBonnet(root,car,centerline,black,prototype,bonnet){
     line(black,Array.from({length:25},(_,index)=>gt3Cap(side,-2.175+1.22*index/24,0.397+0.176*index/24,0.003)),0.003,31)
     gt3Outlets({side,touring,patch,line,black,voidMat,graphite})
   }
-  batch(hood)
+  // Panel bracing and crease restoration address triangle corners directly.
+  batch(hood,false)
+  let bonnetDepth
   if(root.getObjectByName('windscreen-plane')){
     hood.renderOrder=-1
     const last=hood.children.find(mesh=>mesh.material===paint)
     last.renderOrder=1
     last.frustumCulled=false
-    last.onAfterRender=renderer=>renderer.clearDepth()
+    // The windscreen must pass over the entire bonnet. With deferred SSR,
+    // move just the covered samples behind the glass, leaving the clear
+    // depth reserved for the background. Allow for 16-bit depth buffers.
+    bonnetDepth=new T.ShaderMaterial({
+      colorWrite:false,depthFunc:T.GreaterDepth,
+      vertexShader:'void main(){gl_Position=vec4(position.xy,0.99998,1.);}',
+      fragmentShader:'void main(){gl_FragColor=vec4(0.);}'
+    })
+    if(native){
+      // Keep depth writes inside the active MSAA pass. Sort this draw after
+      // the complete bonnet, before all opaque parts of the cabin.
+      bonnetDepth.webgpuCockpit={kind:'bonnetDepth'}
+      const reset=new T.Group()
+      reset.renderOrder=-.5
+      const screen=add(reset,new T.PlaneGeometry(2,2),bonnetDepth)
+      screen.name='bonnet-depth';screen.frustumCulled=false
+      root.add(reset)
+    }else last.onAfterRender=(renderer,scene,camera)=>{
+      const backdrop=scene?.userData?.reflectionBackdrop
+      if(!backdrop?.visible)return renderer.clearDepth()
+      const screen=backdrop.children[0]
+      renderer.renderBufferDirect(camera,scene,screen.geometry,bonnetDepth,screen,null)
+    }
   }
   if(bonnet?.fixed)fitOverhang(hood.children.map(mesh=>mesh.geometry),bonnet.fixed,bonnet.forward)
   if(touring)for(const mesh of hood.children)mesh.geometry.scale(car.width/1.90,car.height/1.2934,1)
   vehicleFinish(paint)
-  const illumination=[tunnelFinish(paint)]
+  const sunGain={value:1}
+  const illumination=[tunnelFinish(paint,sunGain)]
   const rig={finish:[paint]},panels=deformation(hood,car)
+  let bonnetActive=false
   let wet=false
   function clearWater(){
     if(wet){wetFinish([rig],false);wet=false}
   }
   return {
-    paint,clearWater,
+    hood,paint,clearWater,sunGain,
     coat(material){
-      vehicleFinish(material);rig.finish.push(material);illumination.push(tunnelFinish(material))
+      vehicleFinish(material);rig.finish.push(material);illumination.push(tunnelFinish(material,sunGain))
     },
     damage(sim){
-      panels.dent(sim.settings.damage===false?null:sim.damage,sim)
+      // Wet surfaces track water even before the first contact. Run one
+      // final update after repair or drying to clear the previous state.
+      const damage=sim.settings.damage===false?null:sim.damage
+      const active=!!(sim.settings.wet||damage?.total||damage?.mirrorStrikes)
+      if(active||bonnetActive){
+        bonnetActive=true
+        panels.dent(damage,sim)
+        bonnetActive=active
+      }
       for(const illuminate of illumination)illuminate(sim)
     },
     weather(sim,cover,wash){
@@ -692,8 +1007,9 @@ function visibleBonnet(root,car,centerline,black,prototype,bonnet){
         wet=Boolean(sim.settings.wet);wetFinish([rig],wet)
       }
       if(wet)updateWetFinish(rig,sim.clock,cover,sim.speed,wash,undefined,sim)
+      updateRaceFinish(rig,sim)
     },
-    dispose(){clearWater();panels.restore()}
+    dispose(){clearWater();panels.restore();bonnetDepth?.dispose()}
   }
 }
 
@@ -745,12 +1061,12 @@ function historicVisor(root,visor,rubber,alloy,bodywork,lotus){
 }
 
 function visorRain(glass,material){
-  const shape=glass.geometry.attributes.position,geometry=new T.BufferGeometry(),total=128
+  const shape=glass.geometry.attributes.position,geometry=dropGeometry(material),total=128
   const stride=glass.geometry.userData.gridColumns??79,columns=stride-1,rows=shape.count/stride-1
   const positions=new T.BufferAttribute(new Float32Array(total*3),3).setUsage(T.DynamicDrawUsage)
   const beads=new T.BufferAttribute(new Float32Array(total*3),3).setUsage(T.DynamicDrawUsage)
   geometry.setAttribute('position',positions);geometry.setAttribute('bead',beads)
-  const drops=new T.Points(geometry,material);glass.add(drops)
+  const drops=dropMesh(geometry,material);glass.add(drops)
   drops.name='historic-visor-droplets';drops.frustumCulled=false;drops.renderOrder=0.1
   let seed=8147,previous=-1,generation,pending=false,refracts=false
   const coverage=[0,0],source=[0,0],supply=[0,0]
@@ -797,7 +1113,7 @@ function visorRain(glass,material){
         generation=rain.generation;seed=8147;previous=sampledAt=-1
         coverage.fill(0);source.fill(0);supply.fill(0)
         pending=refracts=drops.visible=false
-        geometry.setDrawRange(0,0)
+        setDropCount(geometry,0)
       }
       if(!sim.settings.wet)return
       if(sim.clock===previous){if(visible&&pending)draw();return}
@@ -829,7 +1145,7 @@ function visorRain(glass,material){
         if(cells)for(const cell of cells)cell.age=-1
         supply.fill(0)
         pending=false;drops.visible=false;refracts=false
-        geometry.setDrawRange(0,0)
+        setDropCount(geometry,0)
         return
       }
       cells??=Array.from({length:total},()=>({age:-1}))
@@ -917,25 +1233,33 @@ function formulaRim(root,car,coaming,carbon,black,rubber,alloy,bodywork){
 const roadRimRadius=0.19,roadRimSection=0.018,roadGripExtra=0.0032
 const roadsterDialSpacing=0.114,roadsterDialScale=0.000307
 
+function rimLift(level,lower,upper=0){
+  const span=Math.max(0,Math.abs(level)-.784)/.216
+  return (level<0?lower:-upper)*span*span
+}
+
 function instrumentEdge(point,projection){
   point.applyMatrix4(projection)
   if(point.w<=0||point.z<=-point.w||point.z>=point.w)return 1
   return Math.max(Math.abs(point.x),Math.abs(point.y))/point.w
 }
 
-function dialEdge(cluster,center,radius,wheel){
+function dialEdge(cluster,center,radius,wheel,spokes=false){
   const cameraSpace=new T.Matrix4(),sample=new T.Vector4()
   const rim=Array.from({length:16},(_,index)=>{
     const angle=index*Math.PI/8
     return new T.Vector4(center.x+radius*Math.cos(angle),center.y+radius*Math.sin(angle),center.z,1)
   })
-  const obstruction=rimSightline(cluster,wheel,rim)
+  const obstruction=rimSightline(cluster,wheel,rim,spokes)
   return camera=>{
     if(!camera)return 0
     cluster.updateWorldMatrix(true,false)
     cameraSpace.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse).multiply(cluster.matrixWorld)
     let edge=0
-    for(const point of rim)edge=Math.max(edge,instrumentEdge(sample.copy(point),cameraSpace))
+    for(const point of rim){
+      edge=Math.max(edge,instrumentEdge(sample.copy(point),cameraSpace))
+      if(edge>=1)return 1
+    }
     return Math.max(T.MathUtils.smoothstep(edge,0.93,1),obstruction?.(camera)??0)
   }
 }
@@ -973,9 +1297,89 @@ function fitDialControls(wheel,cluster,car){
   }
 }
 
-function rimSightline(face,wheel,targets){
+function spokeClearance(layout,east,up){
+  const across=Math.abs(east)
+  const along=0.996881*across+0.078918*up
+  const lateral=Math.abs(0.996881*up-0.078918*across)
+  const lower=up<0&&across<lateral
+  const length=lower?-up:along,offset=lower?across:lateral
+  if(lower&&layout.switches)return offset-layout.lowerWidth
+  if(layout.slot){
+    const [start,end,radius]=layout.slot
+    const opening=radius-Math.hypot(length-T.MathUtils.clamp(length,start,end),offset)
+    const grip=Math.max(layout.gripStart-length,offset-layout.lowerWidth)
+    return Math.min(Math.max(offset-layout.halfWidth,opening),grip)
+  }
+  let gap=offset-layout.halfWidth
+  if(gap<0)for(const [distance,radius] of layout.holes){
+    gap=Math.max(gap,radius-Math.hypot(length-distance,offset))
+  }
+  return gap
+}
+
+function racingWheelClearance(profile,east,up){
+  const across=Math.abs(east)
+  // Rounded carbon centre and a mirrored pair of grips, in steering-wheel space.
+  const x=across-0.097,y=Math.max(up-profile.top,profile.bottom-up)+0.0185
+  const plate=Math.hypot(Math.max(x,0),Math.max(y,0))+Math.min(Math.max(x,y),0)-0.011
+  if(plate<=-0.003||across<0.064||across>0.178||up>profile.top+0.012||up<profile.bottom-0.012)return plate
+  let closest=Infinity
+  for(const segment of profile.grip){
+    const dx=across-segment.x,dy=up-segment.y
+    const along=T.MathUtils.clamp((dx*segment.dx+dy*segment.dy)*segment.inverse,0,1)
+    const distance=(dx-along*segment.dx)**2+(dy-along*segment.dy)**2
+    closest=Math.min(closest,distance)
+  }
+  return Math.min(plate,Math.sqrt(closest)-0.019)
+}
+
+function raceReadings(face,center,modern){
+  face.geometry.computeBoundingBox()
+  const {min,max}=face.geometry.boundingBox
+  const points=[]
+  const gear=modern?555:center-156,speed=modern?811:center+74
+  for(const [column,row,halfWidth,halfHeight] of [[gear,modern?236:285,49,68],[speed,modern?183:233,89,45]]){
+    for(const x of [column-halfWidth,column+halfWidth])for(const y of [row-halfHeight,row+halfHeight]){
+      points.push(new T.Vector3(T.MathUtils.lerp(min.x,max.x,x/1440),T.MathUtils.lerp(max.y,min.y,y/416),max.z))
+    }
+  }
+  return points
+}
+
+function gloveObstruction(covers,eye,ray){
+  const lengthSq=ray.lengthSq()
+  let blocked=0
+  for(const {center,radius} of covers){
+    const x=center.x-eye.x,y=center.y-eye.y,z=center.z-eye.z
+    const ratio=(ray.x*x+ray.y*y+ray.z*z)/lengthSq
+    if(ratio<=0||ratio>=1)continue
+    const gapSq=(x-ray.x*ratio)**2+(y-ray.y*ratio)**2+(z-ray.z*ratio)**2
+    if(gapSq>=(radius+0.003)**2)continue
+    if(gapSq<=(radius-0.002)**2)return 1
+    blocked=Math.max(blocked,1-T.MathUtils.smoothstep(Math.sqrt(gapSq)-radius,-0.002,0.003))
+  }
+  return blocked
+}
+
+function paddleClearance(paddle,eye,ray){
+  const {height,width,length,gauge,lean}=paddle.userData.blade
+  const slope=Math.tan(paddle.rotation.x),origin=paddle.position
+  const along=(origin.z-eye.z+slope*(eye.y-origin.y))/(ray.z-slope*ray.y)
+  if(along<=0||along>=1)return Infinity
+  const level=(eye.y+along*ray.y-origin.y)/Math.cos(paddle.rotation.x)-height
+  const station=T.MathUtils.clamp(2*level/length,-1,1)
+  const across=Math.abs(eye.x+along*ray.x)-Math.abs(origin.x)-paddleOffset(station,lean,level)
+  const depth=gauge*0.5/Math.abs(ray.z)
+  return Math.max(Math.abs(level)-length*0.5-depth*Math.abs(ray.y),
+    Math.abs(across)-width*0.5*paddleWidth(station)-depth*Math.abs(ray.x))
+}
+
+function rimSightline(face,wheel,targets,spokes=false){
   const rim=wheel?.userData.rim
-  if(!rim)return null
+  const racing=wheel?.userData.racingProfile
+  if(!rim&&!racing)return null
+  const layout=spokes&&wheel.userData.spokePorts
+  const hub=wheel.userData.hubRadius??0.049
   if(!targets){
     targets=[]
     face.geometry.computeBoundingBox()
@@ -992,15 +1396,33 @@ function rimSightline(face,wheel,targets){
     eye.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(inverse)
     surface.multiplyMatrices(inverse,face.matrixWorld)
     if(eye.z<=0)return 0
+    const covers=wheel.userData.gloveCovers?.()
     let blocked=0
     for(const target of targets){
       ray.copy(target).applyMatrix4(surface)
       if(ray.z>=0)continue
       ray.sub(eye)
+      if(covers){
+        blocked=Math.max(blocked,gloveObstruction(covers,eye,ray))
+        if(blocked===1)return 1
+      }
       const along=-eye.z/ray.z
       const east=eye.x+along*ray.x,up=eye.y+along*ray.y
-      let level=up/Math.max(0.001,Math.hypot(east,up))
-      const drop=rim.flatten*Math.max(0,-level-0.784)**2/0.046656
+      if(racing){
+        const {paddle}=racing.paddles[east>0?1:0]
+        const clearance=Math.min(racingWheelClearance(racing,east,up),paddleClearance(paddle,eye,ray))
+        if(clearance<=-0.001)return 1
+        blocked=Math.max(blocked,1-T.MathUtils.smoothstep(clearance,-0.001,0.004))
+        continue
+      }
+      const radius=Math.hypot(east,up)
+      if(layout&&radius<rim.radius){
+        const clearance=Math.min(radius-hub,spokeClearance(layout,east,up))
+        if(clearance<=-0.001)return 1
+        blocked=Math.max(blocked,1-T.MathUtils.smoothstep(clearance,-0.001,0.004))
+      }
+      let level=up/Math.max(0.001,radius)
+      const drop=rimLift(level,rim.flatten,rim.upperFlatten)
       const radial=Math.hypot(east,up-drop)
       if(radial<rim.radius-0.04||radial>rim.radius+0.04)continue
       level=(up-drop)/radial
@@ -1014,8 +1436,8 @@ function rimSightline(face,wheel,targets){
   }
 }
 
-function faceSightline(face,wheel){
-  const rim=rimSightline(face,wheel)
+function faceSightline(face,wheel,targets){
+  const rim=rimSightline(face,wheel,targets)
   const projection=new T.Matrix4(),point=new T.Vector4()
   let previous,version,bounds
   return camera=>{
@@ -1046,10 +1468,36 @@ function faceSightline(face,wheel){
   }
 }
 
-function displaySightline(cluster,screen,wheel){
+// An atlas can place speed and gear in separate pods. Sample both actual
+// windows, without triggering the duplicate readout for a clipped bezel.
+function driveWindowSightline(cluster,wheel,windows){
+  const targets=[]
+  for(const [x,y,z,width,height] of windows){
+    for(const offset of [-.5,0,.5])for(const level of [-.5,.5]){
+      targets.push(new T.Vector3(x+offset*width,y+level*height,z))
+    }
+  }
+  const rim=rimSightline(cluster,wheel,targets,true)
+  const projection=new T.Matrix4(),sample=new T.Vector4()
+  return camera=>{
+    if(!camera)return 0
+    cluster.updateWorldMatrix(true,false)
+    projection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse).multiply(cluster.matrixWorld)
+    let edge=0
+    for(const point of targets){
+      edge=Math.max(edge,instrumentEdge(sample.set(point.x,point.y,point.z,1),projection))
+      if(edge>=1)return 1
+    }
+    return Math.max(T.MathUtils.smoothstep(edge,.93,1),rim?.(camera)??0)
+  }
+}
+
+function displaySightline(cluster,screen,wheel,driveCenter){
   const faces=[]
   cluster.traverse(child=>{
-    if(child.isMesh&&child.material===screen)faces.push(faceSightline(child,wheel))
+    if(!child.isMesh||child.material!==screen)return
+    const targets=wheel?.userData.racingProfile?raceReadings(child,driveCenter,driveCenter==null):null
+    faces.push(faceSightline(child,wheel,targets))
   })
   if(faces.length<2)return faces[0]??null
   return camera=>{
@@ -1059,29 +1507,6 @@ function displaySightline(cluster,screen,wheel){
       if(obstruction===1)break
     }
     return obstruction
-  }
-}
-
-function dialSightline(wheel,cluster,gauge){
-  const dial=gauge.needle.position.clone().multiplyScalar(cluster.scale.x).add(cluster.position)
-  const radius=gauge.radius*0.89*cluster.scale.x
-  const edge=dialEdge(cluster,gauge.needle.position,0.89*gauge.radius,wheel)
-  const eye=new T.Vector3(),inverse=new T.Quaternion()
-  return camera=>{
-    if(!camera)return 0
-    const root=cluster.parent
-    eye.copy(camera.position).sub(root.position).applyQuaternion(inverse.copy(root.quaternion).invert())
-    const separation=eye.z-dial.z
-    if(separation<=0)return edge(camera)
-    const ratio=(eye.z-wheel.position.z)/separation
-    if(ratio<=0||ratio>=1)return edge(camera)
-    const across=T.MathUtils.lerp(eye.x,dial.x,ratio)-wheel.position.x
-    const up=T.MathUtils.lerp(eye.y,dial.y,ratio)-wheel.position.y
-    const travel=Math.hypot(across,up),extent=radius*ratio
-    const spoke=Math.abs(up*Math.cos(wheel.rotation.z)-across*Math.sin(wheel.rotation.z))
-    const clearance=Math.min(travel-extent-(wheel.userData.hubRadius??0.049)*wheel.scale.x,spoke-extent-0.023*wheel.scale.x)
-    const rim=1-T.MathUtils.smoothstep(clearance,-0.005,0)
-    return rim===1?1:Math.max(rim,edge(camera))
   }
 }
 
@@ -1169,12 +1594,17 @@ function gt40Steering(wheel,leather,alloy,rubber){
   const spoke=gt40Spoke()
   const slot=spoke.parameters.shapes.holes[0].getPoints(32)
   const bounds=new T.Box2().setFromPoints(slot)
-  wheel.userData.spokePorts={slot:[bounds.min.x+bounds.max.y,bounds.max.x-bounds.max.y,bounds.max.y]}
+  const gripCenter=0.148,gripWidth=0.053,gripHeight=0.033
+  wheel.userData.spokePorts={slot:[bounds.min.x+bounds.max.y,bounds.max.x-bounds.max.y,bounds.max.y],
+    halfWidth:0.015,gripStart:gripCenter-gripWidth/2,lowerWidth:gripHeight/2}
   for(const angle of [0.079,Math.PI-0.079,-Math.PI/2]){
     add(wheel,spoke,alloy,0,0,-0.004).rotation.z=angle
-    const across=0.148*Math.cos(angle),up=0.148*Math.sin(angle)
-    add(wheel,new RoundedBoxGeometry(0.043,0.033,0.018,2,0.006),leather,across,up,-0.001).rotation.z=angle
-    add(wheel,new T.CylinderGeometry(0.0033,0.0034,0.0018,16),rubber,0.134*Math.cos(angle),0.134*Math.sin(angle),0.008).rotation.x=Math.PI/2
+    const across=gripCenter*Math.cos(angle),up=gripCenter*Math.sin(angle)
+    add(wheel,roundedPad(gripWidth,gripHeight,0.018,2,0.006),leather,across,up,-0.001).rotation.z=angle
+    const east=0.134*Math.cos(angle),rise=0.134*Math.sin(angle)
+    add(wheel,new T.CylinderGeometry(0.0036,0.0039,0.0018,16),rubber,east,rise,0.008).rotation.x=Math.PI/2
+    add(wheel,new T.CylinderGeometry(0.0025,0.0028,0.0012,12),alloy,east,rise,0.009).rotation.x=Math.PI/2
+    add(wheel,new T.BoxGeometry(0.0036,0.0006,0.0003),rubber,east,rise,0.0096).rotation.z=angle+0.39
   }
   wheel.userData.hubRadius=0.068
   const profile=[[0,-0.012],[0.06,-0.012],[0.066,-0.009],[0.068,-0.004],[0.068,0.009],[0.065,0.015],
@@ -1187,11 +1617,23 @@ function gt40Steering(wheel,leather,alloy,rubber){
   }
   add(wheel,cushion,leather).rotation.x=Math.PI/2
   add(wheel,new T.TorusGeometry(0.0625,0.001,7,96),rubber,0,0,0.0169)
-  const stitch=new RoundedBoxGeometry(0.001,0.0031,0.0008,1,0.0003)
+  const thread=new T.BufferGeometry(),vertices=[],faces=[],mapping=[]
   for(let index=0;index<84;index++){
-    const angle=index*Math.PI/42
-    add(wheel,stitch,rubber,0.06*Math.cos(angle),0.06*Math.sin(angle),0.01755).rotation.z=angle+0.22
+    for(let step=0;step<=4;step++){
+      const along=step*.5-1,angle=index*Math.PI/42+.026*along
+      const start=vertices.length/3
+      for(const edge of [-1,0,1]){
+        const radius=.06-.00034*along+.00046*edge
+        const depth=.01685+Math.abs(radius-.06)*.61+.00094*(1-along*along)-.00023*edge*edge
+        vertices.push(radius*Math.cos(angle),radius*Math.sin(angle),depth)
+        mapping.push(step*.25,edge*.5+.5)
+      }
+      if(step)for(const corner of [start,start+1])faces.push(corner-3,corner-2,corner,corner,corner-2,corner+1)
+    }
   }
+  thread.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
+  thread.setAttribute('uv',new T.Float32BufferAttribute(mapping,2))
+  thread.setIndex(faces);thread.computeVertexNormals();add(wheel,thread,rubber)
 }
 
 function drilledSpokes(wheel,finish,switches,kurzheck){
@@ -1202,7 +1644,7 @@ function drilledSpokes(wheel,finish,switches,kurzheck){
   profile.bezierCurveTo(0.123,-0.014,0.072,-0.015,0.019,-0.023)
   profile.closePath()
   const holes=switches?[[0.081,0.009],[0.109,0.009],[0.137,0.009]]:kurzheck?[[0.077,0.011],[0.115,0.0098]]:[[0.074,0.0104],[0.105,0.0092],[0.134,0.0078]]
-  wheel.userData.spokePorts={holes,switches}
+  wheel.userData.spokePorts={holes,switches,halfWidth:0.017,lowerWidth:switches?0.018:0.017}
   for(const [offset,radius] of holes){
     const port=new T.Path()
     port.absarc(offset,0,radius,0,2*Math.PI,true)
@@ -1220,20 +1662,84 @@ function dialLens(radius){
   }),64)
 }
 
+// A stitched square base gathers into a round collar. Fold lines drift
+// toward the back as the boot rises, rather than forming concentric rings.
+function pdkGaiter(){
+  const boot=new T.PlaneGeometry(1,1,48,14),{position,uv}=boot.attributes
+  const rounded=value=>Math.sign(value)*Math.abs(value)**.39
+  for(let vertex=0;vertex<position.count;vertex++){
+    const u=uv.getX(vertex),s=uv.getY(vertex),angle=(2*u-1)*Math.PI
+    const sin=Math.sin(angle),cos=Math.cos(angle)
+    const radius=(1-s)**1.85,envelope=Math.sin(Math.PI*s)
+    const bend=angle+.16*s-.09*Math.cos(3*angle)*s
+    const ridge=.46*Math.sin(6*bend)+.32*Math.sin(9*bend+.7)+.22*Math.sin(13*bend+1.2)
+    const rumple=Math.sin(15*s+3*Math.sin(4*angle)+1.7*Math.sin(angle))
+    const fold=envelope*(.0074*ridge+.0013*rumple)
+    const x=T.MathUtils.lerp((.0137+fold)*sin,.053*rounded(sin),radius)
+    const z=T.MathUtils.lerp((.0147+fold)*cos,.075*rounded(cos),radius)
+    position.setXYZ(vertex,x,.0076+.043*s+envelope*(.0037*ridge+.0026*rumple),z-.003*s)
+    uv.setXY(vertex,u*3,s)
+  }
+  boot.computeVertexNormals()
+  // Weld the normals but keep the UV discontinuity behind the lever.
+  const normal=boot.attributes.normal,n=new T.Vector3(),other=new T.Vector3()
+  for(let vertex=0;vertex<position.count;vertex+=49){
+    n.fromBufferAttribute(normal,vertex).add(other.fromBufferAttribute(normal,vertex+48)).normalize()
+    for(const slot of [vertex,vertex+48])normal.setXYZ(slot,n.x,n.y,n.z)
+  }
+  return boot
+}
+
+function pdkGrip(parent,lining,anodized,black,alloy,thread){
+  add(parent,pdkGaiter(),lining)
+  // The UVs follow the assembled part. The 106 mm crown mates with the
+  // optional Blender trim without moving the selector or its attachment.
+  function turned(material,profile,target=parent){
+    const surface=new T.LatheGeometry(profile.map(([r,h])=>new T.Vector2(.001*r,.001*h)),36)
+    const {position,uv}=surface.attributes
+    for(let index=0;index<position.count;index++){
+      const h=position.getY(index)
+      position.setZ(index,position.getZ(index)-.003*(1-T.MathUtils.smoothstep(h,.049,.082)))
+      uv.setX(index,uv.getX(index)*2)
+    }
+    surface.computeVertexNormals()
+    add(target,surface,material)
+  }
+  turned(black,[[13.9,48],[14.4,49],[14.55,50.8],[13.3,52.5]])
+  const neck=selectorNeck()
+  add(parent,neck.metal,anodized)
+  add(parent,neck.dark,black)
+  const seams=offlineTrim(parent,'seams')
+  add(seams,selectorSeams(),thread)
+  const plinth=offlineTrim(parent,'climate')
+  const climate=selectorClimate()
+  add(plinth,climate.frame,anodized)
+  add(plinth,climate.dark,black)
+  add(plinth,climate.caps,alloy)
+  batch(plinth)
+  const crown=offlineTrim(parent,'crown')
+  turned(lining,[[17.75,74.3],[18.5,74.6],[20.8,78.7],[21.3,83.2],[21.1,90.2],[20.1,96.5],[18.4,100.9],[16.6,102.9],[14,103.2]])
+  turned(alloy,[[15.8,102.6],[15.4,103.8],[13.5,104.9],[12.1,105],[11.9,104.4]],crown)
+  turned(black,[[12.4,103.6],[12.35,105.2],[10.8,105.6],[7,105.94],[0,106.1]],crown)
+  for(const side of [-1,1])add(crown,roundedPad(.0033,.00048,.00066,1,.00018),alloy,side*.00325,.10614,0)
+  add(crown,roundedPad(.00066,.00048,.0033,1,.00018),alloy,.00325,.10614,0)
+  batch(crown)
+}
+
 function rimThickness(level,inside,slim){
   const grip=1-T.MathUtils.smoothstep(Math.abs(level),0.29,0.57)
   const thumb=Math.exp(-((level-0.265)**2)/0.006)*Math.max(0,-inside)**2
   return (slim?0.016:roadRimSection)+(grip*roadGripExtra+thumb*0.006)*(slim?0.42:1)
 }
 
-function sculptRim(wheel,radius,fabric,stitch,mark,{flatten=0,gripMaterial=null,crown=null,slim=false}={}){
-  wheel.userData.rim={radius,flatten,slim}
+function sculptRim(wheel,radius,fabric,stitch,mark,{flatten=0,upperFlatten=0,gripMaterial=null,crown=null,lower=null,collar=null,slim=false}={}){
+  wheel.userData.rim={radius,flatten,upperFlatten,slim}
   const ring=new T.TorusGeometry(radius,0.018,28,192),{position,normal,uv}=ring.attributes
   function point(angle,around,lift=0){
     const level=Math.sin(angle),inside=Math.cos(around)
     const thickness=rimThickness(level,inside,slim)+lift
     const distance=radius+thickness*inside
-    const bottom=flatten*Math.max(0,-level-0.784)**2/0.046656
+    const bottom=rimLift(level,flatten,upperFlatten)
     return new T.Vector3(distance*Math.cos(angle),distance*level+bottom,thickness*Math.sin(around))
   }
   for(let index=0;index<position.count;index++){
@@ -1244,11 +1750,25 @@ function sculptRim(wheel,radius,fabric,stitch,mark,{flatten=0,gripMaterial=null,
     position.setXYZ(index,surface.x,surface.y,surface.z)
     normal.setXYZ(index,direction.x,direction.y,direction.z)
   }
-  if(gripMaterial||crown){
+  const upperJoin=collar ? .5 : .895,lowerJoin=collar ? -.5 : -.734
+  if(collar){
+    // Follow the grip cross-section, including the thicker inner thumb pads.
+    for(const side of [-1,1])for(const height of [upperJoin,lowerJoin]){
+      const join=side<0?Math.PI-Math.asin(height):Math.asin(height)
+      const strip=new T.PlaneGeometry(1,1,4,26),{position,uv}=strip.attributes
+      for(let i=0;i<position.count;i++){
+        const along=2*uv.getX(i)-1
+        const p=point(join+.009*along,2*Math.PI*uv.getY(i),.00083-.00114*along**4)
+        position.setXYZ(i,p.x,p.y,p.z)
+      }
+      strip.computeVertexNormals();add(wheel,strip,collar)
+    }
+  }
+  if(gripMaterial||crown||lower){
     const groups=new Map()
     for(let index=0;index<ring.index.count;index+=3){
-      const angle=uv.getX(ring.index.getX(index))*2*Math.PI,level=Math.sin(angle)
-      const material=crown&&level>0.895?crown:gripMaterial&&Math.abs(level)<0.5?gripMaterial:fabric
+      const angle=(uv.getX(ring.index.getX(index))+(collar ? .5/192 : 0))*2*Math.PI,level=Math.sin(angle)
+      const material=crown&&level>upperJoin?crown:lower&&level<lowerJoin?lower:gripMaterial&&Math.abs(level)<.5?gripMaterial:fabric
       if(!groups.has(material))groups.set(material,[])
       groups.get(material).push(ring.index.getX(index),ring.index.getX(index+1),ring.index.getX(index+2))
     }
@@ -1260,14 +1780,21 @@ function sculptRim(wheel,radius,fabric,stitch,mark,{flatten=0,gripMaterial=null,
     ring.dispose()
   }else add(wheel,ring,fabric)
   if(mark){
-    const stripe=add(wheel,new T.TorusGeometry(radius,0.0186,28,8,0.055),mark)
-    stripe.rotation.z=Math.PI/2-0.0275
+    const band=new T.TorusGeometry(radius,0.0186,28,8,0.055)
+    const {position,uv}=band.attributes
+    for(let index=0;index<position.count;index++){
+      const span=2*uv.getX(index)-1
+      const lift=0.00058-0.00098*span**8
+      const surface=point(Math.PI/2+span*0.0275,uv.getY(index)*Math.PI*2,lift)
+      position.setXYZ(index,surface.x,surface.y,surface.z)
+    }
+    band.computeVertexNormals();add(wheel,band,mark)
   }
   const count=176,step=Math.PI*2/count,vertices=[],mapping=[],faces=[]
   for(let index=0;index<count;index++){
     const angle=index*step
     if(mark&&Math.abs(angle-Math.PI/2)<0.031)continue
-    if(crown&&Math.sin(angle)>0.895)continue
+    if(crown&&Math.sin(angle)>upperJoin||lower&&Math.sin(angle)<lowerJoin)continue
     for(const side of [-1,1]){
       const over=side===(index%2?1:-1)
       for(let sample=0;sample<=4;sample++){
@@ -1287,13 +1814,14 @@ function sculptRim(wheel,radius,fabric,stitch,mark,{flatten=0,gripMaterial=null,
     }
   }
   const seam=new T.BufferGeometry()
+  seam.userData.byCorner=true
   seam.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
   seam.setAttribute('uv',new T.Float32BufferAttribute(mapping,2))
   seam.setIndex(faces);seam.computeVertexNormals()
   add(wheel,seam,stitch)
 }
 
-function perforations(){
+const perforations=trimMap(()=>{
   const map=texture(96,96,ctx=>{
     ctx.fillStyle='#56595d';ctx.fillRect(0,0,96,96)
     for(let row=0;row<8;row++)for(let column=-1;column<=8;column++){
@@ -1304,9 +1832,9 @@ function perforations(){
   })
   map.wrapS=map.wrapT=T.RepeatWrapping;map.repeat.set(4,4)
   return map
-}
+})
 
-function brushedAluminum(){
+const brushedAluminum=trimMap(()=>{
   const map=texture(256,128,ctx=>{
     let state=3907
     const random=()=>{state=state*16807%2147483647;return state/2147483647}
@@ -1320,7 +1848,7 @@ function brushedAluminum(){
   })
   map.wrapS=map.wrapT=T.RepeatWrapping
   return map
-}
+})
 
 function type79Lining(){
   const lining=metal(0x777a7c,0.69,0.49)
@@ -1401,7 +1929,7 @@ function windscreenBase(root,car,mirrorSide,rubber,pane){
   const grille=metal(0xd0d0d0,0.15,0.78);grille.map=vents
   for(const side of [-1,1]){
     const across=side*half*0.46+offset
-    const housing=add(root,new RoundedBoxGeometry(half*0.56,0.009,0.067,2,0.004),rubber,across,-0.232,-0.855)
+    const housing=add(root,roundedPad(half*0.56,0.009,0.067,2,0.004),rubber,across,-0.232,-0.855)
     housing.rotation.y=-side*0.097
     const intake=add(root,new T.PlaneGeometry(half*0.54,0.059),grille,across,-0.227,-0.855)
     intake.rotation.set(-Math.PI/2,-side*0.097,0,'YXZ')
@@ -1433,21 +1961,19 @@ function windscreenBase(root,car,mirrorSide,rubber,pane){
   }
   if(sloped)surface.applyMatrix4(pane.matrix).scale(1/pane.scale.x,1/pane.scale.x,1/pane.scale.x)
   surface.computeVertexNormals()
+  tint.webgpuCockpit={kind:'vents',bounds:new T.Vector2(offset,half)}
   tint.onBeforeCompile=shader=>{
-    shader.uniforms.dashboardBounds={value:new T.Vector2(offset,half)}
-    shader.uniforms.glassScale={value:sloped?pane.scale.x:1}
-    shader.vertexShader='uniform vec2 dashboardBounds;\nuniform float glassScale;\nvarying float ventVisibility;\n'+shader.vertexShader.replace('#include <uv_vertex>',`#include <uv_vertex>
+    shader.uniforms.dashboardBounds={value:tint.webgpuCockpit.bounds}
+    shader.vertexShader='uniform vec2 dashboardBounds;\nvarying float ventVisibility;\n'+shader.vertexShader.replace('#include <uv_vertex>',`#include <uv_vertex>
       vec3 toGlass=(modelViewMatrix*vec4(position,1.)).xyz;
       vec3 localRay=normalize(toGlass*mat3(modelViewMatrix));
       vec3 glassNormal=normalize(normal);
       float incidence=-dot(localRay,glassNormal);
-      float shift=(glassScale-1.)*dot(position,glassNormal)/max(.001,incidence);
-      vec3 opticalPoint=position*glassScale+shift*localRay;
       vec3 reflectedRay=reflect(localRay,glassNormal);
-      float rise=opticalPoint.y+.227;
+      float rise=position.y+.227;
       ventVisibility=smoothstep(.0,.012,rise)*smoothstep(.0,.05,-reflectedRay.y)*smoothstep(.0,.04,incidence);
       float travel=max(0.,rise)/max(.01,-reflectedRay.y);
-      vec3 hit=opticalPoint+travel*reflectedRay;
+      vec3 hit=position+travel*reflectedRay;
       vMapUv=vec2(.5+.5*(hit.x-dashboardBounds.x)/dashboardBounds.y,.3671875+4.*(hit.z+.855));`)
     shader.fragmentShader='varying float ventVisibility;\n'+shader.fragmentShader.replace('#include <map_fragment>',`#include <map_fragment>
       vec2 ventEdge=min(vMapUv,1.-vMapUv);
@@ -1456,7 +1982,7 @@ function windscreenBase(root,car,mirrorSide,rubber,pane){
   tint.defines={USE_UV:1}
   const sheen=add(glass,surface,tint);sheen.name='dashboard-reflection';sheen.renderOrder=-1
   if(sloped)sheen.scale.setScalar(pane.scale.x)
-  return {tint,dispose(){map.dispose();vents.dispose();reflection.dispose()}}
+  return {tint,sheen,dispose(){map.dispose();vents.dispose();reflection.dispose()}}
 }
 
 const windshieldSample=`
@@ -1469,6 +1995,8 @@ const windshieldSample=`
     vec2 pixel=gl_FragCoord.xy;
     vec2 clearance=min(pixel-glassBounds.xy,glassBounds.zw-pixel);
     float margin=min(clearance.x,clearance.y)-.5;
+    float reach=max(1.,length(shift)+1.);
+    #ifndef VISOR_WATER
     vec3 origin=vec3(pixel,1.);
     for(int edge=0;edge<4;edge++)margin=min(margin,dot(paneEdges[edge],origin));
     for(int screen=0;screen<3;screen++){
@@ -1482,10 +2010,14 @@ const windshieldSample=`
       if(widths.x<=0.)continue;
       vec2 from=pixel-bladeSegments[blade].xy;
       vec2 span=bladeSegments[blade].zw;
+      // Beyond the segment's expanded rectangle even a full shift is safe.
+      vec2 outside=abs(from-.5*span)-.5*abs(span);
+      if(max(outside.x,outside.y)>max(widths.x,widths.y)+reach)continue;
       float along=clamp(dot(from,span)/max(.01,dot(span,span)),0.,1.);
       margin=min(margin,length(from-along*span)-mix(widths.x,widths.y,along));
     }
-    return (pixel+shift*clamp(margin/max(1.,length(shift)+1.),0.,1.))*texel;
+    #endif
+    return (pixel+shift*clamp(margin/reach,0.,1.))*texel;
   }`
 
 function crackedGlass(root,mirrorSide,rain,car,sample){
@@ -1685,13 +2217,14 @@ function crackedGlass(root,mirrorSide,rain,car,sample){
     })
     const material=new T.MeshBasicMaterial({map,transparent:true,depthWrite:false,toneMapped:false})
     material.onBeforeCompile=glassEdge
+    material.webgpuCockpit={kind:'crack',uniforms:rain.material.uniforms}
     const pane=add(root,new T.PlaneGeometry(0.62,0.62,16,16),material)
     pane.visible=false
     pane.name='windshield-fracture';pane.renderOrder=2
-    const geometry=new T.BufferGeometry()
+    const geometry=dropGeometry(rain.mirrorMaterial)
     geometry.setAttribute('position',new T.Float32BufferAttribute(pointsOnGlass,3))
     geometry.setAttribute('bead',new T.Float32BufferAttribute(beads,3))
-    const trapped=new T.Points(geometry,rain.mirrorMaterial)
+    const trapped=dropMesh(geometry,rain.mirrorMaterial)
     trapped.name='fracture-droplets';trapped.renderOrder=3;pane.add(trapped)
     pane.userData.droplets=trapped
     pane.userData.beads=pointsOnGlass
@@ -1747,7 +2280,7 @@ function crackedGlass(root,mirrorSide,rain,car,sample){
         const coverage=Math.min(1,fractureMoisture(pane,contact,sim)*1.42)*severity
         const count=Math.round(coverage*pane.userData.beadCount)
         droplets.visible=count>0
-        droplets.geometry.setDrawRange(0,count)
+        setDropCount(droplets.geometry,count)
       }
     },
     dispose(){for(const pane of panels.values()){
@@ -1791,12 +2324,12 @@ function sweepPhase(blade,across,height,contact=blade.contact){
   return Math.asin(Math.sqrt(stroke))/Math.PI
 }
 
-function sprayFilm(root,wipers,material,localWash,visor,edgeDistance,sinceSweep){
-  const {backgroundFrame,texel,refraction,reflectionTint,pixelScale,glassBounds,paneEdges,bladeSegments,bladeWidths,cabinScreens}=material.uniforms
+function sprayFilm(root,wipers,material,washWeights,interpolateWash,visor,edgeDistance,sinceSweep){
+  const {backgroundFrame,frameOrigin,texel,refraction,reflectionTint,pixelScale,glassBounds,paneEdges,bladeSegments,bladeWidths,cabinScreens}=material.uniforms
   const film=new T.ShaderMaterial({
     transparent:true,depthWrite:false,toneMapped:false,
     defines:material.defines,
-    uniforms:{backgroundFrame,texel,refraction,reflectionTint,pixelScale,glassBounds,paneEdges,bladeSegments,bladeWidths,cabinScreens,flow:{value:new T.Vector2()}},
+    uniforms:{backgroundFrame,frameOrigin,texel,refraction,reflectionTint,pixelScale,glassBounds,paneEdges,bladeSegments,bladeWidths,cabinScreens,flow:{value:new T.Vector2()}},
     vertexShader:`
       ${visor?visorPoint:''}
       attribute float layer;
@@ -1853,13 +2386,54 @@ function sprayFilm(root,wipers,material,localWash,visor,edgeDistance,sinceSweep)
         #include <colorspace_fragment>
       }`
   })
+  film.webgpuCockpit={kind:'film'}
   const sheet=new T.Mesh(undefined,film)
   sheet.name='windshield-spray';sheet.renderOrder=-0.6;sheet.visible=false;root.add(sheet)
   sheet.frustumCulled=false
   let position,layer,sweeps,fade,viewWeight,priorLayer,parkedSides,hasWater=false,viewArea=0,residual=0,cleanupArmed=true
   let viewEast,viewUp,viewWidth,viewHeight,forwardWeight,forwardArea=0
   const sweptGlass=[]
+  const wetGlass=[]
   const columns=105,rows=45
+  const firstWet=new Int16Array(rows),lastWet=new Int16Array(rows)
+  const wetSpans=new Uint16Array(rows-1)
+  const filmBounds=new T.Box2()
+  const uploadUsage=material.webgpuCockpit?T.StreamDrawUsage:T.DynamicDrawUsage
+  let sourceIndices
+  function publishFilm(){
+    // A triangle with three dry corners always fails the fragment threshold.
+    // Retain the quads on either side of every wet vertex, in source order.
+    const geometry=sheet.geometry,index=geometry.index
+    let count=0,dirty=false
+    let west=columns,east=-1,north=rows,south=-1
+    for(let row=0;row<rows-1;row++){
+      const left=Math.max(0,Math.min(firstWet[row],firstWet[row+1])-1)
+      const right=Math.min(columns-1,Math.max(lastWet[row],lastWet[row+1])+1)
+      if(right>left){
+        west=Math.min(west,left);east=Math.max(east,right)
+        north=Math.min(north,row);south=row+1
+      }
+      const span=left*columns+right
+      if(!dirty&&wetSpans[row]===span){
+        count+=Math.max(0,right-left)*6
+        continue
+      }
+      dirty=true;wetSpans[row]=span
+      const base=row*(columns-1)
+      for(let cursor=(base+left)*6,end=(base+right)*6;cursor<end;cursor++)index.array[count++]=sourceIndices[cursor]
+    }
+    if(!dirty)return
+    // Bound all submitted quads, including the dry vertices at their edges.
+    // PlaneGeometry stores rows top to bottom in local glass coordinates.
+    if(count){
+      filmBounds.min.set(position.getX(west),position.getY(south*columns))
+      filmBounds.max.set(position.getX(east),position.getY(north*columns))
+    }else filmBounds.makeEmpty()
+    index.clearUpdateRanges()
+    if(count)index.addUpdateRange(0,count)
+    index.needsUpdate=true
+    geometry.setDrawRange(0,count)
+  }
   const drainage=speed=>1.82+2.8*speed
   function obstructionLevel(total,squared){
     if(!viewArea)return 0
@@ -1929,13 +2503,23 @@ function sprayFilm(root,wipers,material,localWash,visor,edgeDistance,sinceSweep)
     if(!position){
       const surface=new T.PlaneGeometry(2.26,0.936,columns-1,rows-1).translate(0,0.225,-0.973)
       position=surface.attributes.position
-      layer=new T.BufferAttribute(new Float32Array(position.count),1).setUsage(T.DynamicDrawUsage)
+      layer=new T.BufferAttribute(new Float32Array(position.count),1).setUsage(uploadUsage)
       fade=new Float32Array(position.count)
       if(wipers.length){
         viewWeight=new Float32Array(position.count)
         parkedSides=new Uint8Array(position.count)
       }
-      for(let index=0;index<position.count;index++)fade[index]=T.MathUtils.smoothstep(edgeDistance(position.getX(index),position.getY(index)),0,0.09)
+      // Only the four spray intensities change. Project the fixed glass grid
+      // into their interpolation space once, leaving its edge triangles intact.
+      for(let index=0;index<position.count;index++){
+        const east=position.getX(index),up=position.getY(index)
+        fade[index]=T.MathUtils.smoothstep(edgeDistance(east,up),0,0.09)
+        if(fade[index])wetGlass.push(washWeights(east,up,{index,row:Math.floor(index/columns),column:index%columns}))
+      }
+      if(!visor){
+        sourceIndices=surface.index.array.slice()
+        surface.index.setUsage(uploadUsage)
+      }
       sheet.geometry.setIndex(surface.index).setAttribute('position',position).setAttribute('layer',layer)
     }
     hasWater=true
@@ -1958,13 +2542,14 @@ function sprayFilm(root,wipers,material,localWash,visor,edgeDistance,sinceSweep)
     const runoff=drainage(speed)
     const arrival=1-Math.exp(-delta*5.2),drain=1-Math.exp(-delta*runoff)
     let peak=0,obstruction=0,squared=0
-    for(let index=0;index<position.count;index++){
-      if(!fade[index])continue
+    firstWet.fill(columns);lastWet.fill(-1)
+    for(const weights of wetGlass){
+      const index=weights.index
       const east=position.getX(index),up=position.getY(index)
-      const amount=localWash(east,up)*fade[index]
+      const amount=interpolateWash(weights)*fade[index]
       let previous=layer.getX(index)
       if(moving){
-        const column=index%columns+left,row=Math.floor(index/columns)+top
+        const column=weights.column+left,row=weights.row+top
         if(column<0||column>=columns-1||row<0||row>=rows-1)previous=0
         else{
           const start=row*columns+column,end=start+columns
@@ -2020,13 +2605,19 @@ function sprayFilm(root,wipers,material,localWash,visor,edgeDistance,sinceSweep)
         obstruction+=weighted;squared+=weighted*value
       }
       peak=Math.max(peak,value);layer.setX(index,value)
+      if(value>0.011&&sourceIndices){
+        const {row,column}=weights
+        if(column<firstWet[row])firstWet[row]=column
+        lastWet[row]=column
+      }
     }
     residual=obstructionLevel(obstruction,squared)
     if(residual<0.055)cleanupArmed=true
     if(peak<0.012&&mist<0.012){clear();return}
     sheet.visible=peak>=0.012;layer.needsUpdate=sheet.visible
+    if(sheet.visible&&sourceIndices)publishFilm()
   }
-  return {sheet,update,clear,focus,needsSweep(dryTime,speed){
+  return {sheet,filmBounds,update,clear,focus,needsSweep(dryTime,speed){
       return cleanupArmed&&residual>0.14&&(!dryTime||residual*Math.exp(-dryTime*drainage(speed))>0.14)
     },
     startSweep(){cleanupArmed=false}}
@@ -2080,7 +2671,34 @@ function fitWindscreen(pane,mirrors,wipers){
   const depthScale=Math.max(1,(mirrorDepth+0.062)/(0.971-offset),(housingDepth+0.005)/armDepth)
   pane.position.multiplyScalar(depthScale);pane.scale.setScalar(depthScale)
   pane.updateMatrix()
-  return new T.Plane(normal,armDepth*depthScale-0.002)
+  const plane=new T.Plane(normal,armDepth*depthScale-0.002)
+  const origin=pane.position.clone().divideScalar(depthScale),eye=new T.Vector3(),inverse=new T.Quaternion()
+  // Scaling the glass about the seat origin also reduces parallax by that
+  // factor. Scale about the current eye instead, keeping the closest part of
+  // the blade at the original depth behind the mirror and the HUD. For each
+  // optical point p the rendered point is eye + scale * (p - eye).
+  function track(position,camera,sheen){
+    if(depthScale===1)return
+    const root=pane.parent
+    if(position)eye.copy(position)
+    else eye.set(0,0,0)
+    eye.sub(root.position).applyQuaternion(inverse.copy(root.quaternion).invert())
+    const distance=Math.max(.025,armDepth+eye.dot(normal))
+    const scale=1+(depthScale-1)*armDepth/distance
+    pane.position.copy(origin).multiplyScalar(scale).addScaledVector(eye,1-scale)
+    pane.scale.setScalar(scale)
+    if(sheen){
+      sheen.position.copy(eye).multiplyScalar(1-scale)
+      sheen.scale.setScalar(scale)
+    }
+    // The most steeply raked screens can exceed the cabin's four-metre far
+    // plane when the driver leans forward. Keep the road lens untouched.
+    if(camera&&camera.far<scale*2){
+      camera.far=T.MathUtils.ceilPowerOfTwo(scale*2)
+      camera.updateProjectionMatrix()
+    }
+  }
+  return {plane,track}
 }
 
 function projectInsideGlass(screen,plane){
@@ -2100,10 +2718,33 @@ function projectInsideGlass(screen,plane){
   }
 }
 
+function dropGeometry(material){
+  if(!material.webgpuCockpit)return new T.BufferGeometry()
+  // WebGPU points occupy one pixel. Expand centers into clip-space quads
+  // while sharing the existing simulation buffers with the instance stream.
+  const geometry=new T.InstancedBufferGeometry()
+  geometry.setAttribute('corner',new T.Float32BufferAttribute([-1,-1,1,-1,1,1,-1,1],2))
+  geometry.setIndex([0,1,2,0,2,3]);geometry.instanceCount=0
+  return geometry
+}
+function dropMesh(geometry,material){
+  if(!geometry.isInstancedBufferGeometry)return new T.Points(geometry,material)
+  for(const [key,attribute] of Object.entries(geometry.attributes)){
+    if(key==='corner')continue
+    const usage=attribute.usage===T.DynamicDrawUsage?T.StreamDrawUsage:attribute.usage
+    geometry.setAttribute(key,new T.InstancedBufferAttribute(attribute.array,attribute.itemSize).setUsage(usage))
+  }
+  return new T.Mesh(geometry,material)
+}
+function setDropCount(geometry,count){
+  if(geometry.isInstancedBufferGeometry)geometry.instanceCount=count
+  else geometry.setDrawRange(0,count)
+}
 function publishDrops(geometry,count){
-  geometry.setDrawRange(0,count)
+  setDropCount(geometry,count)
   if(!count)return
   for(const name in geometry.attributes){
+    if(name==='corner')continue
     const attribute=geometry.attributes[name]
     attribute.clearUpdateRanges()
     if(count<attribute.count)attribute.addUpdateRange(0,count*attribute.itemSize)
@@ -2111,19 +2752,20 @@ function publishDrops(geometry,count){
   }
 }
 
-function dropletMaterial(visor,shared,lens=false){
-  return new T.ShaderMaterial({
+function dropletMaterial(visor,shared,lens=false,native=false){
+  const material=new T.ShaderMaterial({
     transparent:true,depthWrite:false,toneMapped:false,
-    defines:lens?{MIRROR_WATER:1}:{},
+    defines:lens?{MIRROR_WATER:1}:visor?{VISOR_WATER:1}:{},
     uniforms:shared??{reflectionTint:{value:new T.Color(0xffffff)},lightDirection:{value:new T.Vector3(0,1,0)},glintStrength:{value:0},
       skyDirection:{value:new T.Vector3(-0.24,0.54,0.805)},skyStrength:{value:1},
-      backgroundFrame:{value:null},texel:{value:new T.Vector2()},refraction:{value:false},pixelScale:{value:1},
+      backgroundFrame:{value:null},frameOrigin:{value:new T.Vector2()},texel:{value:new T.Vector2()},refraction:{value:false},pixelScale:{value:1},
       glassBounds:{value:new T.Vector4()},paneEdges:{value:Array.from({length:4},()=>new T.Vector3(0,0,100000))},
       cabinScreens:{value:Array.from({length:3},()=>new T.Vector4(0,0,-1,-1))},
       bladeSegments:{value:[new T.Vector4(),new T.Vector4()]},bladeWidths:{value:[new T.Vector2(),new T.Vector2()]}},
     vertexShader:`
       ${visor?visorPoint:''}
       uniform float pixelScale;
+      uniform vec3 lightDirection;
       attribute vec3 bead;
       #ifdef WINDSCREEN_WATER
         uniform float runoffLift;
@@ -2137,11 +2779,11 @@ function dropletMaterial(visor,shared,lens=false){
       #endif
       varying vec3 profile;
       varying vec2 orientation;
-      varying vec3 eye;
+      varying vec3 halfRay;
       void main(){
         profile=bead;
         vec4 viewed=${visor?'visorPoint(position)':'modelViewMatrix*vec4(position,1.0)'};
-        eye=normalize(-viewed.xyz);
+        halfRay=normalize(lightDirection+normalize(-viewed.xyz)*1.001);
         #if defined(WINDSCREEN_WATER) || defined(MIRROR_WATER)
           float depth=max(.01,-viewed.z);
           #ifdef MIRROR_WATER
@@ -2204,7 +2846,7 @@ function dropletMaterial(visor,shared,lens=false){
       #endif
       varying vec3 profile;
       varying vec2 orientation;
-      varying vec3 eye;
+      varying vec3 halfRay;
       void main(){
         mat2 rotation=mat2(orientation,vec2(-orientation.y,orientation.x));
         vec2 coord=((gl_PointCoord*2.0-1.0)*rotation)*1.05;
@@ -2216,17 +2858,18 @@ function dropletMaterial(visor,shared,lens=false){
         float dist=dot(coord,coord);
         float softness=clamp(fwidth(dist)*0.38,0.09,0.48);
         if(dist>1.0)discard;
-        float edge=smoothstep(0.21,0.82,dist);
         float rim=smoothstep(1.0-softness,1.0,dist);
         vec2 slope=rotation*coord*vec2(1.0,-1.0);
         vec3 normal=vec3(slope,sqrt(max(0.0,1.0-dist)));
-        vec3 halfRay=normalize(lightDirection+eye*1.001);
+        float grazing=1.-normal.z;
+        float edge=grazing*grazing;
         float ceiling=max(0.0,dot(normal,skyDirection));
         float sunlight=max(0.0,dot(normal,halfRay));
         float sparkle=0.56*skyStrength*pow(ceiling,23.0)+glintStrength*pow(sunlight,44.0);
         float caustic=smoothstep(0.04,0.83,-slope.y-0.42*slope.x*lightDirection.x)*(1.0-rim)*skyStrength;
-        vec3 light=mix(vec3(0.08,0.14,0.18),vec3(0.78,0.90,1.0),min(1.0,caustic+sparkle));
-        gl_FragColor=vec4(light*reflectionTint,min(1.0,0.047+0.25*edge+0.51*sparkle+0.35*caustic)*(1.0-rim)*min(1.0,profile.x*0.35));
+        float skyRim=edge*skyStrength*(.5+.5*slope.y);
+        vec3 light=mix(vec3(0.05,0.10,0.15),vec3(0.78,0.90,1.0),min(1.0,caustic+sparkle+skyRim));
+        gl_FragColor=vec4(light*reflectionTint,min(1.0,0.047+0.57*edge+0.51*sparkle+0.35*caustic)*(1.0-rim)*min(1.0,profile.x*0.35));
         #ifdef MIRROR_WATER
           bool refraction=true;
         #endif
@@ -2248,6 +2891,8 @@ function dropletMaterial(visor,shared,lens=false){
         #include <colorspace_fragment>
       }`
   })
+  if(native)material.webgpuCockpit={kind:'drops'}
+  return material
 }
 
 function recordCabinPose(pose,sim){
@@ -2262,7 +2907,7 @@ function recordCabinPose(pose,sim){
   return changed
 }
 
-function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,visor){
+function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,visor,native){
   const sloped=root.name==='windscreen-plane',lightFrame=sloped?root.parent:root
   const center=sloped?-eyeOffset*0.45:0
   const halfWidth=up=>0.743-0.31*(up+0.235)
@@ -2270,8 +2915,8 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,
     (east,up)=>Math.min(up+0.243,0.693-up,halfWidth(up)-Math.abs(east-center)):
     (east,up)=>Math.min(1.13-Math.abs(east),up+0.243,0.693-up)
   const total=formula?550:sloped?890:1620,tailCount=Math.ceil(total/3),ridgeCount=wipers.length*96
-  const capacity=total+tailCount+ridgeCount,geometry=new T.BufferGeometry()
-  const material=dropletMaterial(formula),cloud=new T.Points(geometry,material)
+  const capacity=total+tailCount+ridgeCount,material=dropletMaterial(formula,null,false,native)
+  const geometry=dropGeometry(material),cloud=dropMesh(geometry,material)
   const waterDepth=sloped?-0.973:-0.971
   if(sloped){
     material.defines.WINDSCREEN_WATER=1
@@ -2377,9 +3022,19 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,
     }
   }
   let highDetail=false,pendingWidth=0,pendingHeight=0,singleFrame=false,refracts=false,capturedAt=-1
-  function releaseFrame(){
-    backgroundFrame.value?.dispose()
+  let refractionBudget=8_388_608
+  // RenderTarget.setSize mutates the borrowed image before the next capture.
+  // Keep resize state independent of the current texture lifetime.
+  let ownedFrame=null,frameWidth=0,frameHeight=0
+  function returnWetFrame(frame){
+    if(backgroundFrame.value!==frame)return
     backgroundFrame.value=null;refraction.value=false
+  }
+  function releaseFrame(){
+    ownedFrame?.dispose()
+    ownedFrame=null;frameWidth=frameHeight=0
+    backgroundFrame.value=null;refraction.value=false
+    material.uniforms.frameOrigin.value.set(0,0)
     texel.value.set(0,0)
     pendingWidth=pendingHeight=0;capturedAt=-1
   }
@@ -2395,41 +3050,129 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,
     pixelScale.value=T.MathUtils.clamp(viewport.w*camera.projectionMatrix.elements[5]*Math.tan(65*Math.PI/360)/864,0.55,2.4)
     return dimensions
   }
+  const waterProjection=new T.Matrix4(),waterBounds=new T.Box2(),copyRect=new T.Vector4()
+  function includeWater(east,up,depth,padding){
+    const {min,max}=waterBounds,m=waterProjection.elements
+    const w=m[3]*east+m[7]*up+m[11]*depth+m[15]
+    if(w<=0.001){min.set(0,0);max.set(dimensions.x,dimensions.y);return}
+    const x=viewport.x+(1+(m[0]*east+m[4]*up+m[8]*depth+m[12])/w)*viewport.z*0.5
+    const y=viewport.y+(1+(m[1]*east+m[5]*up+m[9]*depth+m[13])/w)*viewport.w*0.5
+    min.x=Math.min(min.x,x-padding);max.x=Math.max(max.x,x+padding)
+    min.y=Math.min(min.y,y-padding);max.y=Math.max(max.y,y+padding)
+  }
+  function copyWetFrame(renderer,width,height){
+    const frame=backgroundFrame.value,origin=material.uniforms.frameOrigin.value
+    origin.set(0,0)
+    // The visor bends around the eye and fracture droplets have separate
+    // transforms. Use the full image for those and for small framebuffers.
+    if(formula||cracked||width*height<3_000_000||!native&&(!renderer.isWebGLRenderer||!renderer.properties)){
+      renderer.copyFramebufferToTexture(frame)
+      return
+    }
+    waterBounds.makeEmpty()
+    const {min,max}=waterBounds
+    waterProjection.multiplyMatrices(glassProjection,cloud.matrixWorld)
+    if(film.sheet.visible&&!film.filmBounds.isEmpty()){
+      // The entire film mesh lies on this plane. Include the maximum ripple
+      // displacement plus a guard for linear filtering and raster rounding.
+      const padding=6.35*pixelScale.value+3
+      const {min,max}=film.filmBounds
+      for(let corner=0;corner<4;corner++)includeWater(corner&1?max.x:min.x,corner&2?max.y:min.y,-0.973,padding)
+    }
+    if(refracts){
+      const points=positions.array,beads=sizes.array
+      for(let cursor=0,end=(geometry.instanceCount??geometry.drawRange.count)*3;cursor<end;cursor+=3){
+        const size=beads[cursor]
+        if(size<=2)continue
+        // Bound the point radius and the largest lateral displacement of
+        // refract(..., .75019), including the extended trail sprites.
+        const stretch=beads[cursor+1]*(sloped?1.45:1)
+        const padding=size*pixelScale.value*1.45*(0.525*stretch+3.25*0.662)+3
+        includeWater(points[cursor],points[cursor+1],points[cursor+2],padding)
+      }
+    }
+    const left=Math.max(0,Math.floor(min.x)),bottom=Math.max(0,Math.floor(min.y))
+    const right=Math.min(width,Math.ceil(max.x)),top=Math.min(height,Math.ceil(max.y))
+    if(!(right>left&&top>bottom)||(right-left)*(top-bottom)>width*height*0.95){
+      renderer.copyFramebufferToTexture(frame)
+      return
+    }
+    if(native){
+      // WebGPU writes the copied rectangle to the upper-left of the texture.
+      // Shift sample coordinates by the same amount without reallocating it.
+      origin.set(left,height-top)
+      renderer.copyFramebufferToTexture(frame,copyRect.set(origin.x,origin.y,right-left,top-bottom))
+      return
+    }
+    // Three's full-frame helper writes at (0,0). Preserve absolute UVs by
+    // copying to the same offset in the resident texture.
+    const properties=renderer.properties.get(frame)
+    if(!properties.__webglTexture||properties.__version!==frame.version)renderer.initTexture(frame)
+    const gl=renderer.getContext(),state=renderer.state
+    state.activeTexture(gl.TEXTURE0)
+    state.bindTexture(gl.TEXTURE_2D,properties.__webglTexture)
+    try{
+      gl.copyTexSubImage2D(gl.TEXTURE_2D,0,left,bottom,left,bottom,right-left,top-bottom)
+    }finally{state.unbindTexture()}
+  }
   function capture(renderer,scene,camera){
+    if(renderer._compilationPromises)return
     refraction.value=false
     const {width,height}=prepareLight(renderer,scene,camera)
-    if(renderer.getRenderTarget())return
+    const target=renderer.getRenderTarget()
+    if(target&&(!native||width!==target.width||height!==target.height))return
     if(!singleFrame)focusGlass(camera)
     if(!highDetail)return
     const bounds=glassBounds.value.set(Math.max(0,viewport.x),Math.max(0,viewport.y),Math.min(width,viewport.x+viewport.z),Math.min(height,viewport.y+viewport.w))
-    if(!(bounds.z>bounds.x&&bounds.w>bounds.y)||width*height>8388608||width>renderer.capabilities.maxTextureSize||height>renderer.capabilities.maxTextureSize||renderer.outputColorSpace!==T.SRGBColorSpace){
+    if(!(bounds.z>bounds.x&&bounds.w>bounds.y)||width*height>refractionBudget||width>renderer.capabilities.maxTextureSize||height>renderer.capabilities.maxTextureSize||renderer.outputColorSpace!==T.SRGBColorSpace){
       releaseFrame();return
     }
-    let image=backgroundFrame.value?.image
+    const resized=frameWidth!==width||frameHeight!==height
     if(!film.sheet.visible&&!cracked&&!visor?.refracts&&!refracts){
-      if(pendingWidth||image&&(image.width!==width||image.height!==height||lastSweep<capturedAt||lastSweep-capturedAt>=0.75))releaseFrame()
+      if(pendingWidth||frameWidth&&(resized||lastSweep<capturedAt||lastSweep-capturedAt>=0.75))releaseFrame()
       return
     }
-    if(image&&(image.width!==width||image.height!==height)){
+    if(frameWidth&&resized){
       releaseFrame()
       if(!singleFrame){
         pendingWidth=width;pendingHeight=height
         return
       }
-      image=null
     }
-    if(!image){
+    if(!frameWidth){
       if(!singleFrame&&pendingWidth&&(pendingWidth!==width||pendingHeight!==height)){
         pendingWidth=width;pendingHeight=height
         return
       }
       pendingWidth=pendingHeight=0
-      const frame=new T.FramebufferTexture(width,height)
-      frame.magFilter=frame.minFilter=T.LinearFilter
-      backgroundFrame.value=frame;texel.value.set(1/width,1/height)
     }
+    const borrowed=native&&scene.userData.borrowWetFrame?.(renderer,scene,camera,returnWetFrame)
+    if(borrowed){
+      ownedFrame?.dispose()
+      ownedFrame=null
+    }else if(!ownedFrame){
+      ownedFrame=new T.FramebufferTexture(width,height)
+      if(native)ownedFrame.type=T.HalfFloatType
+      ownedFrame.magFilter=ownedFrame.minFilter=T.LinearFilter
+    }
+    backgroundFrame.value=borrowed||ownedFrame
+    frameWidth=width;frameHeight=height
+    texel.value.set(1/width,1/height)
     projectGlass(camera)
-    renderer.copyFramebufferToTexture(backgroundFrame.value)
+    // The windshield is the last framebuffer capture. r170 reopens the
+    // MSAA pass with Load after the copy. Presentation reads its resolve
+    // only, and the next wet cabin clears both multisampled attachments.
+    const context=borrowed&&renderer._currentRenderContext
+    const data=context?.renderTarget===target&&target?.samples>1&&renderer.backend?.isWebGPUBackend?
+      renderer.backend.get(context):null
+    const pass=data?.descriptor
+    const color=pass?.colorAttachments?.[0],depth=pass?.depthStencilAttachment
+    if(data?.currentPass&&color?.resolveTarget&&pass.colorAttachments.length===1&&depth&&
+        context.clearColor&&context.clearDepth&&!context.stencil){
+      data.descriptor={...pass,colorAttachments:[{...color,storeOp:'discard'}],
+        depthStencilAttachment:{...depth,depthStoreOp:'discard'}}
+      try{copyWetFrame(renderer,width,height)}finally{data.descriptor=pass}
+    }else copyWetFrame(renderer,width,height)
     capturedAt=lastSweep
     refraction.value=true;material.uniformsNeedUpdate=true
   }
@@ -2437,6 +3180,7 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,
   let wash,rain,peakRain=0,stroke=0,mist=0,intensity=0,leftLow=0,leftHigh=0,rightLow=0,rightHigh=0,sweepMode=0
   const random=()=>{seed=seed*16807%2147483647;return seed/2147483647}
   let positions,sizes,cells,ridges,bins,chain,cracked=false
+  if(native)allocateDrops()
   let mergeEnabled=false,mergeStarted=-Infinity
   let obscuredTime=0,shelteredTime=0,automaticMode=false
   function dropCoverage(elapsed){
@@ -2465,6 +3209,9 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,
     const cell=cells[index]
     const key=waterBin(cell)
     for(let row=key-128;row<=key+128;row+=128){
+      // Empty chains are -1. Every drop index is nonnegative, so one sign
+      // check skips a whole empty row without changing the contact order.
+      if((bins[row-1]&bins[row]&bins[row+1])<0)continue
       for(let bucket=row-1;bucket<=row+1;bucket++)for(let prior=-1,other=bins[bucket];other>=0;prior=other,other=chain[other]){
         const neighbor=cells[other]
         const reach=(cell.radius+neighbor.radius)*0.00068
@@ -2642,22 +3389,32 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,
     const focus=rain.at(across,level)*0.5+(rain.at(across-0.22,level)+rain.at(across+0.22,level))*0.25
     return Math.max(sky,focus*0.8+sky*0.2)
   }
-  function localWash(east,up){
-    if(!mist)return 0
+  function washWeights(east,up,weights){
     if(shape){
       const {lower,upper}=shape,across=east+eyeOffset
       const height=sloped?(up+0.235)*shape.gravity-0.235:up
-      const high=T.MathUtils.clamp((height+eyeHeight(car)-lower[1])/(upper[1]-lower[1]),0,1)
-      const bottom=T.MathUtils.lerp(leftLow,rightLow,T.MathUtils.clamp(0.5+0.5*across/lower[0],0,1))
-      const top=T.MathUtils.lerp(leftHigh,rightHigh,T.MathUtils.clamp(0.5+0.5*across/upper[0],0,1))
-      return T.MathUtils.lerp(bottom,top,high)
+      weights.height=T.MathUtils.clamp((height+eyeHeight(car)-lower[1])/(upper[1]-lower[1]),0,1)
+      weights.bottom=T.MathUtils.clamp(0.5+0.5*across/lower[0],0,1)
+      weights.top=T.MathUtils.clamp(0.5+0.5*across/upper[0],0,1)
+    }else{
+      const across=(east+eyeOffset)/car.width
+      weights.height=T.MathUtils.clamp((up/car.height+0.301)/0.33,0,1)
+      weights.bottom=T.MathUtils.clamp(0.5+across/0.62,0,1)
+      weights.top=T.MathUtils.clamp(0.5+across/0.52,0,1)
     }
-    const across=(east+eyeOffset)/car.width,height=T.MathUtils.clamp((up/car.height+0.301)/0.33,0,1)
-    const lower=T.MathUtils.lerp(leftLow,rightLow,T.MathUtils.clamp(0.5+across/0.62,0,1))
-    const upper=T.MathUtils.lerp(leftHigh,rightHigh,T.MathUtils.clamp(0.5+across/0.52,0,1))
-    return T.MathUtils.lerp(lower,upper,height)
+    return weights
   }
-  const film=sprayFilm(root,wipers,material,localWash,formula,edgeDistance,sinceSweep)
+  function interpolateWash(weights){
+    if(!mist)return 0
+    const bottom=T.MathUtils.lerp(leftLow,rightLow,weights.bottom)
+    const top=T.MathUtils.lerp(leftHigh,rightHigh,weights.top)
+    return T.MathUtils.lerp(bottom,top,weights.height)
+  }
+  const dropWeights={}
+  function localWash(east,up){
+    return mist?interpolateWash(washWeights(east,up,dropWeights)):0
+  }
+  const film=sprayFilm(root,wipers,material,washWeights,interpolateWash,formula,edgeDistance,sinceSweep)
   film.sheet.onBeforeRender=capture
   cloud.onBeforeRender=(renderer,scene,camera)=>{if(!film.sheet.visible)capture(renderer,scene,camera)}
   function drop(cell){
@@ -2680,7 +3437,7 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,
       retained=false
     }
     cloud.userData.merges=cloud.userData.ridges=cloud.userData.trails=0
-    geometry.setDrawRange(0,0)
+    setDropCount(geometry,0)
   }
   function resetWater(){
     generation++
@@ -2785,12 +3542,12 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,
       automaticMode=directRain>0.19||intensity>threshold&&moisture>(holding?0.11:0.154)&&(holding||supply>threshold)
       const automatic=automaticMode&&supply>threshold
       shelteredTime=!fresh&&rain.peak<0.01&&supply<0.01?Math.min(0.14,shelteredTime+delta):0
-      if(fresh||phase>0||automatic&&parkTime<=delta)obscuredTime=0
+      if(fresh||phase>0||automatic)obscuredTime=0
       else if(dropCoverage(sim.clock-previous)>0.0022)obscuredTime=Math.min(0.32,obscuredTime+delta)
       else obscuredTime=0
       const clearFilm=!fresh&&phase===0&&film.needsSweep(supply<0.01?sim.clock-previous:0,speed)
       const cleanup=clearFilm||obscuredTime>=0.32||Math.min(obscuredTime,shelteredTime)>=0.14
-      if(cleanup)parkTime=Math.min(parkTime,0.22)
+      if(cleanup&&!automatic)parkTime=Math.min(parkTime,0.22)
       if(automatic&&supply>0.19)parkTime=Math.min(parkTime,Math.max(0.055,1.32-1.67*Math.min(supply,intensity)))
       const movingTime=Math.max(0,delta-parkTime)
       parkTime=Math.max(0,parkTime-delta)
@@ -2851,8 +3608,11 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,
     refraction.value=false
     localLight.copy(material.uniforms.lightDirection.value)
     cloud.visible=Boolean(sim.settings.wet)
-    highDetail=cloud.visible&&sim.settings.quality>=1.5
-    if(!highDetail&&(backgroundFrame.value||pendingWidth))releaseFrame()
+    // The emergency tier keeps the droplets, film and wipers but skips the
+    // full-screen refraction copy. Water motion continues across the switch.
+    highDetail=cloud.visible&&sim.settings.quality>=1.5&&!sim.settings.reducedCabin
+    refractionBudget=sim.settings.resolution||sim.settings.quality>=2?12_582_912:8_388_608
+    if(!highDetail&&(frameWidth||pendingWidth))releaseFrame()
     if(!cloud.visible){film.sheet.visible=false;bonnet?.weather(sim);return}
     if(previous===sim.clock){
       if(pendingDraw)drawWater(sim)
@@ -2980,12 +3740,15 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,
     pendingDraw=true
     if(visible)drawWater(sim)
   }
+  function allocateDrops(){
+    const Attribute=native?T.InstancedBufferAttribute:T.BufferAttribute
+    const usage=native?T.StreamDrawUsage:T.DynamicDrawUsage
+    positions=new Attribute(new Float32Array(capacity*3),3).setUsage(usage)
+    sizes=new Attribute(new Float32Array(capacity*3),3).setUsage(usage)
+    geometry.setAttribute('position',positions).setAttribute('bead',sizes)
+  }
   function drawWater(sim){
-    if(!positions){
-      positions=new T.BufferAttribute(new Float32Array(capacity*3),3).setUsage(T.DynamicDrawUsage)
-      sizes=new T.BufferAttribute(new Float32Array(capacity*3),3).setUsage(T.DynamicDrawUsage)
-      geometry.setAttribute('position',positions).setAttribute('bead',sizes)
-    }
+    if(!positions)allocateDrops()
     pendingDraw=false;refracts=false
     if(!retained){
       cloud.userData.ridges=cloud.userData.trails=0
@@ -3043,11 +3806,11 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,
     get generation(){return generation},
     set cracked(value){cracked=value},
     get exposure(){return sky},
-    get mirrorMaterial(){return formula||sloped?(sideMaterial??=dropletMaterial(false,material.uniforms)):material},
+    get mirrorMaterial(){return formula||sloped?(sideMaterial??=dropletMaterial(false,material.uniforms,false,native)):material},
     get lensMaterial(){
       if(!lensMaterial){
         lensMaterial=dropletMaterial(false,{...material.uniforms,rearImage:{value:null},
-          mirrorTint:{value:null},lensProjection:{value:null},lensRadius:{value:0}},true)
+          mirrorTint:{value:null},lensProjection:{value:null},lensRadius:{value:0}},true,native)
         lensMaterial.onBeforeRender=prepareLight
       }
       return lensMaterial
@@ -3138,9 +3901,9 @@ function centralMirror(center,car,frame,black,display){
   const border=metal(historic?0xbfc2bc:0x393d44,historic?0.87:0.51,0.28)
   const shell=new T.Group();center.add(shell)
   if(cameraFeed){
-    add(shell,new RoundedBoxGeometry(0.198,0.134,0.035,5,0.007),frame,0,0,-0.006)
+    add(shell,roundedPad(0.198,0.134,0.035,5,0.007),frame,0,0,-0.006)
     for(const side of [-1,1]){
-      for(let row=-2;row<=2;row++)add(shell,new RoundedBoxGeometry(0.006,0.009,0.003,2,0.001),black,side*0.089,row*0.016,0.012)
+      for(let row=-2;row<=2;row++)add(shell,roundedPad(0.006,0.009,0.003,2,0.001),black,side*0.089,row*0.016,0.012)
       for(const corner of [-1,1]){
         add(shell,new T.CylinderGeometry(0.0034,0.0034,0.0014,18),border,side*0.088,corner*0.056,0.012).rotation.x=Math.PI/2
         add(shell,new T.CylinderGeometry(0.0015,0.0015,0.001,6),black,side*0.088,corner*0.056,0.0126).rotation.x=Math.PI/2
@@ -3155,15 +3918,15 @@ function centralMirror(center,car,frame,black,display){
     [new T.Vector3(0,0,-0.018),new T.Vector3(0,0.035,-0.049),new T.Vector3(0,0.092,-0.081)])
   add(shell,new T.TubeGeometry(stem,16,historic?0.006:0.011,12),historic?border:black)
   add(shell,new T.SphereGeometry(0.016,18,12),border,0,0,-0.02)
-  if(ceiling)add(shell,new RoundedBoxGeometry(0.052,0.025,0.059,3,0.008),black,0,ceiling+0.019,0.085)
-  else add(shell,new RoundedBoxGeometry(0.052,0.059,0.025,3,0.008),black,0,0.106,-0.088).rotation.x=-0.48
+  if(ceiling)add(shell,roundedPad(0.052,0.025,0.059,3,0.008),black,0,ceiling+0.019,0.085)
+  else add(shell,roundedPad(0.052,0.059,0.025,3,0.008),black,0,0.106,-0.088).rotation.x=-0.48
   if(cameraFeed){
-    add(shell,new RoundedBoxGeometry(width+0.009,0.012,0.024,2,0.002),black,0,height/2+0.007,0.024)
-    for(const side of [-1,1])add(shell,new RoundedBoxGeometry(0.008,height+0.01,0.018,2,0.002),black,side*(width/2+0.005),0,0.02)
+    add(shell,roundedPad(width+0.009,0.012,0.024,2,0.002),black,0,height/2+0.007,0.024)
+    for(const side of [-1,1])add(shell,roundedPad(0.008,height+0.01,0.018,2,0.002),black,side*(width/2+0.005),0,0.02)
     add(shell,new T.CircleGeometry(0.0013,12),basic(0x72e1ab),-width*0.4,-height/2-0.011,0.012)
   }
   if(!competition){
-    const tab=add(shell,new RoundedBoxGeometry(0.036,0.015,0.013,3,0.004),black,0,-height/2-0.012,0.004)
+    const tab=add(shell,roundedPad(0.036,0.015,0.013,3,0.004),black,0,-height/2-0.012,0.004)
     tab.rotation.x=-0.47
     for(let ridge=-4;ridge<=4;ridge++)add(shell,new T.BoxGeometry(0.0012,0.005,0.0016),border,ridge*0.003,-height/2-0.013,0.012)
   }else if(!cameraFeed){
@@ -3172,9 +3935,11 @@ function centralMirror(center,car,frame,black,display){
   batch(shell)
   shell.name='interior-mirror-housing'
   const glass=mirrorLens(0,width,height,radius),{position,uv}=glass.attributes
-  for(let index=0;index<position.count;index++)uv.setXY(index,0.5+position.getX(index)/width,0.5+position.getY(index)/height)
+  // Mirror the image in UV space. A negative mesh scale reverses winding
+  // and WebGPU's fixed front-face state culls the entire lens.
+  for(let index=0;index<position.count;index++)uv.setXY(index,0.5-position.getX(index)/width,0.5+position.getY(index)/height)
   const pane=add(center,glass,display,0,0,0.0173)
-  pane.scale.x=-1;pane.name='interior-mirror-lens'
+  pane.name='interior-mirror-lens'
   pane.userData.electronic=cameraFeed
   return pane
 }
@@ -3451,6 +4216,7 @@ function passingDisplay(screen,car,camera,primaryFov){
   geometry.setAttribute('position',vertices);geometry.setAttribute('color',colors)
   geometry.setAttribute('markerEdge',edges)
   const material=new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide,toneMapped:false})
+  material.webgpuCockpit={kind:'traffic'}
   material.onBeforeCompile=shader=>{
     const varying='varying vec3 vMarkerEdge;\n'
     shader.vertexShader='attribute vec3 markerEdge;\n'+varying+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
@@ -3461,6 +4227,8 @@ function passingDisplay(screen,car,camera,primaryFov){
       #include <opaque_fragment>`)
   }
   const overlay=add(screen,geometry,material,0,0,0.0005)
+  // The double-sided markers are projected in the rear camera's coordinates.
+  overlay.scale.x=-1
   overlay.name='rear-traffic';overlay.visible=false;overlay.frustumCulled=false
   const vehicles=[],candidates=[],frame={}
   const warnings=new Map(),trends=new Map()
@@ -3674,7 +4442,7 @@ function passingDisplay(screen,car,camera,primaryFov){
 }
 
 function mirrorRain({glass,side,origin,width,height,radius,oval,profile,locateUv,projection},material,airflow){
-  const total=Math.round(width*height*8600),geometry=new T.BufferGeometry()
+  const total=Math.round(width*height*8600),geometry=dropGeometry(material)
   const capacity=total+13
   const dryLimit=Math.min(0.7/(5.4*total),0.5/(1.4*(capacity-total)))
   const positions=new T.BufferAttribute(new Float32Array(capacity*3),3).setUsage(T.DynamicDrawUsage)
@@ -3682,14 +4450,14 @@ function mirrorRain({glass,side,origin,width,height,radius,oval,profile,locateUv
   const lensUv=new T.BufferAttribute(new Float32Array(capacity*4),4).setUsage(T.DynamicDrawUsage)
   geometry.setAttribute('lensUv',lensUv)
   geometry.setAttribute('position',positions);geometry.setAttribute('bead',beads)
-  const points=new T.Points(geometry,material)
+  const points=dropMesh(geometry,material)
   points.name='mirror-droplets';points.renderOrder=-1.5;points.frustumCulled=false;glass.add(points)
   points.onBeforeRender=()=>{
     const uniforms=material.uniforms
     uniforms.rearImage.value=glass.material.map
     uniforms.mirrorTint.value=glass.material.color
     uniforms.lensProjection.value=projection
-    uniforms.lensRadius.value=radius
+    uniforms.lensRadius.value=radius??0
     material.uniformsNeedUpdate=true
   }
   const local=new T.Quaternion(),flow=new T.Vector3()
@@ -3715,7 +4483,7 @@ function mirrorRain({glass,side,origin,width,height,radius,oval,profile,locateUv
   function collect(fracture,fresh){
     const junctions=fracture?.visible?fracture.material.map.userData.junctions:null
     const limit=junctions?Math.round(junctions.length*Math.min(1,water*1.4)*fracture.material.opacity):0
-    if(!fresh&&junctions===lastJunctions&&limit===lastLimit){points.visible=geometry.drawRange.count>0;return}
+    if(!fresh&&junctions===lastJunctions&&limit===lastLimit){points.visible=(geometry.instanceCount??geometry.drawRange.count)>0;return}
     lastJunctions=junctions;lastLimit=limit
     if(pending){
       moving=0
@@ -3737,12 +4505,23 @@ function mirrorRain({glass,side,origin,width,height,radius,oval,profile,locateUv
     publishDrops(geometry,count)
   }
   return {
+    reproject(){
+      if(!points.visible)return
+      // Lens movements can occur while paused, after rainfall has already
+      // been sampled. Reproject the same drops, including trapped droplets.
+      const count=geometry.instanceCount??geometry.drawRange.count
+      const uv=geometry.attributes.lensUv
+      for(let i=0;i<count;i++)locateUv(uv,i,positions.getX(i),positions.getY(i))
+      uv.clearUpdateRanges()
+      uv.addUpdateRange(0,count*uv.itemSize)
+      uv.needsUpdate=true
+    },
     update(sim,rain,fracture,visible=true){
       if(generation!==rain.generation){
         generation=rain.generation;seed=side<0?19481:31337;previous=-1;water=0;moving=0
         lastJunctions=lastLimit=undefined
         pending=false;points.visible=false
-        points.userData.trapped=0;geometry.setDrawRange(0,0)
+        points.userData.trapped=0;setDropCount(geometry,0)
       }
       if(!sim.settings.wet)return
       if(!visible){
@@ -3765,7 +4544,7 @@ function mirrorRain({glass,side,origin,width,height,radius,oval,profile,locateUv
       water=fresh?target:water+(target-water)*(1-Math.exp(-delta*(target>water?2:0.27+0.29*speed)))
       if(water<dryLimit&&target<dryLimit){
         water=moving=0;pending=false;points.visible=false
-        points.userData.trapped=0;geometry.setDrawRange(0,0)
+        points.userData.trapped=0;setDropCount(geometry,0)
         lastJunctions=null;lastLimit=0
         return
       }
@@ -3813,6 +4592,7 @@ function mirrorFracture(side,pattern){
   geometry.setAttribute('reflectionUv',glass.geometry.attributes.uv)
   const material=new T.MeshBasicMaterial({map,transparent:true,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1})
   material.addEventListener('dispose',()=>offsets.dispose())
+  material.webgpuCockpit={kind:'shard',rear,offsets,tint}
   material.onBeforeCompile=shader=>{
     shader.uniforms.rearImage=rear
     shader.uniforms.shardOffsets={value:offsets}
@@ -3869,22 +4649,23 @@ function mirrorLocknut(frame,base,next,metal,rubber,radius){
   collar(metal,radius+0.0004,0.0094,0.004,0.023,24)
 }
 
-function shapedMirror(housing,spec,side,car,mirrorSide,shell,black,display){
+function shapedMirror(housing,spec,side,car,mirrorSide,shell,black,display,aim){
   const {lens,anchor,size,radiusX,radiusY,exponent,lean=0}=spec
   const taper=exponent>0.94||car.type==='F'?0:0.102
-  const radius=side===mirrorSide||'FCGPR'.includes(car.type)?0:1.2
+  const radius=sideMirrorRadius(car,side,mirrorSide)
   const offset=new T.Vector3(-roadEye(car.id),-eyeHeight(car),-eyeDepth(car))
   const projected=new T.Vector3(...lens).add(offset)
+  const fitted=!!driverEyes[car.id]?.interior
   if(car.type==='F')projected.z=Math.min(projected.z,-0.746)
-  else if(side===mirrorSide){
+  else if(!fitted&&side===mirrorSide){
     projected.z=Math.min(projected.z,-Math.abs(projected.x)*1.015)
     projected.y=Math.max(projected.y,projected.z*0.25+radiusY)
   }
-  else projected.z=Math.max(Math.min(projected.z,-Math.abs(projected.x)*1.089,-0.693),-0.815)
+  else if(!fitted)projected.z=Math.max(Math.min(projected.z,-Math.abs(projected.x)*1.089,-0.693),-0.815)
   if(car.id===3)projected.y=-0.078
   if(car.id===5)projected.y=-0.086
   housing.position.copy(projected)
-  const normal=new T.Vector3(side*(car.type==='F'?0.394:0.312),-0.066,1).normalize().sub(projected.clone().normalize()).normalize()
+  const normal=aim.clone().sub(projected.clone().normalize()).normalize()
   housing.quaternion.setFromUnitVectors(new T.Vector3(0,0,1),normal)
   const signed=value=>Math.sign(value)*Math.abs(value)**exponent
   const outline=(around,scale,depth)=>{
@@ -3916,7 +4697,7 @@ function shapedMirror(housing,spec,side,car,mirrorSide,shell,black,display){
   const origin=new T.Vector3(...lens),inverse=housing.quaternion.clone().invert()
   const toLocal=point=>new T.Vector3(...point).sub(origin).applyQuaternion(inverse).toArray()
   const start=toLocal(anchor),end=spec.support?toLocal(spec.support):[-side*radiusX*0.46,-radiusY*0.61,-0.049*size]
-  if(car.type!=='F'&&side===mirrorSide){
+  if(!fitted&&car.type!=='F'&&side===mirrorSide){
     const sill=new T.Vector3(...anchor).sub(origin)
     sill.x=side*Math.max(-0.145,side*sill.x,0.556-Math.abs(projected.x))
     sill.y=-0.192-projected.y
@@ -4034,17 +4815,48 @@ function mirrorGlare(car,center){
   }
 }
 
-function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prototype,mirrors){
+// Mirror maps can be switched off a pane while still cached for a quality change.
+// Both the scene traversal and the cockpit controller can own the final release.
+class MirrorDisplay extends T.MeshBasicMaterial{
+  constructor(parameters){
+    super(parameters)
+    this.webgpuCockpit={kind:'mirror'}
+  }
+  dispose(){
+    if(this.released)return
+    this.released=true
+    super.dispose()
+  }
+}
+
+function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prototype,mirrors,native,format){
   const wide=mirrorSide||valkyrie||f1
   const centerNear=0.25,sideNear=0.15
   const tailCamera=prototype&&car.id!==11?new T.Vector3(0,car.height*0.82,car.length*0.5-0.084):null
   const primaryFov=tailCamera?rearDisplayFov:formula?24:21
   const mirror=new T.Group(),camera=new T.PerspectiveCamera(primaryFov,tailCamera?2:formula?5.4:wide?6:4,centerNear,720)
-  const buffer=new T.WebGLRenderTarget(tailCamera?480:formula?640:wide?672:448,tailCamera?240:112)
-  const display=new T.MeshBasicMaterial({map:buffer.texture,color:0xd5e8f4})
+  // WebGPU r170 keys render contexts, lights and object bindings by camera.
+  // Every lens submits its pass before the next, so they can share a render
+  // view while preserving their own optics, tracking state and textures.
+  const rearViewCamera=native?new T.PerspectiveCamera():null
+  const mirrorWidthBase=formula?640:wide?672:448
+  function rearTarget(width,height){
+    if(!native)return new T.WebGLRenderTarget(width,height)
+    return new T.RenderTarget(width,height,{type:T.HalfFloatType,internalFormat:format})
+  }
+  function prepareLens(lens){
+    if(!native)return
+    // Establish clip depth before cropping the center camera projection.
+    lens.coordinateSystem=T.WebGPUCoordinateSystem
+    lens.updateProjectionMatrix()
+  }
+  prepareLens(camera)
+  const buffer=rearTarget(tailCamera?480:mirrorWidthBase,tailCamera?240:112)
+  const display=new MirrorDisplay({map:buffer.texture,color:0xd5e8f4})
   const autoDimming=!prototype&&!formula&&!valkyrie&&!f1&&['D','E','U','H','S'].includes(car.type)&&car.id!==38
-  const monitor=tailCamera?new T.MeshBasicMaterial({map:buffer.texture,toneMapped:false}):null
+  const monitor=tailCamera?new MirrorDisplay({map:buffer.texture,toneMapped:false}):null
   const centralGlass=autoDimming?display.clone():null
+  if(monitor)monitor.webgpuCockpit={kind:'monitor'}
   if(monitor)monitor.onBeforeCompile=shader=>{
     shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',`
       float peak=max(max(outgoingLight.r,outgoingLight.g),outgoingLight.b);
@@ -4057,15 +4869,28 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
   let exposureTime=-1,screenAdaptation=0,glareTime=-1,glare=0
   const target=new T.Vector3(),reflected=new T.Vector3(),eye=new T.Vector3()
   const driver=new T.Vector3(),inverse=new T.Quaternion()
-  const centerOrigin=tailCamera??new T.Vector3(roadEye(car.id),eyeHeight(car)+0.07,eyeDepth(car))
+  // Look smoothing keeps a tiny residual long after the key is released.
+  // Use the same 10 µm tolerance for the rendered view and its optical UVs.
+  const eyeToleranceSq=1e-10
+  const seating=driverEyes[car.id],physical=!!seating?.interior
+  const nominalEye=new T.Vector3(roadEye(car.id),eyeHeight(car),eyeDepth(car))
+  const centerOrigin=tailCamera??nominalEye.clone().add(new T.Vector3(0,0.07,0))
   const opticalOrigin=new T.Vector3()
-  const defaultAim=new T.Vector3(0,-0.04,1).normalize()
+  const defaultAim=new T.Vector3(0,physical?-.065:-.04,1).normalize()
+  function sideAim(side){
+    const yaw=physical?(side===mirrorSide?.181:.157):formula?.394:f1?.322:.312
+    return new T.Vector3(side*yaw,physical?-.044:-.066,1).normalize()
+  }
   let centerMirror,centerPane,centerUV,passenger,passengerBounds,traffic,trafficFrame=false
   let centerField=primaryFov,centerScale=1
-  function mirrorPlane(glass,aim){
-    const center=glass.position.clone().applyQuaternion(glass.parent.quaternion).add(glass.parent.position)
-    const normal=center.clone().normalize().sub(aim).normalize()
-    return {center,normal,distance:center.length()}
+  function mirrorPlane(glass,aim,bodyOrigin,radius=0){
+    const center=physical&&bodyOrigin?bodyOrigin.clone().sub(nominalEye):glass.position.clone().applyQuaternion(glass.parent.quaternion).add(glass.parent.position)
+    // The glass protrudes from its housing. Use its mounted plane for both
+    // ray projection and the virtual camera, even when the centres differ.
+    const normal=physical?new T.Vector3(0,0,-1).applyQuaternion(glass.parent.quaternion):center.clone().normalize().sub(aim).normalize()
+    const plane={center,normal,distance:center.length(),radius}
+    if(physical)plane.mount=glass.parent.quaternion.clone()
+    return plane
   }
   function lookBack(plane,aim,seat){
     return plane&&seat&&!valkyrie?reflected.copy(plane.center).sub(seat).normalize().reflect(plane.normal):aim
@@ -4078,15 +4903,86 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
   }
   function cameraOrigin(origin,plane){
     if(!plane||valkyrie)return opticalOrigin.copy(origin)
-    return opticalOrigin.copy(driver).reflect(plane.normal).add(origin)
+    if(physical){
+      // Reflect the eye across the tangent plane. On convex glass use the
+      // local virtual image distance 1 / (1 / d + 2 / R) for the ray bundle.
+      const ray=opticalOrigin.subVectors(driver,plane.center).reflect(plane.normal)
+      if(plane.radius)ray.multiplyScalar(plane.radius/(plane.radius+2*ray.length()))
+      return ray.add(origin)
+    }
+    // Keep head movement physically useful without allowing a large seat
+    // adjustment to pull the virtual camera through the mirror surface.
+    const parallax=opticalOrigin.copy(driver)
+    parallax.x=T.MathUtils.clamp(parallax.x,-0.16,0.16)
+    parallax.y=T.MathUtils.clamp(parallax.y,-0.12,0.12)
+    parallax.z=T.MathUtils.clamp(parallax.z,-0.24,0.24)
+    return parallax.reflect(plane.normal).add(origin)
   }
-  let highDetail=false,independent=false
+  // Work in lens coordinates. The incident ray and spherical normal must
+  // depend on both coordinates, especially at the outer edge of a door mirror.
+  // Keep the projection in CPU buffers so fractures and both renderers use
+  // the same UVs. Water samples the same function between mesh vertices.
+  function reflectionBundle(plane,glass,aspect){
+    const {radius,mount,center}=plane
+    const rotation=new T.Quaternion(),previous=new T.Quaternion()
+    const eye=new T.Vector3(),lastEye=new T.Vector3(),normal=new T.Vector3(),ray=new T.Vector3()
+    const forward=new T.Vector3(),right=new T.Vector3(),rise=new T.Vector3()
+    const {position}=glass.geometry.attributes
+    let scaleX=1,scaleY=1,tangent=0,x=0,y=0
+    function project(east,up,sag){
+      ray.set(east,up,sag).sub(eye)
+      if(radius){
+        normal.set(east/radius,up/radius,1+sag/radius)
+        ray.reflect(normal)
+      }else ray.z=-ray.z
+      const depth=Math.max(.001,forward.dot(ray))
+      x=right.dot(ray)/depth
+      y=rise.dot(ray)/depth
+    }
+    function sample(target,index,east,up){
+      project(east,up,mirrorSag(east,up,radius))
+      target.setXY(index,.5+x*scaleX,.5+y*scaleY)
+      if(target.itemSize!==4)return
+      const step=.00225
+      project(east-step,up,mirrorSag(east-step,up,radius))
+      const left=x
+      project(east+step,up,mirrorSag(east+step,up,radius))
+      target.setZ(index,(x-left)*scaleX)
+      project(east,up-step,mirrorSag(east,up-step,radius))
+      const bottom=y
+      project(east,up+step,mirrorSag(east,up+step,radius))
+      target.setW(index,(y-bottom)*scaleY)
+    }
+    function map(uv){
+      if(tangent&&lastEye.distanceToSquared(driver)<eyeToleranceSq&&previous.equals(glass.quaternion))return false
+      lastEye.copy(driver);previous.copy(glass.quaternion)
+      rotation.multiplyQuaternions(mount,glass.quaternion).invert()
+      eye.subVectors(driver,center).applyQuaternion(rotation)
+      // Project into the same reflected view as the render camera. Reflecting
+      // the outgoing aim again would face the virtual lens towards the driver.
+      forward.subVectors(center,driver).normalize().reflect(plane.normal)
+      right.crossVectors(forward,up).normalize()
+      rise.crossVectors(right,forward).applyQuaternion(rotation)
+      forward.applyQuaternion(rotation);right.applyQuaternion(rotation)
+      let span=.001
+      for(let index=0;index<position.count;index++){
+        project(position.getX(index),position.getY(index),position.getZ(index))
+        span=Math.max(span,Math.abs(x)/aspect,Math.abs(y))
+        uv.setXY(index,x,y)
+      }
+      tangent=span*1.018;scaleY=.5/tangent;scaleX=scaleY/aspect
+      for(let index=0;index<uv.count;index++)uv.setXY(index,.5+uv.getX(index)*scaleX,.5+uv.getY(index)*scaleY)
+      return true
+    }
+    return {sample,map,get field(){return Math.atan(tangent)*360/Math.PI}}
+  }
+  let highDetail=false,independent=false,fastRefresh=false
   const sides=[]
   function registerSide(glass,side,width,height,radius=0,profile=null,flex=profile?.flex){
     const {uv,position}=glass.geometry.attributes
     const local=uv.clone()
-    const aim=new T.Vector3(side*(formula?0.394:f1?0.322:0.312),-0.066,1).normalize()
-    const plane=mirrorPlane(glass,aim)
+    const aim=sideAim(side)
+    const plane=mirrorPlane(glass,aim,profile?.origin,radius)
     if(glass.parent===passenger){
       glass.updateWorldMatrix(true,false)
       passengerBounds=new T.Box3().setFromObject(glass,true)
@@ -4120,12 +5016,14 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
     uv.setUsage(T.DynamicDrawUsage)
     const arc=radius?4*Math.asin(height/(2*radius))*180/Math.PI:0
     const fov=(formula?24:22)+arc
-    sides.push({glass,origin,aim,plane,restNormal:plane.normal.clone(),deflection:0,local,outline,locateUv,projection:new T.Matrix3(),fov,baseFov:fov,arc,aspect:width/height,width,height,side,radius,oval:!!prototype,profile,flex})
+    const bundle=physical?reflectionBundle(plane,glass,width/height):null
+    if(physical&&!profile)origin.addVectors(nominalEye,plane.center)
+    sides.push({glass,origin,aim,plane,restNormal:plane.normal.clone(),deflection:0,local,outline,bundle,locateUv:bundle?.sample??locateUv,projection:new T.Matrix3(),fov,baseFov:fov,arc,aspect:width/height,width,height,side,radius,oval:!!prototype,profile,flex})
   }
   function mounted(housing,side,shell){
     const spec=mirrors?.[side]
     if(!spec||spec.electronic)return false
-    const profile=shapedMirror(housing,spec,side,car,mirrorSide,shell,black,display)
+    const profile=shapedMirror(housing,spec,side,car,mirrorSide,shell,black,display,sideAim(side))
     registerSide(profile.pane,side,2*spec.radiusX,2*spec.radiusY,profile.radius,profile)
     return true
   }
@@ -4153,7 +5051,7 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
       const stem=new T.CatmullRomCurve3([new T.Vector3(joint,0.008,-0.019),new T.Vector3(joint,0.046,-0.032),new T.Vector3(side*0.014,0.083,-0.022),new T.Vector3(side*0.009,0.122,0.007)])
       add(housing,new T.TubeGeometry(stem,18,0.0065,12),black)
       add(housing,new T.SphereGeometry(0.014,16,10),surround,joint,0.008,-0.019)
-      add(housing,new RoundedBoxGeometry(0.041,0.035,0.041,3,0.008),frame,side*0.009,0.122,0.007).rotation.x=-0.51
+      add(housing,roundedPad(0.041,0.035,0.041,3,0.008),frame,side*0.009,0.122,0.007).rotation.x=-0.51
       batch(housing)
       const glass=taper(mirrorLens(0,0.192,0.059,0.009))
       const lens=add(unit,glass,display,0,0,0.0135);lens.name='twin-mirror-lens'
@@ -4164,8 +5062,8 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
       const unit=new T.Group(),width=side?0.138:0.198,height=side?0.071:0.059
       mirror.add(unit);unit.position.set(side?side*0.449:0.289,side?-0.126:-0.073,side?-0.479:-0.557)
       unit.rotation.y=side?-side*0.476:-0.22
-      add(unit,new RoundedBoxGeometry(width+0.018,height+0.016,0.024,3,0.007),frame)
-      add(unit,new RoundedBoxGeometry(width+0.012,height+0.01,0.012,2,0.004),black,0,0,0.011)
+      add(unit,roundedPad(width+0.018,height+0.016,0.024,3,0.007),frame)
+      add(unit,roundedPad(width+0.012,height+0.01,0.012,2,0.004),black,0,0,0.011)
       add(unit,new T.BoxGeometry(width*0.46,0.078,0.021),black,0,-height*0.7,-0.018)
       const surface=new T.PlaneGeometry(width,height,side?20:1,side?10:1),uv=surface.attributes.uv
       batch(unit)
@@ -4184,7 +5082,7 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
       mirror.add(housing)
       if(mounted(housing,side,shell))continue
       housing.position.set(side*0.625,-0.112,-0.823);housing.rotation.y=-side*0.445
-      add(housing,new RoundedBoxGeometry(0.211,0.082,0.062,3,0.019),frame)
+      add(housing,roundedPad(0.211,0.082,0.062,3,0.019),frame)
       const surface=new T.PlaneGeometry(0.192,0.063,24,8)
       registerSide(add(housing,surface,display,0,0,0.0315),side,0.192,0.063)
       const mount=new T.CatmullRomCurve3([[0.401*side,-0.209,-0.737],[0.551*side,-0.191,-0.79],[0.62*side,-0.149,-0.824]].map(point=>new T.Vector3(...point)))
@@ -4193,10 +5091,15 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
   }else{
     const center=new T.Group();mirror.add(center)
     const height=tailCamera?Math.min(0.103,enduranceHeader(car)-0.078):prototype?0.103:car.type==='C'?0.191:0.282
-    center.position.set(mirrorSide===1?-0.256:0.256,height,-0.594)
+    if(physical){
+      center.position.fromArray(seating.interior)
+      const normal=defaultAim.clone().sub(center.position.clone().normalize()).normalize()
+      center.quaternion.setFromUnitVectors(new T.Vector3(0,0,1),normal)
+    }else center.position.set(mirrorSide===1?-0.256:0.256,height,-0.594)
     const screen=centralMirror(center,car,frame,black,monitor??centralGlass??display)
     if(!tailCamera)centerMirror=mirrorPlane(screen,defaultAim)
     else traffic=passingDisplay(screen,car,camera,primaryFov)
+    if(physical)centerOrigin.addVectors(nominalEye,centerMirror.center)
     centerPane=screen
     const primary=screen.geometry.attributes.uv
     if(mirrorSide){
@@ -4231,9 +5134,9 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
         housing.rotation.y=-(side===mirrorSide?0.63:0.81)*side
         const mount=new T.CatmullRomCurve3([[-0.079,-0.108,0.129],[-0.015,-0.053,0.049],[-0.007,-0.022,-0.003]].map(([east,up,south])=>new T.Vector3(east*side,up,south).applyQuaternion(housing.quaternion.clone().invert())))
         add(housing,new T.TubeGeometry(mount,18,0.012,12),black)
-        add(housing,new RoundedBoxGeometry(0.154,0.084,0.05,4,0.024),shell)
-        add(housing,new RoundedBoxGeometry(0.151,0.08,0.018,4,0.009),black,0,-0.001,0.02)
-        const radius=side===mirrorSide||'CGPR'.includes(car.type)?0:1.2
+        add(housing,roundedPad(0.154,0.084,0.05,4,0.024),shell)
+        add(housing,roundedPad(0.151,0.08,0.018,4,0.009),black,0,-0.001,0.02)
+        const radius=sideMirrorRadius(car,side,mirrorSide)
         const glass=mirrorLens(radius)
         const lens=add(housing,glass,display,0,0,radius?0.0318:0.0295)
         lens.name='door-mirror-lens'
@@ -4242,7 +5145,284 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
     }
     centerUV=primary.clone()
   }
+  const centerBundle=physical?reflectionBundle(centerMirror,centerPane,camera.aspect):null
   const glareAt=centralGlass?mirrorGlare(car,centerMirror.center):null
+  // Only the centre pane samples this target in independent mode. Keep the
+  // texel grid fixed and clip both sides outside its UVs, including a guard
+  // for point sprites, texture filtering and fragment derivatives.
+  let centerHalfSpan=0
+  if(centerUV)for(let index=0;index<centerUV.count;index++){
+    centerHalfSpan=Math.max(centerHalfSpan,Math.abs(centerUV.getX(index)-0.5))
+  }
+  let rivals
+  const hiddenRear=[],carBounds=new T.Sphere()
+  const rearBatches=[],trimmed=[],fullCounts=[],offsetBatches=[]
+  const instanceBox=new T.Box3(),instancePose=new T.Matrix4(),shapeBoxes=new WeakMap()
+  const identityPose=new T.Matrix4()
+  // Trackside crews and fence fittings use the player's distance to select
+  // instances. Trim only the off-camera ends of the original ordered span.
+  function collectRearBatches(scene){
+    rearBatches.length=0
+    for(const mesh of scene.children){
+      if(!mesh.visible||!mesh.isInstancedMesh||mesh.children.length||!mesh.count||
+        mesh.onBeforeRender!==T.Object3D.prototype.onBeforeRender||
+        mesh.onAfterRender!==T.Object3D.prototype.onAfterRender||mesh.morphTexture)continue
+      const {geometry,material}=mesh,position=geometry.attributes.position
+      if(!position||position.usage!==T.StaticDrawUsage||geometry.morphAttributes.position||
+        mesh.instanceMatrix.isInterleavedBufferAttribute||material.createNativeMaterial||
+        material.onBeforeRender!==T.Material.prototype.onBeforeRender||
+        material.onBeforeCompile!==T.Material.prototype.onBeforeCompile||material.isShaderMaterial||material.displacementMap)continue
+      rearBatches.push(mesh)
+    }
+  }
+  function shapeBox(position){
+    let shape=shapeBoxes.get(position)
+    if(!shape||shape.version!==position.version){
+      instanceBox.setFromBufferAttribute(position)
+      shape={version:position.version,center:instanceBox.getCenter(new T.Vector3()),
+        half:instanceBox.getSize(new T.Vector3()).multiplyScalar(.5)}
+      shapeBoxes.set(position,shape)
+    }
+    return shape
+  }
+  // For an affine transform, the absolute linear part projects the box
+  // half-extents exactly. Pad each axis for GPU float rounding.
+  function transformInstanceBox(shape,e,start=0,padding=.05){
+    const {center,half}=shape
+    const x=e[start]*center.x+e[start+4]*center.y+e[start+8]*center.z+e[start+12]
+    const y=e[start+1]*center.x+e[start+5]*center.y+e[start+9]*center.z+e[start+13]
+    const z=e[start+2]*center.x+e[start+6]*center.y+e[start+10]*center.z+e[start+14]
+    const dx=Math.abs(e[start])*half.x+Math.abs(e[start+4])*half.y+Math.abs(e[start+8])*half.z+padding
+    const dy=Math.abs(e[start+1])*half.x+Math.abs(e[start+5])*half.y+Math.abs(e[start+9])*half.z+padding
+    const dz=Math.abs(e[start+2])*half.x+Math.abs(e[start+6])*half.y+Math.abs(e[start+10])*half.z+padding
+    instanceBox.min.set(x-dx,y-dy,z-dz)
+    instanceBox.max.set(x+dx,y+dy,z+dz)
+  }
+  function rearInstanceVisible(mesh,shape,worldSpace,index){
+    if(worldSpace)transformInstanceBox(shape,mesh.instanceMatrix.array,index*16)
+    else{
+      mesh.getMatrixAt(index,instancePose)
+      instancePose.premultiply(mesh.matrixWorld)
+      transformInstanceBox(shape,instancePose.elements)
+    }
+    return clipping.intersectsBox(instanceBox)
+  }
+  function trimRearInstances(instanceRanges){
+    for(const mesh of rearBatches){
+      if(mesh.frustumCulled&&!clipping.intersectsObject(mesh))continue
+      const {geometry,layers}=mesh,shape=shapeBox(geometry.attributes.position)
+      const worldSpace=mesh.matrixWorld.equals(identityPose)&&mesh.getMatrixAt===T.InstancedMesh.prototype.getMatrixAt
+      let first=0,end=mesh.count
+      while(end&&!rearInstanceVisible(mesh,shape,worldSpace,end-1))end--
+      // Native range draws retain the original instance IDs and color slots.
+      // Leave small draws and meshes with their own layer callbacks alone.
+      const vertices=(geometry.index??geometry.attributes.position).count
+      let tailStart=0,tailCount=0
+      if(instanceRanges&&end>1&&end*vertices>=1536&&!geometry.indirect&&layers.constructor===T.Layers&&
+        !('firstInstance' in layers||'tailStart' in layers||'tailCount' in layers)){
+        while(first<end-1&&!rearInstanceVisible(mesh,shape,worldSpace,first))first++
+        // Both endpoints are visible. Split at one hidden run only when
+        // the saved vertex work justifies a second native draw.
+        if((end-first)*vertices>=12288&&vertices>=384&&end-first>2){
+          // A visible probe rules out every sufficiently long hidden run
+          // starting between cursor and probe. Scan both ways only on a miss.
+          const minimum=Math.ceil(6144/vertices)
+          let longest=0,cursor=first+1
+          while(cursor<end-1){
+            const probe=cursor+Math.max(minimum,longest+1)-1
+            if(probe>=end-1)break
+            if(rearInstanceVisible(mesh,shape,worldSpace,probe)){
+              cursor=probe+1
+              continue
+            }
+            let left=probe,right=probe+1
+            while(left>cursor&&!rearInstanceVisible(mesh,shape,worldSpace,left-1))left--
+            while(right<end-1&&!rearInstanceVisible(mesh,shape,worldSpace,right))right++
+            if(right-left>longest){
+              longest=right-left
+              tailStart=right
+            }
+            cursor=right+1
+          }
+          if(longest*vertices>=6144){
+            tailCount=end-tailStart
+            end=tailStart-longest
+          }
+        }
+      }
+      const count=end-first
+      if(count===mesh.count)continue
+      // Three also uses the full sphere for depth sorting on unculled meshes.
+      if(count&&mesh.boundingSphere===null)mesh.computeBoundingSphere()
+      trimmed.push(mesh);fullCounts.push(mesh.count)
+      if(first||tailCount){
+        if(first)layers.firstInstance=first
+        if(tailCount){layers.tailStart=tailStart;layers.tailCount=tailCount}
+        offsetBatches.push(layers)
+      }
+      mesh.count=count
+      if(!count)mesh.visible=false
+    }
+  }
+  // A single-sample mirror evaluates triangles only at pixel centres. Round
+  // outwards for subpixel raster precision and keep boxes crossing the eye.
+  function coversSample(low,high,near,far,focal,size){
+    const start=low*focal/(low<0?near:far)+size*.5
+    const end=high*focal/(high>0?near:far)+size*.5
+    return Math.ceil(start-.55)<=Math.floor(end-.45)
+  }
+  // The low-detail rim and rotor spin about local X. A cylinder keeps their
+  // projected bounds tight as the wheel spins, even on banked corners.
+  function rearWheelBox(shape,position,e){
+    if(shape.radius===undefined){
+      let radiusSq=0
+      for(let index=0;index<position.count;index++){
+        const y=position.getY(index),z=position.getZ(index)
+        radiusSq=Math.max(radiusSq,y*y+z*z)
+      }
+      shape.radius=Math.sqrt(radiusSq)
+    }
+    // Allow 5 mm in local space for rim dents and lateral runout, plus
+    // 1 cm in view space for the model and camera float transforms.
+    const half=shape.half.x+.005,radius=shape.radius+.005,center=shape.center.x
+    const x=e[0]*center+e[12],y=e[1]*center+e[13],z=e[2]*center+e[14]
+    const dx=Math.abs(e[0])*half+radius*Math.sqrt(e[4]*e[4]+e[8]*e[8])+.01
+    const dy=Math.abs(e[1])*half+radius*Math.sqrt(e[5]*e[5]+e[9]*e[9])+.01
+    const dz=Math.abs(e[2])*half+radius*Math.sqrt(e[6]*e[6]+e[10]*e[10])+.01
+    instanceBox.min.set(x-dx,y-dy,z-dz)
+    instanceBox.max.set(x+dx,y+dy,z+dz)
+  }
+  function trimRearParts(group,lens,viewport){
+    const projection=lens.projectionMatrix.elements
+    for(const mesh of group.children){
+      if(!mesh.visible)continue
+      if(mesh.isGroup){trimRearParts(mesh,lens,viewport);continue}
+      if(!mesh.isMesh||mesh.isInstancedMesh||mesh.children.length||mesh.isSkinnedMesh||
+        mesh.onBeforeRender!==T.Object3D.prototype.onBeforeRender||
+        mesh.onAfterRender!==T.Object3D.prototype.onAfterRender)continue
+      const {geometry,material}=mesh,position=geometry.attributes.position
+      if(!position||position.usage!==T.StaticDrawUsage||geometry.morphAttributes.position||
+        material.displacementMap||material.isShaderMaterial||material.createNativeMaterial||
+        material.onBeforeRender!==T.Material.prototype.onBeforeRender)continue
+      // Only known low-detail wheel shaders have bounded displacement.
+      // Keep loaded tyres, damaged panels and custom vertex shaders intact.
+      const wheel=material.nativeWheel
+      const rim=wheel?.kind==='alloy'&&wheel.remote
+      const rotor=material.name==='wheel-brake'&&(!wheel||wheel.kind==='track')
+      const caliper=material.name==='wheel-caliper'&&!wheel
+      // Non-formula wheel wells wrap the shader for ambient shading only.
+      if(material.onBeforeCompile!==T.Material.prototype.onBeforeCompile&&
+        !rim&&!(rotor&&(wheel||material.wheelWell))&&!(caliper&&material.wheelWell))continue
+      instancePose.multiplyMatrices(lens.matrixWorldInverse,mesh.matrixWorld)
+      const shape=shapeBox(position)
+      if(rim||rotor)rearWheelBox(shape,position,instancePose.elements)
+      else if(caliper)transformInstanceBox(shape,instancePose.elements,0,.01)
+      else transformInstanceBox(shape,instancePose.elements)
+      const {min,max}=instanceBox,near=-max.z,far=-min.z
+      if(near<=lens.near)continue
+      if(coversSample(min.x,max.x,near,far,projection[0]*viewport.z*.5,viewport.z)&&
+        coversSample(min.y,max.y,near,far,projection[5]*viewport.w*.5,viewport.w))continue
+      hiddenRear.push(mesh)
+      mesh.visible=false
+    }
+  }
+  // The mirror cameras already have world positions. Avoid inverting the
+  // previous camera pose in Object3D.lookAt before replacing its rotation.
+  const rearRotation=new T.Matrix4()
+  function aimRear(optics,target){
+    if(optics.parent)return optics.lookAt(target)
+    rearRotation.lookAt(optics.position,target,optics.up)
+    optics.quaternion.setFromRotationMatrix(rearRotation)
+  }
+  function renderLens(optics){
+    if(!rearViewCamera)return optics
+    // These lenses are unparented. Sync only their pose and optics, avoiding
+    // Object3D.copy's animation array and JSON user data on every mirror pass.
+    const lens=rearViewCamera
+    lens.position.copy(optics.position)
+    lens.rotation.order=optics.rotation.order
+    lens.quaternion.copy(optics.quaternion)
+    lens.scale.copy(optics.scale)
+    lens.up.copy(optics.up)
+    lens.layers.mask=optics.layers.mask
+    lens.coordinateSystem=optics.coordinateSystem
+    lens.fov=optics.fov;lens.aspect=optics.aspect;lens.zoom=optics.zoom;lens.focus=optics.focus
+    lens.near=optics.near;lens.far=optics.far
+    lens.filmGauge=optics.filmGauge;lens.filmOffset=optics.filmOffset
+    // The centre viewport can temporarily crop the projection horizontally.
+    lens.projectionMatrix.copy(optics.projectionMatrix)
+    lens.projectionMatrixInverse.copy(optics.projectionMatrixInverse)
+    return lens
+  }
+  function drawRear(renderer,scene,optics){
+    const lens=renderLens(optics)
+    const shadow=renderer.shadowMap
+    if(!rivals?.length&&!rearBatches.length||shadow.enabled&&(shadow.autoUpdate||shadow.needsUpdate)){
+      renderer.render(scene,lens)
+      return
+    }
+    const updateWorld=lens.matrixWorldAutoUpdate
+    lens.updateMatrixWorld()
+    clipping.setFromProjectionMatrix(projectionView.multiplyMatrices(lens.projectionMatrix,lens.matrixWorldInverse),lens.coordinateSystem)
+    // Perspective depth rounding can move the hardware far plane outwards.
+    clipping.planes[4].constant+=lens.far*lens.far/lens.near*2**-22
+    try{
+      // Let the renderer reuse the world inverse just used for clipping.
+      lens.matrixWorldAutoUpdate=false
+      trimRearInstances(renderer.backend?.instanceRanges)
+      const target=renderer.getRenderTarget()
+      if(rivals)for(const {root,body} of rivals){
+        if(!root?.visible||root.parent!==scene)continue
+        // Opponents use this car's body. A full length also covers wing
+        // travel, suspension, wheel steer and deformed body panels.
+        carBounds.center.setFromMatrixPosition(root.matrixWorld)
+        carBounds.radius=car.length*root.matrixWorld.getMaxScaleOnAxis()
+        if(!clipping.intersectsSphere(carBounds)){
+          hiddenRear.push(root)
+          root.visible=false
+        }else if(body?.userData.lowDetail&&target?.viewport&&!target.samples&&
+          carBounds.center.distanceToSquared(lens.position)>400){
+          trimRearParts(root,lens,target.viewport)
+        }
+      }
+      renderer.render(scene,lens)
+    }finally{
+      lens.matrixWorldAutoUpdate=updateWorld
+      for(let i=0;i<trimmed.length;i++){
+        trimmed[i].count=fullCounts[i]
+        trimmed[i].visible=true
+      }
+      trimmed.length=fullCounts.length=0
+      for(const layers of offsetBatches){
+        delete layers.firstInstance
+        delete layers.tailStart
+        delete layers.tailCount
+      }
+      offsetBatches.length=0
+      for(const object of hiddenRear)object.visible=true
+      hiddenRear.length=0
+    }
+  }
+  function drawCenter(renderer,scene){
+    const {width,height,viewport}=buffer
+    const inset=independent?Math.max(0,Math.floor(width*(0.5-centerHalfSpan))-12):0
+    const projection=camera.projectionMatrix.elements,inverse=camera.projectionMatrixInverse.elements
+    const span=projection[0],inverseSpan=inverse[0]
+    if(inset){
+      viewport.set(inset,0,width-2*inset,height)
+      projection[0]=span*width/viewport.z
+      inverse[0]=inverseSpan*viewport.z/width
+    }
+    try{
+      renderer.setRenderTarget(buffer)
+      drawRear(renderer,scene,camera)
+    }finally{
+      if(inset){
+        viewport.set(0,0,width,height)
+        projection[0]=span;inverse[0]=inverseSpan
+      }
+    }
+  }
   const framing=[],edge=new T.Vector3(),framingTransform=new T.Matrix4(),framingTilt=new T.Euler(),framingRotation=new T.Quaternion()
   function frameGlass(glass,side){
     glass.parent.updateMatrix()
@@ -4278,7 +5458,7 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
   function syncView(view,sim){
     const tilt=view.rotation?.x
     if(cameraSerial!==sim?.cameraSerial||viewAspect!==view.aspect||viewFov!==view.fov||viewZoom!==view.zoom||
-      view.projectionMatrix&&!viewProjection.equals(view.projectionMatrix)||sim?.clock===renderClock&&viewTilt!==tilt){
+      view.projectionMatrix&&!viewProjection.equals(view.projectionMatrix)||(!sim||sim.clock===renderClock)&&viewTilt!==tilt){
       if(view.projectionMatrix)viewProjection.copy(view.projectionMatrix)
       last=-Infinity;resetFraming=true
     }
@@ -4289,8 +5469,8 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
     if(elapsed<0||elapsed>=83)return false
     if(!sim||elapsed<41)return true
     if(reverse!==imageReverse||sim.clock-imageClock>=0.083)return false
-    if(highDetail&&(Math.abs(sim.yawRate)>0.55||elapsed>=62&&Math.abs(sim.speed)>45))return false
-    if(!highDetail&&(sim.started===false||sim.finished))return true
+    if(fastRefresh&&(Math.abs(sim.yawRate)>0.55||elapsed>=62&&Math.abs(sim.speed)>45))return false
+    if(!fastRefresh&&(sim.started===false||sim.finished))return true
     const length=sim.path?.track?.length
     if(!length||!sim.rivals?.length)return true
     const maneuver=reverse||Math.abs(sim.speed)<3||Math.abs(sim.lat??0)>2
@@ -4311,13 +5491,13 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
         }
       }
       if(behind>95||Math.abs(rival.side-sim.side)>8||behind<0&&behind< -overlapDistance(sim,car,rival))continue
-      if(behind>=25||!highDetail){
+      if(behind>=25||!fastRefresh){
         if(forward===undefined){
           const yaw=sim.yaw-sim.road.yaw
           forward=(sim.speed*Math.cos(yaw)-(sim.lat??0)*Math.sin(yaw))/rearLaneScale(sim)
         }
         const closing=rival.speed/(rival.scale||1)-forward
-        if(highDetail?behind>closing:behind>closing*1.25||closing<=1.6)continue
+        if(fastRefresh?behind>closing:behind>closing*1.25||closing<=1.6)continue
       }
       roadVisibility[index]=rearTrafficVisible(sim,rival,behind)
       if(roadVisibility[index])return false
@@ -4367,7 +5547,7 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
   function releaseMirrorTargets(){
     for(const target of activeTargets.keys())target.dispose()
     activeTargets.clear()
-    rivalPoses.length=0;renderScene=renderPlayer=renderPath=null
+    rivalPoses.length=0;renderScene=renderPlayer=renderPath=rivals=null
     traffic?.clear();trafficFrame=false
     last=-Infinity
   }
@@ -4417,6 +5597,59 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
     return margin
   }
   const sharedOrigin=new T.Vector3()
+  const pillars=[],sightRay=new T.Ray(),hitPoint=new T.Vector3(),projectedCorner=new T.Vector3()
+  const paneToCabin=new T.Matrix4(),paneToClip=new T.Matrix4(),drawingSize=new T.Vector2()
+  // Keep a small, static copy of the actual A-post centre lines before the
+  // trim is merged. An inscribed capsule avoids hiding glass through gaps
+  // between the ten-sided trim mesh and its nominal circular cross-section.
+  function pillar(side,mesh){
+    const {path,radius,tubularSegments}=mesh.geometry.parameters
+    const samples=path.getSpacedPoints(tubularSegments)
+    pillars.push({side,samples,radiusSq:(radius*.91)**2})
+  }
+  function blocked(point,side){
+    const distance=sightRay.direction.subVectors(point,driver).lengthSq()
+    sightRay.direction.normalize()
+    for(const post of pillars){
+      if(post.side!==side)continue
+      const {samples,radiusSq}=post
+      for(let i=1;i<samples.length;i++){
+        if(sightRay.distanceSqToSegment(samples[i-1],samples[i],hitPoint)<radiusSq&&
+          hitPoint.distanceToSquared(driver)<distance)return true
+      }
+    }
+    return false
+  }
+  function glassExposure(side){
+    const pane=side.glass,{min,max}=pane.geometry.boundingBox
+    paneToClip.multiplyMatrices(projectionView,pane.matrixWorld)
+    paneToCabin.multiplyMatrices(pane.parent.matrix,pane.matrix)
+    sightRay.origin.copy(driver)
+    let left=1,right=-1,top=-1,bottom=1,inside=0,covered=0
+    // Test both depth faces of the lens and its centre. A partially obscured
+    // lens still renders normally through the cockpit depth buffer.
+    for(let k=0;k<9;k++){
+      if(k===8)corner.addVectors(min,max).multiplyScalar(.5)
+      else corner.set(k&1?min.x:max.x,k&2?min.y:max.y,k&4?min.z:max.z)
+      projectedCorner.copy(corner).applyMatrix4(paneToClip)
+      const {x,y}=projectedCorner
+      if(!Number.isFinite(x+y)){side.exposure=1;return true}
+      left=Math.min(left,x);right=Math.max(right,x);top=Math.max(top,y);bottom=Math.min(bottom,y)
+      const onScreen=Math.abs(x)<=1&&Math.abs(y)<=1
+      if(onScreen)inside++
+      if(blocked(corner.applyMatrix4(paneToCabin),side.side))covered++
+    }
+    const width=Math.max(0,Math.min(right,1)-Math.max(left,-1))
+    const height=Math.max(0,Math.min(top,1)-Math.max(bottom,-1))
+    side.exposure=.5*height*Math.sqrt(width/Math.max(.0001,right-left))*(1-covered/12)
+    return covered<9||!inside
+  }
+  function targetHeight(side,limit){
+    const nominal=Math.min(limit,Math.max(64,1.3*(side.exposure??1)*drawingSize.y))
+    const old=side.buffer?.height??0
+    if(old>=64&&old<=limit&&nominal>old*.59&&nominal<old*1.13)return old
+    return nominal<=64?64:nominal<=96?96:nominal<=144?144:limit
+  }
   let sideBlend=0,singleSide=null
   function inView(pane,margin){
     return margin>=-(resetFraming?0.01:pane.visible?0.014:0.006)
@@ -4424,7 +5657,7 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
   function visibility(view,cabinView,driver){
     if(cabinView){
       cabinView.updateWorldMatrix(true,false)
-      clipping.setFromProjectionMatrix(projectionView.multiplyMatrices(cabinView.projectionMatrix,cabinView.matrixWorldInverse))
+      clipping.setFromProjectionMatrix(projectionView.multiplyMatrices(cabinView.projectionMatrix,cabinView.matrixWorldInverse),cabinView.coordinateSystem)
     }
     let active=false,weight=0
     sharedOrigin.set(0,0,0);sideBlend=highDetail?0:1;singleSide=null
@@ -4432,7 +5665,8 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
       const margin=cabinView?viewMargin(centerPane):view.aspect>1.14?1:-1
       const visible=inView(centerPane,margin)
       if(centerPane.visible!==visible){
-        centerPane.visible=visible;last=-Infinity
+        centerPane.visible=visible
+        if(visible||!highDetail)last=-Infinity
         if(!visible)hideTraffic()
       }
       active=visible
@@ -4442,6 +5676,7 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
       const pane=side.glass
       const margin=cabinView?viewMargin(pane):view.aspect>1.14?1:-1
       let visible=inView(pane,margin)
+      if(visible&&cabinView&&physical)visible=glassExposure(side)
       if(pane.parent===passenger){
         if(!cabinView){
           const halfView=Math.tan(Math.min(view.fov,65)*Math.PI/360)*view.aspect
@@ -4450,7 +5685,13 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
         }
         passenger.visible=visible
       }
-      if(pane.visible!==visible){pane.visible=visible;last=-Infinity}
+      if(pane.visible!==visible){
+        pane.visible=visible
+        // Independent lenses do not change the other cameras' framing. A
+        // newly exposed side can be filled without redrawing the whole set.
+        if(highDetail)side.refresh=visible
+        else last=-Infinity
+      }
       if(visible&&!highDetail)singleSide=active?null:side
       if(visible&&sideBlend){
         const amount=T.MathUtils.smoothstep(margin,-0.006,Math.min(side.width,side.height))
@@ -4469,7 +5710,7 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
   const up=new T.Vector3(0,1,0),orientation=new T.Quaternion()
   function sideAxes(side){
     const cached=side.axes??={forward:new T.Vector3(),horizontal:new T.Vector3(),vertical:new T.Vector3(),driver:new T.Vector3(),orientation:new T.Quaternion()}
-    if(cached.fov===side.fov&&cached.deflection===side.deflection&&(valkyrie||cached.driver.distanceToSquared(driver)<1e-10)&&Math.abs(cached.orientation.dot(orientation))>1-1e-12)return cached
+    if(cached.fov===side.fov&&cached.deflection===side.deflection&&(valkyrie||cached.driver.distanceToSquared(driver)<eyeToleranceSq)&&Math.abs(cached.orientation.dot(orientation))>1-1e-12)return cached
     const {forward,horizontal,vertical}=cached
     const span=Math.tan(side.fov*Math.PI/360)
     forward.copy(lookBack(side.plane,side.aim,driver))
@@ -4543,7 +5784,7 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
       side.deflection=deflection
       mirrorTurn(side.glass.rotation,side.side,deflection)
       side.flex?.()
-      const housing=side.glass.parent.quaternion
+      const housing=side.plane.mount??side.glass.parent.quaternion
       side.plane.normal.copy(side.restNormal).applyQuaternion(inverse.copy(housing).invert()).applyQuaternion(side.glass.quaternion).applyQuaternion(housing)
       if(highDetail||side.severity===severity)side.refresh=true
       else last=-Infinity
@@ -4572,16 +5813,27 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
     if(!side.rain&&sim.settings.wet)side.rain=mirrorRain(side,rain.lensMaterial,airflow)
     side.rain?.update(sim,rain,visible?side.fracture:null,visible)
   }
-  function configureSide(enabled){
+  function configureSide(enabled,mirrorHeight){
     independent=enabled
-    centerField=opticalField(centerMirror,primaryFov)
-    for(const side of sides)if(side.glass.visible)side.fov=opticalField(side.plane,side.baseFov,side.arc)
+    if(centerBundle&&centerPane.visible&&centerBundle.map(centerUV)){
+      centerScale=-1;centerHalfSpan=0
+      for(let index=0;index<centerUV.count;index++)centerHalfSpan=Math.max(centerHalfSpan,Math.abs(centerUV.getX(index)-.5))
+    }
+    centerField=centerBundle&&centerPane.visible?centerBundle.field:opticalField(centerMirror,primaryFov)
+    for(const side of sides)if(side.glass.visible){
+      if(side.bundle?.map(side.local)){
+        side.axes=undefined;side.uvDirty=true
+        side.rain?.reproject()
+      }
+      side.fov=side.bundle?side.bundle.field:opticalField(side.plane,side.baseFov,side.arc)
+    }
     const field=enabled||!sides.length?centerField:sharedField(),near=sideBlend?sideNear:centerNear
     if(centerPane?.visible){
       const scale=field===centerField?1:Math.tan(centerField*Math.PI/360)/Math.tan(field*Math.PI/360)
       if(centerScale!==scale){
         const {uv}=centerPane.geometry.attributes
-        for(let index=0;index<uv.count;index++)uv.setXY(index,0.5+(centerUV.getX(index)-0.5)*scale,0.5+(centerUV.getY(index)-0.5)*scale)
+        if(scale===1)uv.array.set(centerUV.array)
+        else for(let index=0;index<uv.count;index++)uv.setXY(index,0.5+(centerUV.getX(index)-0.5)*scale,0.5+(centerUV.getY(index)-0.5)*scale)
         uv.needsUpdate=true;centerScale=scale
       }
     }
@@ -4594,24 +5846,42 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
         side.glass.material=display;projectSide(side);side.refresh=false
         continue
       }
+      side.targetHeight=physical?targetHeight(side,mirrorHeight):mirrorHeight
       if(side.camera&&side.camera.fov!==side.fov){
         side.camera.fov=side.fov;side.camera.updateProjectionMatrix()
       }
-      if(side.glass.material===side.display)continue
+      if(side.glass.material===side.display&&!side.uvDirty)continue
       if(!side.buffer){
-        side.buffer=new T.WebGLRenderTarget(Math.round(144*side.aspect),144)
+        side.buffer=rearTarget(Math.round(side.targetHeight*side.aspect),side.targetHeight)
         side.camera=new T.PerspectiveCamera(side.fov,side.aspect,sideNear,550)
-        side.display=new T.MeshBasicMaterial({map:side.buffer.texture,color:0xd5e8f4})
+        prepareLens(side.camera)
+        side.display=new MirrorDisplay({map:side.buffer.texture,color:0xd5e8f4})
       }
       const {uv}=side.glass.geometry.attributes
       if(side.axes)side.axes.field=undefined
       side.projection.identity()
       uv.array.set(side.local.array);uv.needsUpdate=true
-      side.glass.material=side.display
+      side.glass.material=side.display;side.uvDirty=false
     }
   }
+  const panes=sides.map(side=>side.glass)
+  if(centerPane)panes.unshift(centerPane)
+  // Context recovery releases geometry buffers while keeping the cockpit
+  // and its materials alive. Only final material teardown owns the mirrors.
+  const displays=new Set(panes.map(pane=>pane.material))
+  for(const material of displays)material.addEventListener('dispose',disposeMirrors)
+  let disposed=false
+  function disposeMirrors(){
+    if(disposed)return
+    disposed=true
+    for(const material of displays)material.removeEventListener('dispose',disposeMirrors)
+    displays.clear()
+    delete root.userData.releaseMirrorTargets
+    releaseMirrorTargets();display.dispose();monitor?.dispose();centralGlass?.dispose()
+    for(const side of sides){side.display?.dispose();side.rain?.dispose();side.fracture?.material.map.dispose()}
+  }
   return {
-    panes:centerPane?[centerPane,...sides.map(side=>side.glass)]:sides.map(side=>side.glass),
+    panes,pillar,dispose:disposeMirrors,
     align(sim){
       if(!valkyrie&&!f1)for(const side of sides)alignGlass(side,sim)
     },
@@ -4623,8 +5893,11 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
       const fit=Math.min(78,Math.atan(span*1.014)*360/Math.PI)
       return base+Math.max(0,fit-base)*T.MathUtils.smoothstep(aspect,1.5,16/9)
     },
-    quality(value){
-      const enabled=value>=1.5
+    quality(settings){
+      // Retain the driver's high-rate traffic and turn response even when
+      // all visible mirrors temporarily share a single wide rear camera.
+      fastRefresh=settings.quality>=1.5
+      const enabled=fastRefresh&&!settings.reducedCabin
       if(highDetail===enabled)return
       highDetail=enabled;last=-Infinity;exposureTime=glareTime=-1;resetFraming=true
       if(!enabled)for(const side of sides){
@@ -4647,6 +5920,7 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
       }
     },
     weather(sim,rain,opponents,cover){
+      rivals=opponents
       syncMirror(sim)
       const length=sim.path?.track?.length
       const dimming=centralGlass&&centerPane.visible
@@ -4709,8 +5983,9 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
         if(updateRain)wetSide(side,sim,rain,true)
       }
     },
-    render(renderer,scene,view,vehicle,now,seat,cabinView,sim,urgent){
+    render(renderer,scene,view,vehicle,now,seat,cabinView,sim,urgent,opponents){
       roadVisibility.length=0
+      if(opponents)rivals=opponents
       if(scene!==renderScene){
         renderScene=scene;last=-Infinity;exposureTime=glareTime=-1;clearWarnings=true;resetFraming=true
       }
@@ -4719,7 +5994,7 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
       if(sim)this.align(sim)
       driver.set(0,0,0)
       if(seat)driver.copy(seat)
-      if(!eye.equals(driver)){last=-Infinity;resetFraming=true}
+      if(eye.distanceToSquared(driver)>=eyeToleranceSq){last=-Infinity;resetFraming=true}
       driver.sub(root.position).applyQuaternion(inverse.copy(root.quaternion).invert())
       const active=visibility(view,cabinView,driver),shared=active&&(!highDetail||centerPane?.visible)
       retainTarget(buffer,shared,now)
@@ -4735,42 +6010,76 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
       if(local&&!sides.some(side=>side.refresh&&side.glass.visible))return true
       if(seat)eye.copy(seat)
       else eye.set(0,0,0)
-      camera.position.copy(cameraOrigin(centerOrigin,centerMirror)).applyQuaternion(vehicle.quaternion).add(vehicle.position)
-      if(sideBlend)camera.position.lerp(sharedOrigin.applyQuaternion(vehicle.quaternion).add(vehicle.position),sideBlend)
-      const aim=singleSide?lookBack(singleSide.plane,singleSide.aim,driver):lookBack(centerMirror,defaultAim,driver)
-      target.copy(aim).applyQuaternion(vehicle.quaternion).add(camera.position)
       camera.up.set(0,1,0).applyQuaternion(vehicle.quaternion)
-      camera.lookAt(target)
-      orientation.copy(camera.quaternion).invert().multiply(vehicle.quaternion)
+      if(shared&&!local){
+        camera.position.copy(cameraOrigin(centerOrigin,centerMirror)).applyQuaternion(vehicle.quaternion).add(vehicle.position)
+        if(sideBlend)camera.position.lerp(sharedOrigin.applyQuaternion(vehicle.quaternion).add(vehicle.position),sideBlend)
+        const aim=singleSide?lookBack(singleSide.plane,singleSide.aim,driver):lookBack(centerMirror,defaultAim,driver)
+        target.copy(aim).applyQuaternion(vehicle.quaternion).add(camera.position)
+        aimRear(camera,target)
+        orientation.copy(camera.quaternion).invert().multiply(vehicle.quaternion)
+      }
       const old=renderer.getRenderTarget(),auto=renderer.shadowMap.autoUpdate,visible=vehicle.visible
+      const autoWorld=scene.matrixWorldAutoUpdate
       const refreshedAt=local?last:now
       last=-Infinity
       try{
-        renderer.shadowMap.autoUpdate=false;vehicle.visible=false
-        configureSide(highDetail)
+        // At race start the mirrors can precede the very first track draw.
+        // Seed the sunlight map once if the main view also hides this car.
+        const sun=scene.userData.sun
+        renderer.shadowMap.autoUpdate=!!(auto&&renderer.shadowMap.enabled&&!visible&&sun?.castShadow&&!sun.shadow.map)
+        vehicle.visible=false
+        const uhd=highDetail&&sim?.settings?.resolution===3840
+        const sideHeight=uhd?192:144
+        if(physical&&highDetail){
+          drawingSize.set(1920,1080)
+          renderer.getDrawingBufferSize?.(drawingSize)
+        }
+        // The cockpit survives a device replacement. Its new adapter can
+        // expose a different set of renderable formats after recovery.
+        if(native){
+          const next=radianceFormat(renderer)
+          if(format!==next){
+            buffer.texture.internalFormat=format=next
+            for(const side of sides)if(side.buffer)side.buffer.texture.internalFormat=next
+          }
+        }
+        configureSide(highDetail,sideHeight)
+        // All rear cameras see the same simulation tick. Traverse the track's
+        // transforms once, while keeping frustum tests and lighting per camera.
+        collectRearBatches(scene)
+        if(autoWorld&&(independent||rivals?.length||rearBatches.length)){scene.updateMatrixWorld();scene.matrixWorldAutoUpdate=false}
         if(monitor&&shared&&!local){
-          const hdr=highDetail&&renderer.extensions.has('EXT_color_buffer_float')
+          const hdr=native||highDetail&&renderer.extensions.has('EXT_color_buffer_float')
           const type=hdr?T.HalfFloatType:T.UnsignedByteType
           const width=highDetail?960:480
           if(type!==buffer.texture.type&&width===buffer.width&&activeTargets.delete(buffer))buffer.dispose()
           buffer.texture.type=type
           buffer.setSize(width,width/2)
+        }else if(shared&&!local){
+          const height=uhd?192:112
+          if(buffer.height!==height)buffer.setSize(uhd?Math.round(camera.aspect*height):mirrorWidthBase,height)
         }
         if(shared&&!local){
           activeTargets.set(buffer,null)
-          renderer.setRenderTarget(buffer);renderer.render(scene,camera)
+          drawCenter(renderer,scene)
+          renderer.shadowMap.autoUpdate=false
         }
         if(independent)for(const side of sides){
           if(!side.glass.visible||local&&!side.refresh)continue
           side.camera.position.copy(cameraOrigin(side.origin,side.plane)).applyQuaternion(vehicle.quaternion).add(vehicle.position)
           target.copy(lookBack(side.plane,side.aim,driver)).applyQuaternion(vehicle.quaternion).add(side.camera.position)
-          side.camera.up.copy(camera.up);side.camera.lookAt(target)
+          side.camera.up.copy(camera.up);aimRear(side.camera,target)
+          if(side.buffer.height!==side.targetHeight)side.buffer.setSize(Math.round(side.targetHeight*side.aspect),side.targetHeight)
           activeTargets.set(side.buffer,null)
-          renderer.setRenderTarget(side.buffer);renderer.render(scene,side.camera)
+          renderer.setRenderTarget(side.buffer);drawRear(renderer,scene,side.camera)
+          renderer.shadowMap.autoUpdate=false
           side.refresh=false
         }
       }finally{
-        vehicle.visible=visible;renderer.setRenderTarget(old);renderer.shadowMap.autoUpdate=auto
+        rearBatches.length=0
+        scene.matrixWorldAutoUpdate=autoWorld
+        vehicle.visible=visible;renderer.shadowMap.autoUpdate=auto;renderer.setRenderTarget(old)
       }
       last=refreshedAt
       if(!local){
@@ -4781,10 +6090,6 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
       }
       if(shared&&!local&&traffic&&centerPane.visible)trafficFrame=true
       return local
-    },dispose(){
-      delete root.userData.releaseMirrorTargets
-      releaseMirrorTargets();display.dispose();monitor?.dispose();centralGlass?.dispose()
-      for(const side of sides){side.display?.dispose();side.rain?.dispose();side.fracture?.material.map.dispose()}
     }
   }
 }
@@ -4797,20 +6102,32 @@ function paddleWidth(station){
   return 1-0.21*Math.exp(-((station+0.26)**2)*9)-0.16*Math.abs(station)**6
 }
 
-function fingerContact(trigger,paddle,side,delta){
-  if(!paddle.rotation.x)return 0
+// The blade curves in both directions and rotates about an offset hinge.
+// Work in blade space so a column-mounted paddle stays put as the rim turns.
+function fingerContact(trigger,paddle,side,delta,travel){
   const {height,width,length,lean}=paddle.userData.blade
-  const {east,up}=trigger.userData.tip,cosine=Math.cos(delta),sine=Math.sin(delta)
-  const level=side*east*sine+up*cosine-paddle.position.y-height
+  const {east,up,south}=trigger.userData.tip,cosine=Math.cos(delta),sine=side*Math.sin(delta)
+  const rise=east*sine+up*cosine-paddle.position.y
+  const tilt=paddle.rotation.x,cosTilt=Math.cos(tilt),sinTilt=Math.sin(tilt)
+  const depth=-paddle.userData.blade.gauge*0.5-0.0109
+  const level=(rise+depth*sinTilt)/cosTilt-height
   const station=T.MathUtils.clamp(2*level/length,-1,1)
-  const offset=east*cosine-side*up*sine-Math.abs(paddle.position.x)-paddleOffset(station,lean,level)
-  const margin=Math.max(Math.abs(level)-length*0.5,Math.abs(offset)-width*0.5*paddleWidth(station))
-  return 1-T.MathUtils.smoothstep(margin,0,0.0118)
+  const offset=east*cosine-up*sine-Math.abs(paddle.position.x)-paddleOffset(station,lean,level)
+  const halfWidth=width*0.5*paddleWidth(station),halfLength=length*0.5
+  const margin=Math.max(Math.abs(level)-halfLength,Math.abs(offset)-halfWidth)
+  const proximity=1-T.MathUtils.smoothstep(margin,0.001,0.013)
+  const across=T.MathUtils.clamp(offset,-halfWidth+0.003,halfWidth-0.003)
+  const dx=T.MathUtils.clamp(across-offset,-0.0055,0.0055)
+  const dy=T.MathUtils.clamp(T.MathUtils.clamp(level,-halfLength+0.003,halfLength-0.003)-level,-0.004,0.004)
+  const surface=depth+0.0028*(across/halfWidth)**2-0.0021*station**2
+  const contact=paddle.position.z+((rise+dy)*sinTilt+surface)/cosTilt
+  travel.set(dx*cosine+dy*sine,dy*cosine-dx*sine,contact-south)
+  return proximity
 }
 
-function drivingLeather(){
+const drivingLeather=trimMap(()=>{
   const grain=texture(256,256,ctx=>{
-    const pixels=ctx.createImageData(256,256)
+    const pixels=ctx.createImageData(256,256),data=pixels.data
     let seed=1967
     for(let row=0;row<256;row++)for(let column=0;column<256;column++){
       seed=Math.imul(seed,1664525)+1013904223|0
@@ -4818,30 +6135,37 @@ function drivingLeather(){
       const distance=Math.hypot(east,up)
       const surface=206+17*(seed/2147483648)+10*Math.cos(column*Math.PI/16+0.43*Math.sin(row*Math.PI/8))
       const shade=surface*(0.24+0.76*T.MathUtils.smoothstep(distance,2.9,4.8))+28*Math.exp(-((distance-5.4)**2))*up/6
-      pixels.data.set([shade,shade,shade,255],(row*256+column)*4)
+      const offset=(row*256+column)*4
+      data[offset]=data[offset+1]=data[offset+2]=shade;data[offset+3]=255
     }
     ctx.putImageData(pixels,0,0)
   })
   grain.wrapS=grain.wrapT=T.RepeatWrapping;grain.repeat.set(5.5,2.5)
   grain.anisotropy=4
   return grain
-}
+})
+
+const suitWeave=trimMap(()=>{
+  const weave=texture(128,128,ctx=>{
+    const pixels=ctx.createImageData(128,128),data=pixels.data
+    for(let row=0;row<128;row++)for(let column=0;column<128;column++){
+      const course=Math.floor(column/8),offset=column%8
+      const threadY=(row+Math.abs(offset-3.5)+course%2*3.5)%8
+      const value=Math.round(154+59*Math.sin(Math.PI*threadY/8)+21*Math.cos(offset*Math.PI*0.5))
+      const index=(row*128+column)*4
+      data[index]=data[index+1]=data[index+2]=value;data[index+3]=255
+    }
+    ctx.putImageData(pixels,0,0)
+  })
+  weave.wrapS=weave.wrapT=T.RepeatWrapping;weave.repeat.set(6,3.5)
+  return weave
+})
 
 function gloves(root,wheel,round,car,rubber,thread,paddles,suit,shiftSide){
   const retro=car.type==='C'||[3,5,11,42,43].includes(car.id),track='FGPR'.includes(car.type)
   const classic=car.type==='C'
   const formulaGrip=!round&&car.type==='F'
-  const weave=texture(128,128,ctx=>{
-    const pixels=ctx.createImageData(128,128)
-    for(let row=0;row<128;row++)for(let column=0;column<128;column++){
-      const course=Math.floor(column/8),offset=column%8
-      const threadY=(row+Math.abs(offset-3.5)+course%2*3.5)%8
-      const value=Math.round(154+59*Math.sin(Math.PI*threadY/8)+21*Math.cos(offset*Math.PI*0.5))
-      pixels.data.set([value,value,value,255],(row*128+column)*4)
-    }
-    ctx.putImageData(pixels,0,0)
-  })
-  weave.wrapS=weave.wrapT=T.RepeatWrapping;weave.repeat.set(6,3.5)
+  const weave=suitWeave()
   const stitch=metal(retro?0xe4d3b1:0xdee3e6,0.04,0.71),fabric=metal(suit??(retro?0x85614e:track?0x333c55:0x33353a),0,0.87),palm=rubber.clone()
   fabric.name='driving-suit'
   fabric.map=weave;fabric.bumpMap=weave;fabric.bumpScale=0.00045
@@ -4856,6 +6180,136 @@ function gloves(root,wheel,round,car,rubber,thread,paddles,suit,shiftSide){
     palm.map=palm.bumpMap=drivingLeather();palm.bumpScale=0.0007
   }
   const radius=round?roadRimRadius:0.155,hands=[],axis=new T.Vector3(0,0,1),toward=new T.Vector3()
+  const skeletons=[],identity=new T.Quaternion(),tipTravel=new T.Vector3()
+  function bone(name,parent,x=0,y=0,z=0){
+    const joint=new T.Bone()
+    joint.name=name;joint.position.set(x,y,z);parent?.add(joint)
+    return joint
+  }
+  function skinWeights(geometry,weights){
+    const {position}=geometry.attributes
+    const index=new T.Uint16BufferAttribute(new Uint16Array(position.count*4),4)
+    const weight=new T.Float32BufferAttribute(new Float32Array(position.count*4),4)
+    for(let vertex=0;vertex<position.count;vertex++){
+      const [first,second,blend]=weights(vertex)
+      index.setXY(vertex,first,second);weight.setXY(vertex,1-blend,blend)
+    }
+    geometry.setAttribute('skinIndex',index);geometry.setAttribute('skinWeight',weight)
+  }
+  // All material batches in each glove or sleeve share the same set of bones.
+  // Bind after merging, including the reflected X axis of the left glove.
+  function bindDriver(group,bones){
+    group.add(bones[0]);group.updateWorldMatrix(true,true)
+    const skeleton=new T.Skeleton(bones)
+    skeletons.push(skeleton)
+    for(const part of [...group.children]){
+      if(!part.isMesh||!part.geometry.attributes.skinIndex)continue
+      const skin=new T.SkinnedMesh(part.geometry,part.material)
+      skin.name=part.name;skin.matrixAutoUpdate=false;skin.frustumCulled=false
+      skin.bind(skeleton,part.matrixWorld)
+      part.removeFromParent();group.add(skin)
+    }
+  }
+  function fingerJoints(bones,points,name){
+    const start=new T.Vector3(...points[0]),joint=new T.Vector3(...points[2])
+    const hinge=new T.Vector3(...points[4]),end=new T.Vector3(...points[5])
+    const base=bone(name+'-mcp',bones[0],...points[0])
+    const middle=bone(name+'-pip',base),tip=bone(name+'-dip',middle)
+    middle.position.subVectors(joint,start);tip.position.subVectors(hinge,joint)
+    const first=bones.length
+    bones.push(base,middle,tip)
+    const proximal=joint.distanceTo(hinge),distal=hinge.distanceTo(end)
+    const pitch=Math.atan2(hinge.z-joint.z,joint.x-hinge.x)
+    const bend=Math.atan2(end.z-hinge.z,hinge.x-end.x)-pitch
+    return {first,base,middle,tip,joint,hinge,end,proximal,distal,pitch,bend}
+  }
+  function thumbJoints(bones,points,name){
+    const joint=new T.Vector3(...points[1]),hinge=new T.Vector3(...points[3])
+    const base=bone(name+'-thumb-cmc',bones[0],...points[0])
+    const middle=bone(name+'-thumb-mcp',base),tip=bone(name+'-thumb-ip',middle)
+    middle.position.subVectors(joint,base.position);tip.position.subVectors(hinge,joint)
+    const first=bones.length
+    bones.push(base,middle,tip)
+    return {first,base,middle,tip,joint,hinge}
+  }
+  const desiredTip=new T.Vector3(),fingerAxis=new T.Vector3(0,1,0)
+  function pullFinger(rig,trigger,contact,open){
+    const {base,middle,tip,joint,end,proximal,distal,pitch,bend}=rig
+    // Let the knuckle carry the first part of the pull, then solve the last
+    // two phalanges for the remaining travel in the moving knuckle frame.
+    desiredTip.addVectors(end,tipTravel).applyAxisAngle(fingerAxis,-trigger.rotation.y)
+    const x=joint.x-desiredTip.x,y=desiredTip.y-joint.y,z=desiredTip.z-joint.z
+    const lengthSq=x*x+y*y+z*z
+    const flex=Math.acos(T.MathUtils.clamp((lengthSq-proximal**2-distal**2)/(2*proximal*distal),-1,1))
+    const aim=Math.atan2(z,Math.hypot(x,y))-Math.atan2(distal*Math.sin(flex),proximal+distal*Math.cos(flex))
+    const engage=contact*(1-open),rest=(1-contact)*(1-open)
+    base.rotation.y=-0.26*open
+    middle.rotation.set(0,(aim-pitch)*engage+0.055*rest-0.48*open,-Math.atan2(y,x)*engage,'ZYX')
+    tip.rotation.y=(flex-bend)*engage+0.35*rest-0.54*open
+  }
+  function coverFinger(point,rig,index){
+    if(index>3)point.sub(rig.hinge).applyQuaternion(rig.tip.quaternion).add(rig.hinge)
+    if(index>2)point.sub(rig.joint).applyQuaternion(rig.middle.quaternion).add(rig.joint)
+    point.sub(rig.base.position).applyQuaternion(rig.base.quaternion).add(rig.base.position)
+  }
+  const lowerLength=0.302,upperLength=0.326
+  function bindSleeve(sleeve,name,side){
+    const wrist=bone(name+'-wrist'),forearm=bone(name+'-forearm',wrist)
+    const elbow=bone(name+'-elbow',forearm,0,0,lowerLength),upper=bone(name+'-upper-arm',elbow)
+    for(const mesh of sleeve.children){
+      const {position}=mesh.geometry.attributes
+      skinWeights(mesh.geometry,index=>{
+        const depth=position.getZ(index)
+        if(depth<0.178)return [0,1,T.MathUtils.smoothstep(depth,0.006,0.144)]
+        if(depth<lowerLength)return [1,2,sleeveElbowBlend(depth,lowerLength)]
+        return [2,3,sleeveElbowBlend(depth,lowerLength)]
+      })
+    }
+    prepareSleeveMorphs(sleeve,lowerLength)
+    bindDriver(sleeve,[wrist,forearm,elbow,upper])
+    const sleeveShape=[0,0,0,0,0]
+    for(const mesh of sleeve.children)if(mesh.isSkinnedMesh)mesh.morphTargetInfluences=sleeveShape
+    const cuff=new T.Vector3(side*0.3,-0.44,1).normalize()
+    return {wrist,forearm,elbow,upper,cuff,sleeveShape}
+  }
+  const shoulder=new T.Vector3(),pole=new T.Vector3(),jointPosition=new T.Vector3(),upperAxis=new T.Vector3()
+  const [halfShoulders,shoulderHeight,shoulderDepth]=driverEyes[car.id]?.shoulder??
+    (formulaGrip?[.176,-.17,.101]:car.type==='U'?[.191,-.228,.018]:[.184,-.199,.039])
+  const seatOffset=new T.Vector3()
+  const inverseArm=new T.Quaternion(),cuffRotation=new T.Quaternion(),wristRoll=new T.Quaternion()
+  // Two-link reach from a fixed shoulder to the tracked cuff. Solve the elbow
+  // in a downward/outboard plane, preserving forearm length through each turn.
+  function moveSleeve(sleeve,rig,pivot,side,crossed,leading,bracing,lateral,braking){
+    const {wrist,forearm,elbow,upper,cuff,sleeveShape}=rig
+    shoulder.set(side*halfShoulders+lateral*.006,shoulderHeight+.004*bracing,shoulderDepth-.011*braking).add(seatOffset)
+    toward.subVectors(shoulder,sleeve.position)
+    const distance=Math.max(0.001,toward.length())
+    toward.divideScalar(distance)
+    const stretch=Math.max(1,(distance+0.002)/(lowerLength+upperLength))
+    const fore=lowerLength*stretch,arm=upperLength*stretch
+    const reach=(fore*fore-arm*arm+distance*distance)/(2*distance)
+    const height=Math.sqrt(Math.max(0,fore*fore-reach*reach))
+    pole.set(side*(0.36-0.09*bracing-0.19*crossed),-1,0.055+(leading?0.13:-0.21)*crossed)
+    pole.addScaledVector(toward,-pole.dot(toward))
+    if(pole.lengthSq()<0.001)pole.set(side,0,0).addScaledVector(toward,-side*toward.x)
+    jointPosition.copy(sleeve.position).addScaledVector(toward,reach).addScaledVector(pole.normalize(),height)
+    toward.subVectors(jointPosition,sleeve.position).normalize()
+    sleeve.scale.setScalar(stretch)
+    sleeve.quaternion.setFromUnitVectors(axis,toward)
+    inverseArm.copy(sleeve.quaternion).invert()
+    // Separate swing from twist. A whole-quaternion interpolation flips the
+    // cuff's roll when the wheel crosses 180 degrees during a tight turn.
+    upperAxis.copy(cuff).applyQuaternion(pivot.quaternion).applyQuaternion(inverseArm)
+    cuffRotation.setFromUnitVectors(axis,upperAxis)
+    const wristAngle=identity.angleTo(cuffRotation)
+    wrist.quaternion.slerpQuaternions(identity,cuffRotation,Math.min(0.57-0.1*bracing,0.73/Math.max(0.001,wristAngle)))
+    wrist.quaternion.multiply(wristRoll.setFromAxisAngle(axis,0.49*Math.sin(pivot.rotation.z)))
+    forearm.quaternion.copy(wrist.quaternion).invert()
+    upperAxis.subVectors(shoulder,jointPosition).normalize().applyQuaternion(inverseArm)
+    sleeveMorphWeights(sleeveShape,upperAxis.x,upperAxis.y,upperAxis.z)
+    elbow.quaternion.setFromUnitVectors(axis,upperAxis).slerp(identity,0.5)
+    upper.quaternion.copy(elbow.quaternion)
+  }
   function section(group,material,rings,start=0,end=Math.PI*2,lift=0,fold=false){
     const positions=[],uv=[],indices=[],count=fold?Math.round((end-start)*12/Math.PI)||1:24
     for(let index=0;index<rings.length;index++){
@@ -4881,10 +6335,12 @@ function gloves(root,wheel,round,car,rubber,thread,paddles,suit,shiftSide){
     const curve=new T.CatmullRomCurve3(points.map(point=>new T.Vector3(...point)))
     add(group,new T.TubeGeometry(curve,22,thickness,8),material)
   }
-  function fingerShape(group,points,finger){
+  function fingerShape(group,points,finger,rig){
     const path=new T.CatmullRomCurve3(points.map(point=>new T.Vector3(...point)))
     const radius=[0.0118,0.0115,0.0109,0.0102][finger]
     const rings=[],count=20,up=new T.Vector3(0,1,0)
+    const lengths=rig&&path.getLengths(100)
+    const middle=rig&&lengths[40]/lengths[100],distal=rig&&lengths[80]/lengths[100]
     for(let row=-3;row<=count+4;row++){
       const along=T.MathUtils.clamp(row/count,0,1)
       const tip=row<0?row*Math.PI/6:Math.max(0,row-count)*Math.PI/8
@@ -4899,6 +6355,12 @@ function gloves(root,wheel,round,car,rubber,thread,paddles,suit,shiftSide){
     }
     function strip(material,first,last,start,end,columns,lift){
       const shape=new T.PlaneGeometry(1,1,columns,last-first),{position,uv}=shape.attributes
+      if(rig)skinWeights(shape,vertex=>{
+        const row=Math.round(T.MathUtils.lerp(first,last,uv.getY(vertex)))
+        const along=rings[row].along
+        if(along<(middle+distal)*0.5)return [rig.first,rig.first+1,T.MathUtils.smoothstep(along,middle-0.13,middle+0.13)]
+        return [rig.first+1,rig.first+2,T.MathUtils.smoothstep(along,distal-0.12,distal+0.12)]
+      })
       for(let index=0;index<position.count;index++){
         const row=Math.round(T.MathUtils.lerp(first,last,uv.getY(index)))
         const {center,across,width,height,knuckle,along}=rings[row]
@@ -4915,7 +6377,7 @@ function gloves(root,wheel,round,car,rubber,thread,paddles,suit,shiftSide){
     strip(stitch,4,count+4,1.68,1.78,1,0.00064)
     if(finger===0)strip(stitch,6,count+3,1.98,2.08,1,0.00063)
   }
-  function thumbShape(group,points){
+  function thumbShape(group,points,rig){
     const path=new T.CatmullRomCurve3(points.map(point=>new T.Vector3(...point)))
     const rings=[],count=24,reference=new T.Vector3(0,0,1)
     const transport=new T.Quaternion(),prior=path.getTangentAt(0)
@@ -4944,6 +6406,11 @@ function gloves(root,wheel,round,car,rubber,thread,paddles,suit,shiftSide){
       const surface=new T.BufferGeometry()
       surface.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
       surface.setAttribute('uv',new T.Float32BufferAttribute(uv,2))
+      if(rig)skinWeights(surface,index=>{
+        const along=surface.attributes.uv.getY(index)
+        if(along<0.5)return [rig.first,rig.first+1,T.MathUtils.smoothstep(along,0.17,0.41)]
+        return [rig.first+1,rig.first+2,T.MathUtils.smoothstep(along,0.62,0.86)]
+      })
       surface.setIndex(indices);surface.computeVertexNormals();add(group,surface,material)
     }
     strip(fabric,0,count+6,0,Math.PI*2,18,0)
@@ -4968,20 +6435,22 @@ function gloves(root,wheel,round,car,rubber,thread,paddles,suit,shiftSide){
     }
     return moved
   }
-  function fitRim(mesh){
+  function fitRim(mesh,origin){
     if(!mesh.isMesh)return
     const {position,normal}=mesh.geometry.attributes
+    const x=origin?.x??0,y=origin?.y??0,z=origin?.z??0
+    const slim=wheel.userData.rim?.slim??classic
     const point=new T.Vector3(),direction=new T.Vector3()
     for(let index=0;index<position.count;index++){
-      point.fromBufferAttribute(position,index);point.x+=radius
+      point.fromBufferAttribute(position,index);point.x+=radius+x;point.y+=y;point.z+=z
       const radial=Math.hypot(point.x,point.y),reach=radial-radius
       const gap=Math.hypot(reach,point.z)
-      if(gap>=0.021||gap===0)continue
+      if(gap>=0.028||gap===0)continue
       const east=point.x/radial,level=point.y/radial,inside=reach/gap
-      const clearance=rimThickness(level,inside,true)+0.00016
+      const clearance=rimThickness(level,inside,slim)+0.00024
       if(gap>=clearance)continue
       const distance=radius+inside*clearance
-      position.setXYZ(index,east*distance-radius,level*distance,point.z*clearance/gap)
+      position.setXYZ(index,east*distance-radius-x,level*distance-y,point.z*clearance/gap-z)
       direction.set(-east*inside,-level*inside,-point.z/gap)
       point.fromBufferAttribute(normal,index).lerp(direction,T.MathUtils.smoothstep(clearance-gap,0,0.0018)).normalize()
       normal.setXYZ(index,point.x,point.y,point.z)
@@ -5061,8 +6530,31 @@ function gloves(root,wheel,round,car,rubber,thread,paddles,suit,shiftSide){
       add(hand,new T.CylinderGeometry(radius*0.93,radius,height,24),material,...point.toArray()).quaternion.setFromUnitVectors(along,normal)
     }
   }
+  const covers=wheel.userData.racingProfile||wheel.userData.spokePorts&&car.id!==12?[]:null
+  if(covers){
+    const inverseTurn=new T.Quaternion()
+    wheel.userData.gloveCovers=()=>{
+      inverseTurn.copy(wheel.quaternion).invert()
+      for(const {pivot,rest,center,trigger,side,rig,index} of covers){
+        center.copy(rest)
+        if(rig){
+          coverFinger(center,rig,index)
+          if(trigger)center.applyQuaternion(trigger.quaternion).add(trigger.position)
+          center.x=side*(radius+center.x)
+        }
+        if(!pivot.position.equals(wheel.position)||!pivot.quaternion.equals(wheel.quaternion)){
+          center.applyQuaternion(pivot.quaternion).multiplyScalar(pivot.scale.x).add(pivot.position)
+          center.sub(wheel.position).divideScalar(wheel.scale.x).applyQuaternion(inverseTurn)
+        }
+      }
+      return covers
+    }
+  }
   for(const side of [-1,1]){
     const pivot=new T.Group(),hand=new T.Group(),sleeve=new T.Group()
+    const name=side<0?'left':'right',curling=[]
+    const palmBones=[bone(name+'-palm')],triggerBones=[bone(name+'-index')]
+    let indexRig
     root.add(pivot,sleeve);pivot.add(hand);pivot.position.copy(wheel.position);pivot.scale.copy(wheel.scale)
     hand.name=side<0?'left-grip':'right-grip'
     sleeve.name=side<0?'left-sleeve':'right-sleeve'
@@ -5106,14 +6598,21 @@ function gloves(root,wheel,round,car,rubber,thread,paddles,suit,shiftSide){
       if(pulls){
         const {height,length,gauge,lean}=paddle.userData.blade,level=up-paddle.position.y-height
         const center=Math.abs(paddle.position.x)+paddleOffset(2*level/length,lean,level)
-        const reach=Math.min(0.059,radius+offset-center-0.007)
-        const contact=paddle.position.z-gauge*0.5-0.0118
+        const reach=Math.min(0.059,radius+offset-center-(car.id===34?0.0045:0.007))
+        const contact=paddle.position.z-gauge*0.5-0.0109
         curl[4]=[-0.017,up,contact];curl[5]=[-reach,up,contact]
-        trigger.userData.tip={east:radius+offset-reach,up}
+        trigger.userData.tip={east:radius+offset-reach,up,south:contact}
       }
       const points=curl.map(([east,height,south])=>pulls?[east+offset-0.03,height-0.039,south-0.021]:[east+offset,height,south])
-      fingerShape(group,points,finger)
-      if(fingers){
+      const digit=name+'-'+['index','middle','ring','little'][finger]
+      let rig
+      if(pulls)rig=indexRig=fingerJoints(triggerBones,points,digit)
+      else if(!fingers){
+        rig=fingerJoints(palmBones,points,digit)
+        curling.push(rig)
+      }
+      fingerShape(group,points,finger,rig)
+      if(fingers&&!pulls){
         const height=up-0.005,spread=height*0.26
         const reach=1-Math.abs(finger-1.3)*0.064
         fingerShape(opened,[points[0],points[1],[0.034,height,-0.023],[0.029,height+spread*0.46,-0.047],
@@ -5123,7 +6622,14 @@ function gloves(root,wheel,round,car,rubber,thread,paddles,suit,shiftSide){
         fingerShape(closed,[points[0],[width,height,0.004],[width*0.79,height,-width*0.65],
           [0.002,height,-width],[-0.019,height,-width*0.81],[-width,height,-0.007]],finger)
       }
-      if(pulls)batch(group)
+      if(pulls){
+        if(covers)for(const [index,point] of points.entries()){
+          covers.push({pivot,trigger,side,rig,index,rest:new T.Vector3(...point),center:new T.Vector3(),radius:0.014})
+        }
+        batch(group)
+        if(round)for(const mesh of group.children)fitRim(mesh,trigger.position)
+        bindDriver(group,triggerBones)
+      }
     }
     const contact=car.type==='C'?0.021:car.type==='R'?0.02:car.id===3?0.022:[5,11].includes(car.id)?0.017:0.019
     const clearance=(contact+0.0003)/wheel.scale.x
@@ -5133,9 +6639,26 @@ function gloves(root,wheel,round,car,rubber,thread,paddles,suit,shiftSide){
     }
     const thumb=[[0.018,0.003,0.058],[-0.003,0.02,0.044],[-0.021,0.037,0.031],[-0.028,0.047,0.016],[-0.03,0.047,0.003]]
     const pressDRS=button&&side*button.position.x>0?drsThumb(hand,button,thumb):null
-    if(!pressDRS)thumbShape(hand,thumb)
+    const thumbRig=pressDRS?null:thumbJoints(palmBones,thumb,name)
+    if(thumbRig)thumbShape(hand,thumb,thumbRig)
+    if(covers){
+      const [depth,east,up,width]=grip[4]
+      const [south,across,rise,span,height]=grip[3]
+      for(const [x,y,z,size] of [[east,up,depth,width],[-0.002,0.011,-0.01,0.031],
+        [across,rise+height-span,south,span]]){
+        const rest=new T.Vector3(side*(radius+x),y,z)
+        covers.push({pivot,rest,center:rest.clone(),radius:size})
+      }
+      for(let index=2;index<thumb.length;index++){
+        const rest=new T.Vector3(...thumb[index])
+        if(!thumbRig)rest.x=side*(radius+rest.x)
+        covers.push({pivot,side,rig:thumbRig,index:index+1,rest,center:new T.Vector3(),radius:0.016})
+      }
+    }
     const fabricRings=[[0,30],[28,38],[43,41],[48,39],[51,41],[56,40],[70,42],[74,44],[78,42],
-      [84,47],[89,48],[96,44],[108,49],[119,50],[125,48],[134,52],[161,51],[186,55],[212,54],[235,57],[300,60],[400,62]]
+      [84,47],[89,48],[96,44],[108,49],[119,50],[125,48],[134,52],[161,51],[186,55],[212,54],[235,57],
+      [248,55],[262,57],[273,60],[282,59],[292,62],[302,63],[312,62],[323,60],[335,61],[351,60],
+      [365,62],[384,60],[416,63],[454,64],[493,66],[535,69],[584,72],[628,73]]
       .map(([depth,width])=>[depth/1000,0,0,width/1000,(width+1.5)/1000])
     section(sleeve,fabric,fabricRings,0,Math.PI*2,0,true)
     const border=retro&&car.type!=='F'?palm:piping
@@ -5149,11 +6672,16 @@ function gloves(root,wheel,round,car,rubber,thread,paddles,suit,shiftSide){
     section(sleeve,rubber,facing,3*arc,9*arc,0.0009,true)
     for(const angle of [3*arc,9*arc-0.034])section(sleeve,stitch,facing,angle,angle+0.034,0.0016,true)
     for(const angle of [2*arc,9*arc])section(sleeve,border,facing,angle,angle+arc,0.0008,true)
-    batch(hand);batch(sleeve)
-    if(classic){
-      hand.children.forEach(fitRim)
-      fingers?.children.forEach(fitRim)
+    if(palmBones.length>1)for(const mesh of hand.children){
+      if(mesh.isMesh&&!mesh.geometry.attributes.skinIndex)skinWeights(mesh.geometry,()=>[0,0,0])
     }
+    batch(hand);batch(sleeve)
+    if(round){
+      for(const mesh of hand.children)fitRim(mesh)
+      if(fingers)for(const mesh of fingers.children)fitRim(mesh)
+    }
+    if(palmBones.length>1)bindDriver(hand,palmBones)
+    const arm=bindSleeve(sleeve,name,side)
     const pressure=[]
     if(fingers)for(const mesh of hand.children){
       if(!mesh.isMesh)continue
@@ -5162,13 +6690,25 @@ function gloves(root,wheel,round,car,rubber,thread,paddles,suit,shiftSide){
       geometry.morphAttributes.position=[position];geometry.morphAttributes.normal=[normal]
       mesh.updateMorphTargets();pressure.push(mesh)
     }
-    hands.push({pivot,sleeve,side,paddle,trigger,fingers,pressure,pressDRS,wrist:new T.Vector3((radius+0.034)*side,-0.016,0.085)})
+    hands.push({pivot,sleeve,arm,side,paddle,trigger,indexRig,curling,thumbRig,fingers,pressure,pressDRS,wrist:new T.Vector3((radius+0.034)*side,-0.016,0.085)})
   }
   const shiftGrip=new T.Vector3(),approach=new T.Vector3(),reach=new T.Quaternion(),rotation=new T.Euler()
-  function update(shift,sim){
+  let pressureClock=-1,pressurePlayer,pressureReset,bracing=0,lateral=0,braking=0
+  function update(shift,sim,seat){
+    // The adjustment preview can differ from the stored per-car seat. Keep
+    // shoulder movement in the cabin frame. Looking up does not move the seat.
+    seatOffset.set(seat?.x??0,seat?.y??(sim.seat?.lift??0)/100,seat?.z??(sim.seat?.reach??0)/100)
     const angle=wheel.rotation.z,distance=Math.abs(angle),direction=Math.sign(angle)
     const span=round?1.46:Math.PI
-    for(const {pivot,sleeve,side,wrist,paddle,trigger,fingers,pressure,pressDRS} of hands){
+    const deltaTime=sim.clock-pressureClock
+    const reset=pressureClock<0||deltaTime<0||deltaTime>0.25||sim.resetSerial!==pressureReset||sim.player!==pressurePlayer
+    const speed=T.MathUtils.smoothstep(Math.abs(sim.speed??0),2,48)
+    const lateralLoad=T.MathUtils.clamp((sim.lateral??0)/14,-1,1),decel=T.MathUtils.clamp(-(sim.accel??0)/13,0,1)
+    const load=T.MathUtils.clamp(0.43*speed+0.42*Math.abs(lateralLoad)+0.36*decel,0,1)
+    const response=reset?1:1-Math.exp(-deltaTime*(load>bracing?13:7))
+    bracing+=(load-bracing)*response;lateral+=(lateralLoad-lateral)*response;braking+=(decel-braking)*response
+    pressureClock=sim.clock;pressureReset=sim.resetSerial;pressurePlayer=sim.player
+    for(const {pivot,sleeve,arm,side,wrist,paddle,trigger,indexRig,curling,thumbRig,fingers,pressure,pressDRS} of hands){
       pivot.position.copy(wheel.position)
       const leading=side===direction
       const start=round?leading?0.59:1.28:formulaGrip?Math.PI:leading?1.66:1.82
@@ -5178,22 +6718,35 @@ function gloves(root,wheel,round,car,rubber,thread,paddles,suit,shiftSide){
       const release=progress>0&&progress<1?Math.sin(progress*Math.PI):0
       const gripAngle=angle-direction*span*(cycle+progress)
       pivot.rotation.set(0,0,gripAngle)
-      pivot.position.z+=release*(leading?0.081:0.048)
-      pivot.position.x+=release*side*0.013
+      pivot.position.z+=release*(leading?0.092:0.077)
+      pivot.position.x+=release*side*0.022
       if(pressDRS){
         const offset=gripAngle-angle
         const error=Math.abs(Math.atan2(Math.sin(offset),Math.cos(offset)))
         pressDRS(sim,1-T.MathUtils.smoothstep(error+release,0,0.19))
       }
+      const uncurl=T.MathUtils.smoothstep(release,0.02,0.69)
+      let squeeze=bracing
       if(trigger){
         const delta=gripAngle-(paddle.parent===wheel?angle:0)
-        trigger.rotation.y=paddle.rotation.x*fingerContact(trigger,paddle,side,delta)*(1-release)
+        const contact=fingerContact(trigger,paddle,side,delta,tipTravel)
+        trigger.rotation.y=0.22*paddle.rotation.x*contact*(1-uncurl)
+        pullFinger(indexRig,trigger,contact,uncurl)
+        squeeze=Math.min(1,bracing+0.49*contact*paddle.rotation.x/0.145)
       }
+      for(const rig of curling){
+        const hold=squeeze*(1-uncurl)
+        rig.base.rotation.y=0.007*hold-0.29*uncurl
+        rig.middle.rotation.y=0.017*hold-0.72*uncurl
+        rig.tip.rotation.y=0.024*hold-0.61*uncurl
+      }
+      let thumbLift=uncurl
       if(fingers){
         const weight=shift.weight,open=T.MathUtils.smoothstep(weight,0.04,0.45),grip=T.MathUtils.smoothstep(weight,0.58,0.98)
+        thumbLift=Math.max(uncurl,open)-grip
         for(const mesh of pressure)mesh.morphTargetInfluences[0]=grip
         for(const mesh of fingers.children){
-          mesh.morphTargetInfluences[0]=open-grip
+          mesh.morphTargetInfluences[0]=Math.max(uncurl,open)-grip
           mesh.morphTargetInfluences[1]=grip
         }
         if(weight>0){
@@ -5208,33 +6761,65 @@ function gloves(root,wheel,round,car,rubber,thread,paddles,suit,shiftSide){
           shiftGrip.lerp(approach,cross)
           const central=car.id===31
           shiftGrip.x+=side*T.MathUtils.smoothstep(travel,0.47,0.78)*(1-T.MathUtils.smoothstep(travel,0.78,1))*(central?0.018:0.058)
-          shiftGrip.y+=lift*(central?0.064:0.157)
-          shiftGrip.z+=lift*(central?0.021:0.047)
+          shiftGrip.y+=lift*(central?0.094:0.157)
+          shiftGrip.z+=lift*(central?0.028:0.047)
           shiftGrip.add(shift.knob)
           pivot.position.set(-side*radius*wheel.scale.x,0,0).applyQuaternion(pivot.quaternion).add(shiftGrip)
         }
       }
+      if(thumbRig){
+        const hold=squeeze*(1-thumbLift)*(fingers?1-shift.weight:1)
+        thumbRig.base.rotation.set(0.136*thumbLift,0.245*thumbLift,0)
+        thumbRig.middle.rotation.y=0.16*thumbLift-0.009*hold
+        thumbRig.tip.rotation.y=-0.075*thumbLift-0.018*hold
+      }
       sleeve.position.copy(wrist).multiplyScalar(wheel.scale.x).applyQuaternion(pivot.quaternion).add(pivot.position)
       const crossed=formulaGrip?T.MathUtils.smoothstep(distance,1.41,2.81):0
-      toward.set(side*(0.29-0.074*crossed),-0.487+(leading?0.085:-0.083)*crossed,-0.04+(leading?0.011:-0.138)*crossed).sub(sleeve.position)
-      sleeve.scale.z=toward.length()/0.4;sleeve.quaternion.setFromUnitVectors(axis,toward.normalize())
+      moveSleeve(sleeve,arm,pivot,side,crossed,leading,bracing,lateral,braking)
     }
   }
-  return {update,advanceThumb,dispose(){weave.dispose();if(classic)palm.map.dispose()}}
+  return {update,advanceThumb,dispose(){
+    for(const skeleton of skeletons)skeleton.dispose()
+    weave.dispose();if(classic)palm.map.dispose()
+  }}
 }
 
-function mechanicalLight(gauges,face,needle){
+const dialFaceDepth=0.0031,bladeDepth=0.0008,bladeHeight=0.0023
+
+function dialDirections(gauges,axes){
+  const previous=new Float64Array(gauges.length).fill(NaN)
+  return ()=>{
+    for(let index=0;index<gauges.length;index++){
+      const angle=gauges[index].needle.rotation.z
+      if(previous[index]===angle)continue
+      previous[index]=angle
+      axes[index].x=Math.cos(angle);axes[index].y=Math.sin(angle)
+    }
+  }
+}
+
+function mechanicalLight(gauges,face,needle,native,backlit=false){
   const axes=Array.from({length:8},()=>new T.Vector4()),shadow=new T.Vector4(0,0,0,gauges.length)
+  const updateDirections=dialDirections(gauges,axes)
+  const heights=new Float32Array(16)
+  for(const [index,gauge] of gauges.entries()){
+    axes[index].set(0,0,gauge.radius,gauge.bladeWidth/gauge.radius)
+    heights[2*index]=(gauge.needle.position.z+bladeDepth/2-dialFaceDepth)/bladeHeight
+    heights[2*index+1]=(gauge.rimDepth-dialFaceDepth)/bladeHeight
+  }
   const lamps={value:0}
   const tach=gauges[0],profile=new T.Vector4(tach.tail,tach.shoulder,0,0)
   const paint=needle.color.clone(),light=new T.Color(),warm=new T.Color(0xffddaa)
   needle.toneMapped=false
-  face.onBeforeCompile=shader=>{
+  if(native)face.webgpuInstrument={kind:'mechanical',data:{axes,heights,shadow,profile,lamps}}
+  else face.onBeforeCompile=shader=>{
     shader.uniforms.dialAxes={value:axes}
+    shader.uniforms.dialHeights={value:heights}
     shader.uniforms.dialShadow={value:shadow}
     shader.uniforms.tachProfile={value:profile}
     shader.uniforms.dialLamps=lamps
     shader.fragmentShader=`uniform vec4 dialAxes[8];
+    uniform vec2 dialHeights[8];
     uniform vec4 dialShadow;
     uniform vec4 tachProfile;
     uniform float dialLamps;
@@ -5250,17 +6835,19 @@ function mechanicalLight(gauges,face,needle){
       float dialIndex=min(floor(dialTile),dialShadow.w-1.);
       vec4 pointerAxis=dialAxes[int(dialIndex)];
       vec2 onDial=vec2(dialTile-dialIndex,vMapUv.y)*2.-1.;
-      vec2 castPoint=onDial-dialShadow.xy/pointerAxis.z;
+      vec2 height=dialHeights[int(dialIndex)];
+      vec2 offset=dialShadow.xy/pointerAxis.z;
+      vec2 castPoint=onDial-height.x*offset;
       float blur=.008+.52*max(fwidth(onDial.y),fwidth(onDial.x));
       vec2 endShape=dialIndex==0.?tachProfile.xy:vec2(.21,0.);
       float cover=bladeMask(castPoint,pointerAxis.xy,pointerAxis.w,endShape.x,endShape.y,blur);
       if(dialIndex==0.&&dot(tachProfile.zw,tachProfile.zw)>.5){
-        vec2 peakPoint=onDial-(1.2/2.3)*dialShadow.xy/pointerAxis.z;
+        vec2 peakPoint=onDial-(1.2/2.3)*offset;
         cover=max(cover,bladeMask(peakPoint,tachProfile.zw,pointerAxis.w,endShape.x,endShape.y,blur));
       }
-      cover=max(cover,1.-smoothstep(-blur,blur,length(castPoint)-.141));
+      cover=max(cover,1.-smoothstep(-blur,blur,length(onDial-(3.9/2.3)*offset)-.141));
       float lip=smoothstep(.94,1.01,length(onDial));
-      float castLip=smoothstep(.94,1.02,length(onDial-2.*dialShadow.xy/pointerAxis.z));
+      float castLip=smoothstep(.94,1.02,length(onDial-height.y*offset));
       vec3 paintLight=diffuseColor.rgb;
       diffuseColor.rgb*=(1.-.39*lip)*(1.-dialShadow.z*max(cover,castLip));
       if(dialLamps>0.){
@@ -5269,27 +6856,32 @@ function mechanicalLight(gauges,face,needle){
         diffuseColor.rgb+=paintLight*vec3(1.,.88,.6)*dialLamps*lettering*(.21+.46*rimLight);
       }`)
   }
-  return (ray,wet,shade,adaptation,illumination)=>{
-    lamps.value=illumination
-    const offset=-0.0023/Math.max(0.42,ray.z)
-    const direct=T.MathUtils.smoothstep(ray.z,0,0.58)*(wet?0.16:1)*(1-shade)
+  return (ray,wet,shade,adaptation,illumination,visibleSun)=>{
+    lamps.value=backlit?(wet ? .13 : .03)+.23*adaptation:illumination
+    const offset=-bladeHeight/Math.max(0.42,ray.z)
+    const direct=T.MathUtils.smoothstep(ray.z,0,.58)*(wet ? .16 : 1)*(1-shade)*visibleSun
     shadow.set(ray.x*offset,ray.y*offset,0.49*direct,gauges.length)
     light.setScalar(1).lerp(warm,0.56*adaptation).multiplyScalar((0.91+0.09*direct)*(1-0.39*shade+0.14*adaptation))
+    if(backlit){
+      // The dial markings and the needle have their own light source. Keep a
+      // neutral white point as tunnel light warms the surrounding hardware.
+      light.setScalar((wet ? .985 : .934+.066*direct)*(1-.235*shade+.068*adaptation))
+    }
     face.color.copy(light);needle.color.copy(paint).multiply(light)
     if(tach.peak){
       profile.z=Math.cos(tach.peak.rotation.z);profile.w=Math.sin(tach.peak.rotation.z)
     }
-    for(let index=0;index<gauges.length;index++){
-      const gauge=gauges[index],angle=gauge.needle.rotation.z
-      axes[index].set(Math.cos(angle),Math.sin(angle),gauge.radius,gauge.bladeWidth/gauge.radius)
-    }
+    updateDirections()
   }
 }
 
-function compoundDialLight(gauges,face){
-  const axes=gauges.map(()=>new T.Vector4()),origins=gauges.map(gauge=>new T.Vector2(gauge.east,416-gauge.down))
+function compoundDialLight(gauges,face,native){
+  const axes=gauges.map(({radius})=>new T.Vector4(0,0,radius-7,1/(radius-7)))
+  const updateDirections=dialDirections(gauges,axes)
+  const origins=gauges.map(gauge=>new T.Vector2(gauge.east,416-gauge.down))
   const shadeVector=new T.Vector3(),warm=new T.Color(0xffdfb7)
-  face.onBeforeCompile=shader=>{
+  if(native)face.webgpuInstrument={kind:'compound',data:{axes,origins,shadeVector}}
+  else face.onBeforeCompile=shader=>{
     shader.uniforms.dialAxes={value:axes}
     shader.uniforms.dialOrigins={value:origins}
     shader.uniforms.dialShadow={value:shadeVector}
@@ -5309,30 +6901,72 @@ function compoundDialLight(gauges,face){
       }
       diffuseColor.rgb*=1.-dialShadow.z*shadowMask;`)
   }
-  return (ray,wet,shade,adaptation)=>{
-    const direct=T.MathUtils.smoothstep(ray.z,0,0.55)*(wet?0.12:1)*(1-shade)
+  return (ray,wet,shade,adaptation,illumination,visibleSun)=>{
+    const direct=T.MathUtils.smoothstep(ray.z,0,0.55)*(wet?0.12:1)*(1-shade)*visibleSun
     const offset=-0.002/0.000321/Math.max(0.36,ray.z)
     shadeVector.set(offset*ray.x,offset*ray.y,0.48*direct)
     face.color.setScalar(1).lerp(warm,0.37*adaptation).multiplyScalar((0.81+0.19*direct)*(1-0.36*shade+0.12*adaptation))
-    for(const [index,gauge] of gauges.entries()){
-      const angle=gauge.needle.rotation.z,length=gauge.radius-7
-      axes[index].set(Math.cos(angle),Math.sin(angle),length,1/length)
-    }
+    updateDirections()
   }
 }
 
-function cabinLight(root,open){
+// Project direct glare onto the roof in car space. The bonnet uses the
+// same directional light, so only attenuate reflections inside the cabin.
+function dashboardExposure(car,rows,root,cluster){
+  // The Senna has glazed roof openings between its rails.
+  if(!rows?.[0]?.[0]?.normal||car.id===25)return null
+  // roofSamples records two stations at 22% and 78% of each roof rail.
+  const [[leftFront,leftRear],[rightFront,rightRear]]=rows
+  const leading=(leftFront.along+rightFront.along)*.5
+  const trailing=(leftRear.along+rightRear.along)*.5
+  const span=(leading-trailing)/.56
+  if(!(span>0))return null
+  const front=-leading-.22*span-eyeDepth(car),rear=front+span
+  const middle=(front+rear)*.5,half=span*.5
+  const roof=(leftFront.height+leftRear.height+rightFront.height+rightRear.height)*.25-eyeHeight(car)
+  const width=(rightFront.across+rightRear.across-leftFront.across-leftRear.across)/4
+  // The 57% transverse sample follows the crown. Stop short of the side
+  // glass on rounded canopies and feather the edge across the display.
+  const edge=Math.min(car.width*.41,width/.74)
+  if(!(roof>0&&edge>0))return null
+  const eye=roadEye(car.id),panel=new T.Vector3()
+  return (ray,point,spread)=>{
+    if(ray.y<=.01)return 1
+    // Jesko and Valkyrie mount their display on the steering wheel.
+    const origin=point??panel.copy(cluster.position)
+    if(!point&&cluster.parent!==root){
+      const parent=cluster.parent
+      origin.multiply(parent.scale).applyQuaternion(parent.quaternion).add(parent.position)
+    }
+    const distance=(roof-origin.y)/ray.y
+    const x=origin.x+eye+distance*ray.x
+    const z=origin.z+distance*ray.z
+    const gap=Math.max(Math.abs(x)-edge,Math.abs(z-middle)-half)
+    return T.MathUtils.smoothstep(gap,-spread,spread)
+  }
+}
+
+function cabinLight(root,open,renderer,exposureAt,station){
+  const native=renderer?.isWebGPURenderer
+  const skyPose=new T.Quaternion(),skyAngles=new T.Euler(0,0,0,'YXZ')
   const sky=new T.HemisphereLight(0xf0f6ff,0x615746,0.63),sun=new T.DirectionalLight(0xfff3d9,1.22)
   const daylight=new T.Color(0xffedcf),overcast=new T.Color(0xdbe6ef),strip=new T.Color(0xffeddb)
   const inverse=new T.Quaternion(),ray=new T.Vector3(-1.4,3,0.56).normalize(),ceiling=new T.Vector3(0,1,0.34).normalize()
+  const sampleField=cockpitLightField(station,open)
+  const upperSky=sky.color.clone(),lowerSky=sky.groundColor.clone(),dayAmbient=new T.Color(),tunnelAxis=new T.Vector3()
+  const column=new T.Vector3(0,-.205,-.443),localBounce=new T.Color()
+  const scattering=new T.Color()
+  const scatter=gain=>scattering.copy(localBounce).multiplyScalar(gain)
   root.add(sky,sun,sun.target)
-  let prior=-1,adaptation=0,dials,illumination=0,classicSwitch=false,reset,player,path,priorWet,priorTunnel
+  let prior=-1,adaptation=0,dials,dialRadius,illumination=0,classicSwitch=false,reset,player,path,priorWet,priorTunnel
   const instrumentMaterials=new Set(),reflected=new T.Color(0xffffff),warm=new T.Color(0xd3b590),spills=[]
   const source={value:new T.Vector4()},skyLight={value:new T.Color()},cabinBasis={value:new T.Matrix3()}
-  let wheel,reflectionProfile
+  const vents=new T.Vector3(0,-.227,-.855)
+  let wheel,reflectionProfile,trackSun,field
   const wheelAxis={value:new T.Vector2(1,0)}
   function diffuseLED(lamps){
     lamps.material.toneMapped=false
+    if(!lamps.geometry.attributes.color)lensTint(lamps)
     if(!lamps.instanceColor){
       const unlit=new T.Color(0x1e2126)
       for(let index=0;index<lamps.count;index++)lamps.setColorAt(index,unlit)
@@ -5351,7 +6985,8 @@ function cabinLight(root,open){
     const diameter=2*Math.max(1.5*bulb,reach)
     const lens=new T.MeshBasicMaterial({transparent:true,depthWrite:false,blending:T.AdditiveBlending,toneMapped:false})
     lens.defines={USE_UV:1}
-    lens.onBeforeCompile=shader=>{
+    if(native)lens.webgpuInstrument={kind:'glow',data:{radius:1.9*bulb/diameter}}
+    else lens.onBeforeCompile=shader=>{
       shader.uniforms.bulbRadius={value:1.9*bulb/diameter}
       shader.fragmentShader='uniform float bulbRadius;\n'+shader.fragmentShader.replace('#include <opaque_fragment>',`
         vec2 offset=(vUv-.5)*2.;
@@ -5381,6 +7016,7 @@ function cabinLight(root,open){
     if(reflectionProfile){
       shader.uniforms.wheelAxis=wheelAxis
       shader.uniforms.wheelShape=reflectionProfile.shape
+      shader.uniforms.spokeCover=reflectionProfile.cover
       shader.uniforms.spokePorts=reflectionProfile.ports
       shader.uniforms.dialToWheel=reflectionProfile.offset
     }
@@ -5396,12 +7032,15 @@ function cabinLight(root,open){
       uniform mat3 cabinBasis;
       uniform vec2 wheelAxis;
       uniform vec4 wheelShape;
+      uniform vec2 spokeCover;
       uniform vec4 spokePorts[3];
     `+shader.fragmentShader.replace('#include <opaque_fragment>',`
       vec3 normalGlass=normalize(screenNormal);
       vec3 towardEye=normalize(screenView);
       float incidence=clamp(abs(dot(towardEye,normalGlass)),0.,1.);
-      float fresnel=.016+.32*pow(1.-incidence,5.);
+      float grazing=1.-incidence;
+      float grazing4=grazing*grazing*grazing*grazing;
+      float fresnel=.016+.32*grazing4*grazing;
       vec3 reflectedGlass=reflect(-towardEye,normalGlass)*mat3(viewMatrix)*cabinBasis;
       float sideWindow=smoothstep(.19,.69,abs(reflectedGlass.x));
       float daylightGlass=smoothstep(-.16,.48,reflectedGlass.y+.17*sideWindow);
@@ -5430,13 +7069,23 @@ function cabinLight(root,open){
             float aperture=lower?openingShape.w:openingShape.z;
             if(aperture>0.)spokeGap=max(spokeGap,aperture-length(delta));
           }
+          if(spokeCover.x>0.||(lower&&spokePorts[0].w==0.)){
+            spokeGap=min(spokeGap,max(spokeCover.x-alongSpoke.x,abs(alongSpoke.y)-spokeCover.y));
+          }
         #endif
         float gap=min(rimGap,max(radius-wheelShape.x,min(spokeGap,radius-wheelShape.z)));
         float penumbra=max(.003,.7*fwidth(gap));
         float blocked=(1.-smoothstep(-penumbra,penumbra,gap))*smoothstep(.025,.13,reflectedGlass.z);
         sheen*=1.-.94*blocked;
-        fresnel=.043+.41*pow(1.-incidence,4.);
-        diffuseColor.a*=.62+.38*max(1.-incidence,opening*band);
+        fresnel=.043+.41*grazing4;
+        diffuseColor.a*=.62+.38*max(grazing,opening*band);
+      #else
+        // Preserve the dark glass reflection while keeping illuminated glyphs
+        // legible through daylight glare, including antialiased stroke edges.
+        float ink=max(outgoingLight.r,max(outgoingLight.g,outgoingLight.b));
+        float lit=smoothstep(.014,.34,ink);
+        outgoingLight*=1.+.22*lit*(1.-ink)*screenSky.b;
+        fresnel*=1.-.54*lit;
       #endif
       outgoingLight=mix(outgoingLight,sheen,fresnel);
       #include <opaque_fragment>`)
@@ -5444,7 +7093,7 @@ function cabinLight(root,open){
   return {
     displays(panel,hud){
       classicSwitch=!!(panel.lightToggle||panel.lightPull)
-      const maps=new Set([panel,panel.slim,panel.console,panel.passenger,panel.lower,panel.tires,panel.wheel,hud].filter(Boolean).map(surface=>surface.map))
+      const maps=new Set([panel,panel.slim,panel.console,panel.stopwatch,panel.dials,panel.passenger,panel.lower,panel.tires,panel.wheel,hud].filter(Boolean).map(surface=>surface.map))
       for(const strip of ['shift-lights','marshal-lights','corner-alerts','mechanical-warnings']){
         const lamps=root.getObjectByName(strip)
         if(lamps)diffuseLED(lamps)
@@ -5458,25 +7107,35 @@ function cabinLight(root,open){
           offset.multiply(node.parent.matrix).multiply(node.matrix)
           const ports=Array.from({length:3},()=>new T.Vector4(0,0,0,0))
           const layout=wheel.userData.spokePorts
-          const shape=new T.Vector4(radius,rimThickness(1,1,slim),wheel.userData.hubRadius??0.049,0.018).multiplyScalar(scale)
+          const shape=new T.Vector4(radius,rimThickness(1,1,slim),wheel.userData.hubRadius??0.049,layout?.halfWidth??0.018).multiplyScalar(scale)
+          const cover=new T.Vector2(layout?.gripStart??0,layout?.lowerWidth??0.018).multiplyScalar(scale)
           if(layout?.slot){
             const [start,end,radius]=layout.slot
             ports[0].set(start,end,radius,radius).multiplyScalar(scale)
           }
           layout?.holes?.forEach(([distance,radius],index)=>ports[index].set(distance,distance,radius,layout.switches?0:radius).multiplyScalar(scale))
-          reflectionProfile={offset:{value:offset},shape:{value:shape},ports:{value:ports}}
+          reflectionProfile={offset:{value:offset},shape:{value:shape},ports:{value:ports},cover:{value:cover}}
           node.material.defines={DIAL_COVER:1}
           if(layout)node.material.defines.SPOKE_PORTS=1
-          node.material.onBeforeCompile=displayCover
+          if(native)node.material.webgpuInstrument={kind:'crystal',data:{source,skyLight,cabinBasis,wheelAxis,reflectionProfile,hasPorts:!!layout}}
+          else node.material.onBeforeCompile=displayCover
         }
-        if(panel.dialMap&&node.material?.map===panel.dialMap)dials=compoundDialLight(panel.mclarenDials,node.material)
+        if(panel.dialMap&&node.material?.map===panel.dialMap){
+          dialRadius=panel.roadDials?.[0].radius
+          dials=panel.roadDials?mechanicalLight(panel.roadDials,node.material,panel.needlePaint,native,true):compoundDialLight(panel.mclarenDials,node.material,native)
+          return
+        }
         if(!node.material?.isMeshBasicMaterial||!maps.has(node.material.map))return
         if(panel.gauges&&node.material.map===panel.map){
-          dials=mechanicalLight(panel.gauges,node.material,panel.needlePaint)
+          dialRadius=panel.gauges[0].radius
+          dials=mechanicalLight(panel.gauges,node.material,panel.needlePaint,native)
           return
         }
         instrumentMaterials.add(node.material)
-        if(node.material.map!==hud?.map&&!node.material.userData.behindCrystal)node.material.onBeforeCompile=displayCover
+        if(node.material.map!==hud?.map&&!node.material.userData.behindCrystal){
+          if(native)node.material.webgpuInstrument={kind:'display',data:{source,skyLight,cabinBasis}}
+          else node.material.onBeforeCompile=displayCover
+        }
       })
     },
     glow(){
@@ -5494,12 +7153,32 @@ function cabinLight(root,open){
       return output
     },
     orient(scene,vehicle){
+      if(vehicle.quaternion)inverse.copy(vehicle.quaternion).invert()
+      else inverse.identity()
+      field=sampleField(scene,vehicle,inverse)
+      trackSun=field.sun
       const offset=scene.userData.sunOffset
-      if(offset)ray.copy(offset).normalize().applyQuaternion(inverse.copy(vehicle.quaternion).invert())
+      if(offset)ray.copy(offset).normalize().applyQuaternion(inverse)
       else ray.set(-1.4,3,0.56).normalize()
-      if(root.parent?.isScene)root.parent.environmentRotation.y=-Math.atan2(ray.z,ray.x)
+      if(root.parent?.isScene){
+        const rotation=root.parent.environmentRotation,pose=vehicle.rotation
+        // Three negates the Euler components when sampling the environment.
+        // Map each cabin ray through the vehicle pose, then into the track sky.
+        if(offset&&pose?.order==='YXZ'){
+          const yaw=pose.y-scene.environmentRotation.y
+          if(root.quaternion.w===1)rotation.set(-pose.x,-yaw,-pose.z,'YXZ')
+          else{
+            // Direct lights move with the cabin. Undo its motion in the
+            // environment lookup so reflections follow the same light.
+            skyPose.setFromEuler(skyAngles.set(pose.x,yaw,pose.z))
+            skyPose.multiply(inverse.copy(root.quaternion).invert())
+            skyAngles.setFromQuaternion(skyPose)
+            rotation.set(-skyAngles.x,-skyAngles.y,-skyAngles.z,'YXZ')
+          }
+        }else rotation.set(0,-Math.atan2(ray.z,ray.x),0,'YXZ')
+      }
     },
-    update(sim,rainMaterial,base,cover){
+    update(sim,rainMaterial,base,cover,bonnet){
       const track=sim.path?.track,wet=sim.settings.wet
       const tunnel=track?.id==='MC'?cover:0
       const shade=tunnel||cover**4*0.64,delta=sim.clock-prior
@@ -5513,29 +7192,93 @@ function cabinLight(root,open){
       else adaptation+=(tunnel-adaptation)*(1-Math.exp(-delta*(tunnel>adaptation?2.1:5.4)))
       prior=sim.clock;reset=sim.resetSerial;player=sim.player
       path=sim.path;priorWet=wet;priorTunnel=tunnel
-      const exposure=1+0.29*adaptation,diffuse=wet?0.84:0.68
+      const cloud=field?.transmission??1,fill=field?.sky
+      const skyGain=fill?.visible===false?0:(fill?.intensity??(wet?1.51:1.16))/(wet?1.51:1.16)
+      const exposure=1+.29*adaptation+.064*(1-cloud)*(1-shade)
+      const diffuse=(wet?.89:.74)*skyGain*(open?1.16:1)
       const front=1-T.MathUtils.smoothstep(ray.z,-0.33,0.78)
-      const direct=(open?1.95:0.64+0.92*front)*(wet?0.29:1)
-      sky.intensity=(diffuse*(1-shade)+0.34*shade)*exposure
-      sun.position.copy(ray).lerp(ceiling,tunnel)
-      sun.color.copy(wet?overcast:daylight).lerp(strip,tunnel)
-      sun.intensity=(direct*(1-shade)+0.39*tunnel)*exposure
-      if(base){
-        base.tint.color.copy(sun.color)
-        base.tint.opacity=(0.021+0.054*front)*(wet?0.57:1)*(1-0.92*shade)
+      const visibleSun=exposureAt?.(ray,null,.14)??1
+      const atWheel=exposureAt?.(ray,column,.25)??visibleSun
+      const aperture=.42*visibleSun+.58*atWheel
+      const fullSun=wet?.41:2.78
+      // The world has already attenuated its sun for passing clouds.
+      const incident=trackSun?.visible===false?0:(trackSun?.intensity??fullSun*cloud)
+      const strength=incident/fullSun
+      // Diffuse light follows the sky and road on each circuit. Warmer
+      // reflected daylight stays below the instrument rail, while the sky
+      // lobe moves toward the exposed side glass as the car changes heading.
+      dayAmbient.copy(upperSky).lerp(fill?.color??upperSky,open?.72:.54)
+      sky.color.copy(dayAmbient).lerp(strip,.72*tunnel)
+      sky.groundColor.copy(lowerSky).lerp(fill?.groundColor??lowerSky,open?.74:.32).lerp(warm,.17*tunnel)
+      if(field)sky.position.copy(field.skyAxis)
+      else sky.position.set(0,1,0)
+      const windowLight=(open?.06:.29)*strength*(1-shade)
+      sky.position.x+=ray.x*windowLight
+      sky.position.z+=open?0:.22
+      applyCabinIrradiance(sky,dayAmbient,field?.irradiance,open,shade,diffuse)
+      const fixtures=field?.fixtures??0
+      if(field?.flux)localBounce.copy(field.spill).multiplyScalar(1.08+.62*shade)
+      else localBounce.setScalar(0)
+      sky.color.add(localBounce)
+      sky.groundColor.add(scatter(.17))
+      if(field?.flux)sky.position.addScaledVector(field.direction,1.45)
+      sky.position.normalize()
+      sky.intensity=(diffuse*(1-shade)+.34*shade)*exposure
+      // Reuse the single directional source for the tunnel ceiling. Pooled
+      // lamps retain their true lateral separation and the longitudinal fade
+      // between mounts without creating a new program for each light count.
+      const practical=1-Math.exp(-5*fixtures)
+      tunnelAxis.copy(ceiling)
+      if(fixtures)tunnelAxis.lerp(field.fixtureAxis,.88*practical).normalize()
+      sun.position.copy(ray).lerp(tunnelAxis,tunnel).normalize()
+      sun.color.copy(trackSun?.color??(wet?overcast:daylight)).lerp(strip,tunnel)
+      if(fixtures)sun.color.lerp(field.fixtureTint,tunnel*practical)
+      const direct=(open?2.1:(.71+1.01*front)*(.53+.47*aperture))*(wet?.29:1)*strength
+      const ceilingLight=(.39-.14*practical+.69*fixtures/(1+fixtures))*tunnel
+      // A weather deck and an actual deck triangle describe the same roof.
+      // Bound direct sunlight by the darker visibility, leaving the tunnel
+      // fixture pool and cloud-dimmed sun at their measured exposure.
+      const outdoor=Math.min(1-shade,field?.irradiance?.visibility??1)
+      const cabinDirect=direct*outdoor+ceilingLight
+      sun.intensity=cabinDirect*exposure
+      if(bonnet){
+        // The cabin sun is dimmed when it shines through the rear window.
+        // The bonnet and halo are outdoors. Restore the track's incident
+        // intensity while retaining shelter, tunnel lighting and adaptation.
+        const outside=incident*outdoor+ceilingLight
+        bonnet.sunGain.value=cabinDirect>0?outside/cabinDirect:1
       }
-      for(const surface of instrumentMaterials)surface.color.setScalar(1-0.28*adaptation)
+      if(base){
+        base.tint.color.copy(sun.color).add(scatter(.32))
+        vents.x=base.tint.webgpuCockpit.bounds.x
+        const throughGlass=exposureAt?.(ray,vents,.31)??1
+        base.tint.opacity=(.021*skyGain*(1-.92*shade)+.054*front*throughGlass*strength*outdoor)*(wet?.57:1)
+      }
+      const displayLevel=(1-.28*adaptation)*(1-.065*shade*(1-tunnel))*(.95+.05*cloud)
+      for(const surface of instrumentMaterials)surface.color.setScalar(displayLevel)
       if(wheel)wheelAxis.value.set(Math.cos(wheel.rotation.z),Math.sin(wheel.rotation.z))
-      dials?.(ray,wet,shade,adaptation,illumination)
       root.updateWorldMatrix(true,false)
       cabinBasis.value.setFromMatrix4(root.matrixWorld)
-      source.value.set(ray.x,ray.y,ray.z,(open?5.8:2.6)*(wet?0.07:1)*(1-shade))
-      skyLight.value.setRGB(.58,.77,1).lerp(warm,tunnel).multiplyScalar((open?1.15:.84)*(wet?0.72:1)*(1-0.88*shade))
-      rainMaterial.uniforms.reflectionTint.value.copy(reflected).lerp(warm,tunnel).multiplyScalar(1-0.26*shade)
+      if(dials){
+        // The lens receives glare over the full panel. The short needle
+        // casts its shadow only over one dial, using its real face radius.
+        // Standalone instrument previews supply only a direction for the
+        // reference light, independent of the vehicle's exterior roof.
+        const local=!trackSun?1:dialRadius&&exposureAt?exposureAt(ray,null,dialRadius):visibleSun
+        const visibility=shade<1?outdoor/(1-shade):0
+        dials(ray,wet,shade,adaptation,illumination,local*strength*visibility)
+      }
+      const solarGlare=(open?5.8:2.6)*(wet?.07:1)*outdoor*(.08+.92*visibleSun)*strength
+      const stripGlare=(open?1.6:.85)*practical*tunnel
+      source.value.set(sun.position.x,sun.position.y,sun.position.z,solarGlare+stripGlare)
+      skyLight.value.setRGB(.58,.77,1).lerp(dayAmbient,.43).lerp(warm,tunnel)
+        .multiplyScalar((open?1.15:.84)*(wet?.72:1)*(1-.88*shade)*skyGain).add(scatter(.29))
+      rainMaterial.uniforms.reflectionTint.value.copy(reflected).lerp(dayAmbient,.19).lerp(warm,tunnel)
+        .multiplyScalar(1-.26*shade).add(scatter(.38))
       rainMaterial.uniforms.lightDirection.value.copy(sun.position).normalize()
-      rainMaterial.uniforms.glintStrength.value=(0.22+0.76*front)*(1-0.86*shade)
-      rainMaterial.uniforms.skyStrength.value=1-0.74*shade
-      if(root.parent?.isScene)root.parent.environmentIntensity=(wet?0.69:0.93)*(1-0.77*shade)*exposure
+      rainMaterial.uniforms.glintStrength.value=(.22+.76*front)*strength*(1-.86*shade)+.19*(field?.flux??0)
+      rainMaterial.uniforms.skyStrength.value=(1-.74*shade)*skyGain
+      if(root.parent?.isScene)root.parent.environmentIntensity=(wet?.69:.93)*(1-.77*shade)*exposure*(.83+.17*cloud)
       return illuminate
     }
   }
@@ -5618,15 +7361,26 @@ function anchorReadout(screen,side){
 }
 
 function marshalDisplay(root,side){
-  const signals={yellow:['黄旗','#ffda35'],doubleYellow:['双黄旗','#ffd309'],blue:['蓝旗','#348bff'],green:['绿旗','#5dea83'],chequered:['完赛','#eceff1'],
+  const signals={yellow:['黄旗','#ffda35'],fullCourse:['全场黄旗','#ffda35'],doubleYellow:['双黄旗','#ffd309'],blue:['蓝旗','#348bff'],green:['绿旗','#5dea83'],chequered:['完赛','#eceff1'],
     nextSlow:['NEXT SLOW','#ffda35'],slow80:['SLOW 80','#ff952c']}
   let screen,previous='',lastRange=null,lastExcess=false
+  function prepare(){
+    if(screen)return screen
+    const map=texture(384,128,()=>{})
+    const face=new T.MeshBasicMaterial({map,transparent:true,depthTest:false,depthWrite:false,toneMapped:false})
+    screen=add(root,new T.PlaneGeometry(0.105,0.035),face,side*0.306,-0.039,-0.912)
+    screen.name='marshal-display';screen.renderOrder=9
+    screen.visible=false
+    anchorReadout(screen,side)
+    return screen
+  }
   return {
+    prepare,
     get signal(){return previous},
     get excess(){return lastExcess},
     update(sim){
-      const flag=sim.trackSignal
-      const signal=Object.hasOwn(signals,flag)&&(!sim.finished||flag==='chequered')?flag:''
+      const flag=sim.trackSignal==='chequered'?'chequered':displayedTrackSignal(sim)
+      const signal=Object.hasOwn(signals,flag)?flag:''
       const distance=signal==='nextSlow'?sim.slowZoneDistance?.(sim.progress):null
       const range=Number.isFinite(distance)&&distance>0?Math.ceil(distance/10)*10:null
       const excess=signal==='slow80'&&Math.abs(sim.speed)*3.6>80
@@ -5636,14 +7390,7 @@ function marshalDisplay(root,side){
         if(screen)screen.visible=false
         return
       }
-      if(!screen){
-        const map=texture(384,128,()=>{})
-        const face=new T.MeshBasicMaterial({map,transparent:true,depthTest:false,depthWrite:false,toneMapped:false})
-        screen=add(root,new T.PlaneGeometry(0.105,0.035),face,side*0.306,-0.039,-0.912)
-        screen.name='marshal-display';screen.renderOrder=9
-        anchorReadout(screen,side)
-      }
-      const [word,tint]=signals[signal],map=screen.material.map,ctx=map.image.getContext('2d')
+      const [word,tint]=signals[signal],map=prepare().material.map,ctx=map.image.getContext('2d')
       ctx.clearRect(0,0,384,128);ctx.fillStyle='#061017ee';ctx.fillRect(0,0,384,128)
       screen.scale.x=signal==='nextSlow'||signal==='slow80'?1.23:1
       if(signal==='nextSlow'||signal==='slow80'){
@@ -5681,7 +7428,7 @@ function marshalDisplay(root,side){
         }
       }
       ctx.fillStyle='#f6f9fb';ctx.textAlign='center';ctx.textBaseline='middle';ctx.font='bold 63px Microsoft YaHei, sans-serif'
-      ctx.fillText(word,251,66)
+      ctx.fillText(word,251,66,242)
       screen.visible=true;map.needsUpdate=true
     },
     illuminate(output){if(screen?.visible)screen.material.color.setScalar(output)},
@@ -5751,8 +7498,10 @@ function driverMovement(root,competition,eyeOffset,motion,depth){
   }
 }
 
-export function cockpit(car,bonnet){
+export function cockpit(car,bonnet,renderer){
+  const native=renderer?.isWebGPURenderer===true
   const root=new T.Group(),wheel=new T.Group(),cluster=new T.Group()
+  let wheelPalette
   const eyeOffset=roadEye(car.id),centerline=-eyeOffset
   const formula=car.type==='F',mp44=car.id===3,lotus=car.id===5,vintage=mp44||lotus,gt3=car.id===33,sport='FGP'.includes(car.type)
   const glassShape=formula?null:windscreenShape(bonnet?.screenSample),pane=cabinWindscreen(root,glassShape)
@@ -5765,7 +7514,9 @@ export function cockpit(car,bonnet){
     return {along,across,height,normal:{forward:ahead/length,right:right/length,up:up/length}}
   }))
   const laFerrari=car.id===28,italia=car.id===34||laFerrari,gtTouring=car.id===60,gtStandard=car.id===61,flatSix=gt3||gtTouring||gtStandard
-  const lighting=cabinLight(root,formula)
+  const openCabin=formula||!!bonnet?.openTop
+  const exposureAt=openCabin?null:dashboardExposure(car,roofPoints,root,cluster)
+  const lighting=cabinLight(root,openCabin,renderer,exposureAt,new T.Vector3(eyeOffset,eyeHeight(car)-.16,eyeDepth(car)-.42))
   const ultra=car.id===47,chiron=car.id===27,f1=car.id===31,mx5=car.id===39,nsx=car.id===38,spyder=car.id===29,electric=!car.cyl
   const ep9=car.id===50,nevera=car.id===32,quad=ep9||nevera,taycan=car.id===48,ioniq=car.id===51
   const valkyrie=car.id===23,one=car.id===24,senna=car.id===25,jesko=car.id===26,yoke=valkyrie||one||ep9,hyper=yoke||senna||jesko
@@ -5802,6 +7553,13 @@ export function cockpit(car,bonnet){
   const lining=gt3||gtStandard||mp44||f1?brushedFabric():leather
   if(lining!==leather)panel.suede=lining.map
   const thread=basic(gt3||nsx||civic||gti?0xf23228:gtTouring?0x26282b:gtStandard?0xabaeb0:chiron?0x80bff8:car.color),red=metal(0xd71d17,0.1,0.42),yellow=basic(0xffc622)
+  const trim992=flatSix?{lining,rubber,thread,anodized,black,alloy,red,amber:metal(0xd5a451,.57,.3)}:null
+  const accentHide=huayra||chiron||laFerrari?leather.clone():null
+  if(accentHide){
+    accentHide.color.setHex(huayra?0x8b2436:chiron?0xb36b3e:0xb71c15)
+    accentHide.roughness=huayra?.67:.59
+    thread.color.setHex(huayra?0xa63841:chiron?0xdf9868:0xff4027)
+  }
   if(f1){
     lining.color.setHex(0x916c4e);lining.sheenColor.setHex(0xc6ae8e)
     thread.color.setHex(0xab7b52)
@@ -5812,25 +7570,48 @@ export function cockpit(car,bonnet){
     anodized.map=brushedAluminum();anodized.bumpMap=anodized.map;anodized.bumpScale=0.00035
     anodized.metalness=0.82;anodized.roughness=0.42
   }
-  const letters=new Map()
-  function inscription(parent,word,east,up,south,width,height,tint='#ebedf2',background='#15161b'){
-    const key=[word,tint,background].join('|')
-    if(!letters.has(key)){
-      const map=texture(192,64,ctx=>{
-        ctx.fillStyle=background;ctx.fillRect(0,0,192,64);ctx.fillStyle=tint;ctx.font='bold 45px Arial'
-        ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(word,96,33,179)
-      })
-      letters.set(key,new T.MeshBasicMaterial({map,toneMapped:false}))
-    }
-    return add(parent,new T.PlaneGeometry(width,height),letters.get(key),east,up,south)
+  const letters=new Map(),legends=new Map()
+  const print=new T.MeshBasicMaterial({toneMapped:false})
+  const tileWidth=224,tileHeight=80,marginX=16,marginY=8
+  function drawLegend(ctx,word,tint,background,x,y){
+    ctx.fillStyle=background;ctx.fillRect(x-marginX,y-marginY,tileWidth,tileHeight)
+    ctx.fillStyle=tint;ctx.font='bold 45px Arial'
+    ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(word,x+96,y+33,179)
   }
-  const pad=(parent,mat,east,up,south,width,height,depth,bevel=0.003)=>add(parent,new RoundedBoxGeometry(width,height,depth,2,bevel),mat,east,up,south)
+  function finishLegends(){
+    if(!legends.size)return
+    const width=tileWidth,height=legends.size*tileHeight
+    print.map=texture(width,height,ctx=>{
+      for(const {word,tint,background,x,y} of legends.values())drawLegend(ctx,word,tint,background,x,height-y-64)
+    })
+    print.map.repeat.set(1/width,1/height)
+    letters.set('cabin-legends',print);legends.clear()
+  }
+  function inscription(parent,word,east,up,south,width,height,tint='#ebedf2',background='#15161b',segments=1){
+    const key=[word,tint,background].join('|')
+    const face=new T.PlaneGeometry(width,height,segments,Math.max(1,segments/2))
+    if(background===null){
+      if(!letters.has(key)){
+        const map=texture(192,64,ctx=>drawLegend(ctx,word,tint,'transparent',0,0))
+        letters.set(key,new T.MeshBasicMaterial({map,toneMapped:false,transparent:true}))
+      }
+      return add(parent,face,letters.get(key),east,up,south)
+    }
+    if(!legends.has(key)){
+      const x=marginX,y=legends.size*tileHeight+marginY
+      legends.set(key,{word,tint,background,x,y})
+    }
+    const {x,y}=legends.get(key),uv=face.attributes.uv
+    for(let i=0;i<uv.count;i++)uv.setXY(i,x+uv.getX(i)*192,y+uv.getY(i)*64)
+    return add(parent,face,print,east,up,south)
+  }
+  const pad=(parent,mat,east,up,south,width,height,depth,bevel=0.003)=>add(parent,roundedPad(width,height,depth,2,bevel),mat,east,up,south)
   function tube(parent,mat,points,radius){
     const curve=new T.CatmullRomCurve3(points.map(point=>new T.Vector3(...point)))
-    add(parent,new T.TubeGeometry(curve,Math.max(10,points.length*6),radius,10,false),mat)
+    return add(parent,new T.TubeGeometry(curve,Math.max(10,points.length*6),radius,10,false),mat)
   }
-  function disc(parent,mat,east,up,south,radius,depth){
-    const mesh=add(parent,new T.CylinderGeometry(radius,radius,depth,42),mat,east,up,south)
+  function disc(parent,mat,east,up,south,radius,depth,segments=42){
+    const mesh=add(parent,discGeometry(radius,depth,segments),mat,east,up,south)
     mesh.rotation.x=Math.PI/2;return mesh
   }
   function dashSwitch(parent,control,east,up,south,length,tip){
@@ -5840,7 +7621,7 @@ export function cockpit(car,bonnet){
     add(stalk,new T.SphereGeometry(length>0.021?0.005:0.0034,12,8),tip,0,0,length)
     batch(stalk)
   }
-  function mclarenStalks(){
+  function columnStalks(fluted=false){
     const legend=texture(384,96,context=>{
       context.strokeStyle='#e2e2db';context.lineWidth=5;context.lineJoin='round';context.lineCap='round'
       context.beginPath();context.moveTo(48,26);context.lineTo(48,70);context.bezierCurveTo(95,70,95,26,48,26)
@@ -5859,10 +7640,53 @@ export function cockpit(car,bonnet){
       context.stroke()
     })
     const symbols=new T.MeshBasicMaterial({map:legend,transparent:true,depthWrite:false,toneMapped:false})
-    letters.set('mclaren-stalks',symbols)
+    letters.set('column-stalks',symbols)
+    if(fluted){
+      // Fixed column behind the moving PDK paddles. The relieved lip stays
+      // below the LCD speed window, even in the normal seated position.
+      const lip=[[.042,-.103],[.049,-.095],[.049,-.084],[.043,-.079],[.042,-.071],[.043,-.063],[.041,-.05],[.035,-.044],[.032,-.042],[.029,-.014]]
+      // Flatten only the crown of the shroud. Its lower half still clears
+      // the steering shaft. The metal ring follows the same section.
+      function relieve(shape,depth){
+        const {position}=shape.attributes
+        for(let i=0;i<position.count;i++){
+          const y=position.getY(i)
+          if(y>0)position.setY(i,y*(.69+2.95*(position.getZ(i)+depth+.508)))
+        }
+        shape.computeVertexNormals()
+        return shape
+      }
+      const shroud=new T.LatheGeometry(lip.map(([r,z])=>new T.Vector2(r,z)),40).rotateX(Math.PI/2)
+      add(root,relieve(shroud,-.447),black,0,-.207,-.447)
+      add(root,relieve(new T.TorusGeometry(.0418,.0014,6,44),-.508),anodized,0,-.207,-.508)
+    }
     for(const side of [-1,1]){
       const stalk=new T.Group();root.add(stalk)
       stalk.name=side<0?'indicator-stalk':'wiper-stalk';stalk.position.set(side*0.036,-0.211,-0.506)
+      if(fluted){
+        stalk.position.set(side*.034,-.205,-.519)
+        const stem=[[0,0,0],[.03*side,.0005,.0004],[.054*side,.007,.003],[.075*side,.01,.008]]
+        add(stalk,new T.TubeGeometry(new T.CatmullRomCurve3(stem.map(p=>new T.Vector3(...p))),12,.0066,8),black)
+        const segments=[[.0069,.044],[.0096,.055],[.0096,.06],[.0114,.066],[.0116,.101],[.0109,.102],[.0115,.105],[.0117,.125],[.0111,.13],[.0076,.132],[0,.132]]
+        const grip=new T.LatheGeometry(segments.map(([r,x])=>new T.Vector2(r,x)),20)
+        const basis=add(stalk,grip,rubber,0,.009,.006)
+        basis.rotation.z=-side*Math.PI/2
+        for(const x of [.06,.103,.126])add(stalk,new T.TorusGeometry(.01145,.00066,5,20),black,side*x,.009,.006).rotation.y=Math.PI/2
+        for(let mark=-4;mark<=4;mark++){
+          const angle=mark*.32
+          add(stalk,new T.BoxGeometry(.015,.0008,.00086),black,side*.115,.009+.01168*Math.sin(angle),.006+.01168*Math.cos(angle)).rotation.x=-angle
+        }
+        const legend=new T.CylinderGeometry(.01186,.01186,.036,10,1,true,-.52,1.32),uv=legend.attributes.uv
+        for(let vertex=0;vertex<uv.count;vertex++)uv.setXY(vertex,(Number(side>0)+1-uv.getY(vertex))/2,uv.getX(vertex))
+        add(stalk,legend,symbols,side*.084,.009,.006).rotation.z=Math.PI/2
+        if(side>0){batch(stalk);panel.wiperStalk=stalk}
+        else{
+          stalk.updateMatrix()
+          for(const part of [...stalk.children]){part.applyMatrix4(stalk.matrix);root.add(part)}
+          root.remove(stalk)
+        }
+        continue
+      }
       tube(stalk,rubber,[[0,0,0],[side*0.023,0.004,0],[side*0.056,0.004,0.005]],0.0061)
       for(const [east,length,radius,material] of [[0.042,0.018,0.009,black],[0.066,0.034,0.011,rubber],[0.084,0.003,0.0115,anodized],[0.103,0.034,0.012,rubber],[0.12,0.003,0.011,black]]){
         add(stalk,new T.CylinderGeometry(radius,radius,length,24),material,side*east,0.004,0.005).rotation.z=Math.PI/2
@@ -5874,7 +7698,17 @@ export function cockpit(car,bonnet){
       if(side>0)panel.wiperStalk=stalk
     }
   }
-  const pillarPath=(side,shift)=>[[0.74*side+shift*1.19,-0.266,-0.632],[0.64*side+shift*1.11,0.009,-0.552],[0.513*side+shift*1.034,0.284,-0.471],[0.457*side+shift*0.86,0.402,-0.438]]
+  const fittedPillars=driverEyes[car.id]?.interior&&glassShape
+  const pillarPath=(side,shift)=>{
+    if(!fittedPillars)return [[0.74*side+shift*1.19,-0.266,-0.632],[0.64*side+shift*1.11,0.009,-0.552],[0.513*side+shift*1.034,0.284,-0.471],[0.457*side+shift*0.86,0.402,-0.438]]
+    const path=[]
+    for(const fraction of [0,.17,.35,.54,.72,.87,1]){
+      const [x,y,z]=bonnet.screenSample(side,fraction)
+      const depth=z< -bonnet.fixed?-bonnet.fixed+(z+bonnet.fixed)*bonnet.forward:z
+      path.push([x-eyeOffset+.013*side,y-eyeHeight(car)-.012,depth-eyeDepth(car)+.016])
+    }
+    return path
+  }
   function cabinTrim(){
     function piping(parent,material,points,radius){
       const curve=new T.CatmullRomCurve3(points.map(point=>new T.Vector3(...point)))
@@ -5888,6 +7722,7 @@ export function cockpit(car,bonnet){
     }
     const lip=across=>-0.554+0.018*(across/0.268)**2
     const profile=[[-0.681,0.003],[-0.582,0],[0,0.001],[0.004,0.007],[0,0.013],[-0.62,0.017],[-0.681,0.015]]
+    if(flatSix)profile.push([-0.681,0.003])
     const shell=new T.PlaneGeometry(1,1,48,profile.length-1)
     const {position,uv}=shell.attributes
     for(let index=0;index<position.count;index++){
@@ -5897,30 +7732,44 @@ export function cockpit(car,bonnet){
       uv.setXY(index,uv.getX(index)*3,uv.getY(index))
     }
     shell.computeVertexNormals();add(root,shell,lining)
-    const edge=Array.from({length:33},(_,index)=>{
-      const across=(index/32-0.5)*0.536
+    const segments=flatSix?48:32
+    const edge=Array.from({length:segments+1},(_,index)=>{
+      const across=(index/segments-0.5)*0.536
       return [across,arch(across)+0.002,lip(across)]
     })
+    if(flatSix){
+      const liner=new T.PlaneGeometry(1,1,segments,2)
+      const {position,uv}=liner.attributes
+      for(let index=0;index<position.count;index++){
+        const across=(uv.getX(index)-.5)*.536,level=uv.getY(index)
+        const height=arch(across)+.004
+        position.setXYZ(index,across,T.MathUtils.lerp(-.245,height,level),-.657+.014*level)
+      }
+      liner.computeVertexNormals()
+      add(root,liner,black).name='instrument-cowl-liner'
+    }
     piping(root,gt3?rubber:range||avant||flatSix?anodized:carbon,edge,0.0032)
     const pull=new T.Group()
     pull.position.set(-0.44,-0.219,-0.455);pull.rotation.y=0.57;pull.updateMatrix()
     const inlay=gt3||urus||ultra||avant?carbon:gtStandard?lining:leather
     pad(pull,inlay,0,0,-0.008,0.17,0.076,0.028,0.012)
     pad(pull,black,0,0,0.006,0.141,0.05,0.009,0.004)
-    const strap=new T.PlaneGeometry(1,1,18,3),points=strap.attributes.position
-    for(let index=0;index<points.count;index++){
-      const along=strap.attributes.uv.getX(index),width=strap.attributes.uv.getY(index)-0.5
-      const bow=Math.sin(along*Math.PI)
-      points.setXYZ(index,(along-0.5)*0.112,width*(gt3?0.019:0.014)+(gt3?-0.007:0.003)*bow,0.011+bow*(gt3?0.028:0.021)+0.002*(1-4*width*width))
+    const strap=flatSix?doorPull992(gt3):new T.PlaneGeometry(1,1,18,3)
+    if(!flatSix){
+      const {position,uv}=strap.attributes
+      for(let i=0;i<position.count;i++){
+        const along=uv.getX(i),width=uv.getY(i)-.5,bow=Math.sin(along*Math.PI)
+        position.setXYZ(i,(along-.5)*.112,width*.014+.003*bow,.011+.021*bow+.002*(1-4*width*width))
+      }
+      strap.computeVertexNormals()
     }
     const grip=gt3?metal(0xd71d17,0,0.93):gtTouring?anodized:range?metal(0xd7b78f,0.77,0.3):alloy
     if(gt3){
       grip.bumpMap=lining.map;grip.bumpScale=0.00048
-      const cords=strap.attributes.uv
-      for(let index=0;index<cords.count;index++)cords.setXY(index,cords.getX(index)*2,cords.getY(index)*0.35)
     }
-    strap.computeVertexNormals();add(pull,strap,grip)
+    add(pull,strap,grip)
     for(const side of [-1,1])pad(pull,gt3?anodized:grip,side*0.058,0,0.014,0.013,0.027,0.011,0.004)
+    if(flatSix)release992(pull,gt3,trim992)
     const switches=suv||avant||ultra?4:gtStandard||gtTouring?2:0
     const switchAt=index=>0.016+(index-1.5)*0.026
     if(switches){
@@ -5948,8 +7797,35 @@ export function cockpit(car,bonnet){
       if(detail){detail.visible=visible;return}
       if(!visible)return
       detail=new T.Group();detail.name='cabin-trim-detail';root.add(detail)
+      if(gt3||gtTouring){
+        const seat=gt3BucketSeat({rs:gt3,carbon,lining,strap:gt3?thread:anodized,hardware:alloy})
+        detail.add(seat)
+        if(gt3)detail.add(gt3FireBottle({red,hardware:alloy,black,lettering:thread}))
+      }
       const stitch=range?alloy:ultra?yellow:thread
-      piping(detail,stitch,edge.map(([east,up,south])=>[east,up+0.007,south+0.0035]),0.00085)
+      if(flatSix){
+        const stitches=[],indices=[],mapping=[]
+        const path=new T.CurvePath()
+        const points=edge.map(point=>new T.Vector3(...point))
+        for(let index=0;index<segments;index++)path.add(new T.LineCurve3(points[index],points[index+1]))
+        const count=Math.round(path.getLength()/.0068)
+        for(let index=0;index<count;index++){
+          const first=stitches.length/3
+          for(const station of [.16,.84]){
+            const ratio=(index+station)/count,point=path.getPoint(ratio)
+            const {x:along,y:slope}=path.getTangent(ratio)
+            for(const offset of [-1,0,1]){
+              stitches.push(point.x-.0007*slope*offset,point.y+.0054+.0007*along*offset,point.z+(offset?.0033:.0046))
+              mapping.push(station,(offset+1)*.5)
+            }
+          }
+          for(const corner of [first,first+1])indices.push(corner,corner+3,corner+1,corner+1,corner+3,corner+4)
+        }
+        const seam=new T.BufferGeometry()
+        seam.setAttribute('position',new T.Float32BufferAttribute(stitches,3));seam.setIndex(indices)
+        seam.setAttribute('uv',new T.Float32BufferAttribute(mapping,2))
+        seam.computeVertexNormals();add(detail,seam,stitch)
+      }else piping(detail,stitch,edge.map(([east,up,south])=>[east,up+0.007,south+0.0035]),0.00085)
       for(let index=0;index<switches;index++){
         const across=switchAt(index)
         for(const side of [-1,1]){
@@ -5969,15 +7845,21 @@ export function cockpit(car,bonnet){
         const seal=pillarPath(side,shift)
         piping(detail,rubber,seal.map(([east,up,south])=>[east+side*radius*0.6,up,south+radius*0.74]),0.003)
         piping(detail,stitch,seal.map(([east,up,south])=>[east-side*radius*0.48,up,south+radius*0.875]),0.00075)
-        const bolt=disc(detail,alloy,0,0,0,0.0028,0.0008)
+        const bolt=disc(detail,alloy,0,0,0,0.0028,0.0008,flatSix?18:42)
         bolt.position.set(side*0.058,0,0.0196);bolt.applyMatrix4(pull.matrix)
+        if(flatSix){
+          disc(detail,rubber,side*.058,0,.02004,.00143,.00021,6).applyMatrix4(pull.matrix)
+          continue
+        }
         const seam=Array.from({length:13},(_,index)=>{
           const along=index/12,bow=Math.sin(along*Math.PI)
-          return new T.Vector3((along-0.5)*0.112,side*(gt3?0.008:0.006)+(gt3?-0.007:0.003)*bow,0.0118+bow*(gt3?0.028:0.021)).applyMatrix4(pull.matrix).toArray()
+          return new T.Vector3((along-0.5)*0.112,side*.006+.003*bow,.0118+bow*.021).applyMatrix4(pull.matrix).toArray()
         })
-        piping(detail,gt3?thread:anodized,seam,0.00075)
+        piping(detail,anodized,seam,0.00075)
       }
-      batch(detail)
+      if(flatSix)add(detail,pullEdges992(gt3),gt3?thread:anodized).applyMatrix4(pull.matrix)
+      // The trim budget uses the expanded triangle count.
+      batch(detail,false)
     }
   }
   function pointer(name,east,length,tint,up=0){
@@ -5995,13 +7877,15 @@ export function cockpit(car,bonnet){
   const dialStart=spyder?0.735:car.id===59?0.74:0.75
   const dialAngle=fraction=>-Math.PI*(dialStart+(3-2*dialStart)*T.MathUtils.clamp(fraction,0,1))
   const endurance=prototype?prototypeBody(car):null
-  const mirror=rearView(root,formula||hyper?carbon:rubber,black,formula,mirrorSide,car.color,valkyrie,f1,car,endurance,bonnet?.mirrors)
+  const mirror=rearView(root,formula||hyper?carbon:rubber,black,formula,mirrorSide,car.color,valkyrie,f1,car,endurance,bonnet?.mirrors,native,radianceFormat(renderer))
   const wipers=[],paddles=[],frontWheels=[]
   let innerGlass
   const paddleEdge=range?basic(0xdcbc92):null
   function paddleBlade(paddle,material,side,height,width,length,gauge,lean){
     paddle.userData.blade={height,width,length,gauge,lean}
-    const geometry=new RoundedBoxGeometry(width,length,gauge,5,Math.min(gauge*0.4,width*0.17))
+    const bracket=flatSix||racer||grandPrix
+    const bevel=Math.min(gauge*0.4,width*0.17)
+    const geometry=bracket?new T.BoxGeometry(width,length,gauge,10,22,4):new RoundedBoxGeometry(width,length,gauge,5,bevel)
     const {position}=geometry.attributes
     const shape=(east,up,depth)=>{
       const station=2*up/length,across=2*east/width
@@ -6009,20 +7893,46 @@ export function cockpit(car,bonnet){
       const edge=side*paddleOffset(station,lean,up)
       return [east*neck+edge,height+up,depth+0.0028*across**2-0.0021*station**2]
     }
-    for(let index=0;index<position.count;index++)position.setXYZ(index,...shape(position.getX(index),position.getY(index),position.getZ(index)))
+    const core=new T.Vector3(width/2-bevel,length/2-bevel,gauge/2-bevel)
+    const low=core.clone().negate(),surface=new T.Vector3(),nearest=new T.Vector3()
+    for(let index=0;index<position.count;index++){
+      surface.fromBufferAttribute(position,index)
+      if(bracket){
+        nearest.copy(surface).clamp(low,core)
+        surface.sub(nearest).setLength(bevel).add(nearest)
+      }
+      position.setXYZ(index,...shape(surface.x,surface.y,surface.z))
+    }
     geometry.computeVertexNormals();add(paddle,geometry,material)
-    const hinge=add(paddle,new T.CylinderGeometry(0.0054,0.0054,width*0.87,20),anodized,0,0,-gauge*0.55)
+    const pinDepth=bracket?0:-gauge*0.55,pinLength=bracket?.054:width*.87
+    const hinge=add(paddle,new T.CylinderGeometry(0.0054,0.0054,pinLength,20),anodized,0,0,pinDepth)
     hinge.rotation.z=Math.PI/2
     for(const direction of [-1,1]){
-      const cap=add(paddle,new T.CylinderGeometry(0.0033,0.0033,0.001,12),alloy,width*0.44*direction,0,-gauge*0.55)
+      const cap=add(paddle,new T.CylinderGeometry(0.0033,0.0033,0.001,12),alloy,(bracket?.0274:width*.44)*direction,0,pinDepth)
       cap.rotation.z=Math.PI/2
+      if(bracket){
+        const {x:east,y:up,z:depth}=paddle.position
+        const lug=add(wheel,roundedPad(.004,.017,.027,1,.002),anodized,east+direction*.0245,up+.0045,depth+.009)
+        lug.rotation.x=.28
+      }
+    }
+    if(bracket&&!flatSix){
+      const {x:east,y:up,z:depth}=paddle.position
+      add(wheel,roundedPad(.061,.017,.009,1,.003),anodized,east-side*.002,up+.002,depth+.022)
     }
     for(let band=0;band<6;band++){
       const level=length*(-0.19+band*0.046)
-      tube(paddle,anodized,[-0.31,0,0.31].map(offset=>shape(width*offset,level,gauge/2+0.0005)),0.00059)
+      const ridge=[-0.31,0,0.31].map(offset=>shape(width*offset,level,gauge/2+0.0005))
+      if(bracket)add(paddle,new T.TubeGeometry(new T.CatmullRomCurve3(ridge.map(point=>new T.Vector3(...point))),8,.00059,6),anodized)
+      else tube(paddle,anodized,ridge,0.00059)
     }
     const marking=shape(0,length*0.308,gauge/2+0.0017)
-    inscription(paddle,side<0?'−':'+',...marking,width*0.69,0.015)
+    const label=inscription(paddle,side<0?'−':'+',...marking,width*0.69,0.015,undefined,undefined,bracket?8:1)
+    if(bracket){
+      label.position.set(0,0,0)
+      const points=label.geometry.attributes.position
+      for(let index=0;index<points.count;index++)points.setXYZ(index,...shape(points.getX(index),length*.308+points.getY(index),gauge*.5+.00021))
+    }
   }
   function wiper(east,up,south,length,{direction,startAngle,angleSpan}){
     const arm=new T.Group(),angle=-startAngle
@@ -6037,13 +7947,22 @@ export function cockpit(car,bonnet){
       return [-reach+length*station*0.5,0.011,0.004+0.004*(1-station*station)]
     })
     tube(arm,black,blade,0.0033)
-    tube(arm,rubber,blade.map(([across,,depth])=>[across,contact,sloped?0.0036:depth-0.003]),rubberRadius)
+    const lip=0.005
+    const profile=[
+      [contact-0.0004,lip],[contact+0.0004,lip],[contact+rubberRadius,lip-0.0017],
+      [0.0099,lip-0.0017],[0.0099,lip-0.0001],[0.0124,lip-0.0001],
+      [0.0124,lip-0.0028],[contact-rubberRadius,lip-0.0028]
+    ]
+    const section=new T.Shape(profile.map(([height,depth])=>new T.Vector2(-depth,height)))
+    const seal=new T.ExtrudeGeometry(section,{depth:length,steps:blade.length-1,bevelEnabled:false})
+    seal.rotateY(Math.PI/2)
+    add(arm,seal,rubber,-reach-length*0.5,0,0)
     for(const direction of [-1,1]){
       const rail=blade.map(([across,height,depth],index)=>[across,height+direction*0.0038,depth+0.002+0.004*Math.sin(index*Math.PI/14)])
       tube(arm,anodized,rail,0.0011)
-      for(const index of [1,4,10,13]){
+      for(const index of [1,4,7,10,13]){
         const [east,up,south]=rail[index]
-        pad(arm,black,east,up,south,0.012,0.0043,0.006,0.001)
+        pad(arm,black,east,up,(south+blade[index][2])*0.5,0.012,0.0043,south-blade[index][2]+0.003,0.001)
       }
       const bracket=[[-0.356,0.011,0.02],[-0.356+direction*0.082,0.011,0.019],[-0.356+direction*0.128,0.011,0.012]]
       tube(arm,black,bracket,0.0031)
@@ -6064,7 +7983,7 @@ export function cockpit(car,bonnet){
     wiper(pivot,-0.251,-0.966,0.594,layout)
     if(layout.pivots.length>1)wiper(pane===root?0.826:0.613+0.45*Math.abs(eyeOffset),-0.243,-0.976,0.596,layout)
     if(pane!==root)innerGlass=fitWindscreen(pane,root.getObjectsByProperty('name',f1?'twin-mirror-lens':valkyrie?'valkyrie-monitor':'interior-mirror-lens'),wipers)
-    if(prototype||classic||flatSix||bonnet?.cap)panel.bonnet=visibleBonnet(root,car,centerline,black,endurance,bonnet)
+    if(prototype||classic||flatSix||bonnet?.cap)panel.bonnet=visibleBonnet(root,car,centerline,black,endurance,bonnet,native)
     if(prototype){
       const surround=new T.Group();root.add(surround);surround.name='endurance-surround'
       surround.position.x=centerline
@@ -6103,11 +8022,18 @@ export function cockpit(car,bonnet){
       pad(timer,leather,0,-0.058,-0.008,0.116,0.126,0.106,0.038)
       disc(timer,leather,0,0,0,0.048,0.081);disc(timer,alloy,0,0,0.039,0.041,0.007)
       disc(timer,black,0,0,0.043,0.039,0.004)
+      const {visor,shadow,ring,lip,gasket,supports}=chrono992()
+      add(timer,visor,leather);add(timer,shadow,black)
+      add(timer,ring,anodized);add(timer,lip,alloy);add(timer,gasket,black)
+      for(const support of supports)add(timer,support,leather)
+      const reveal=[[.039,.0444],[.03885,.0451],[.037,.0457],[.0361,.04635],[.03565,.04635],[.03558,.0458]]
+      add(timer,new T.LatheGeometry(reveal.map(([r,z])=>new T.Vector2(r,z)),72),anodized).rotation.x=Math.PI/2
       add(timer,new T.CircleGeometry(0.036,72),new T.MeshBasicMaterial({map:panel.stopwatch.map,toneMapped:false}),0,0,0.046)
       const seconds=new T.Group();timer.add(seconds);seconds.name='lap-seconds';seconds.position.z=0.047
       const luminous=basic(0xf6f9fb)
-      pad(seconds,luminous,0,0.012,0,0.0009,0.036,0.0005,0.00024)
+      pad(seconds,luminous,0,0.013,0,0.00082,0.039,0.0005,0.00024)
       pad(seconds,anodized,0,-0.005,0.0001,0.0026,0.005,0.0007,0.0003)
+      add(seconds,new T.BoxGeometry(.00158,.004,.00036),luminous,0,.0303,.00018)
       disc(timer,alloy,0,0,0.0478,0.0024,0.0008)
       disc(timer,black,0,0,0.0483,0.0018,0.0005)
       panel.sweep=sim=>{
@@ -6128,16 +8054,21 @@ export function cockpit(car,bonnet){
       if(prototype)continue
       const shift=mirrorSide===side?-side*0.221:0
       const slim=senna||valkyrie
-      tube(root,black,[[0.77*side+shift,-0.335,-0.701],[0.671*side+shift,-0.069,-0.616],[0.493*side+shift*0.84,0.322,-0.516],[0.381*side+shift*0.82,0.458,-0.439]],slim?0.033:shift?0.037:mirrorSide?0.048:0.058)
       const pillar=pillarPath(side,shift)
+      const backing=fittedPillars?pillar.map(([x,y,z])=>[x+side*.009,y+.003,z-.022]):
+        [[0.77*side+shift,-0.335,-0.701],[0.671*side+shift,-0.069,-0.616],[0.493*side+shift*0.84,0.322,-0.516],[0.381*side+shift*0.82,0.458,-0.439]]
+      const surround=tube(root,black,backing,slim?.033:shift?.037:mirrorSide?.048:.058)
       if(classic){
         const [east,up,south]=pillar[0]
         pillar.unshift([east+side*0.025,up-0.07,south-0.023])
         pad(root,rubber,east,up+0.015,south,0.138,0.072,0.143,0.025)
         pad(root,anodized,east,up+0.039,south,0.113,0.036,0.112,0.015)
       }
-      tube(root,hyper?carbon:lining,pillar,slim?0.024:shift?0.027:mirrorSide?0.035:0.046)
-      if(!shift)tube(root,rubber,[[0.746*side,-0.279,-0.581],[0.651*side,0.013,-0.503],[0.529*side,0.285,-0.427]],0.006)
+      const post=tube(root,hyper?carbon:lining,pillar,slim?0.024:shift?0.027:mirrorSide?0.035:0.046)
+      if(fittedPillars){
+        mirror.pillar(side,post);mirror.pillar(side,surround)
+        tube(root,rubber,pillar.map(([x,y,z])=>[x+side*.023,y,z+.025]),.006)
+      }else if(!shift)tube(root,rubber,[[0.746*side,-0.279,-0.581],[0.651*side,0.013,-0.503],[0.529*side,0.285,-0.427]],0.006)
       if(shift){
         const sill=[[side*0.61,-0.21,-0.635],[side*0.62,-0.216,-0.492],[side*0.612,-0.171,-0.307]]
         tube(root,leather,sill,0.037)
@@ -6165,10 +8096,11 @@ export function cockpit(car,bonnet){
           pad(support,anodized,across,0.001,0.051,0.022,0.006,0.005,0.002)
         }
         batch(support)
-      }else if(!competition&&!classic&&!civic&&!compact&&!revuelto&&!sedan&&!laFerrari&&!quad&&(!huayra||side<0)){
+      }else if(!competition&&!classic&&!civic&&!compact&&!revuelto&&!sedan&&!italia&&!quad&&!huayra&&!chiron){
         const vent=side<0?-0.411:flatSix?0.638:electric||suv?0.612:0.478,width=side<0?0.168:0.081
         pad(root,black,vent,-0.241,-0.541,width+0.018,0.098,0.05,0.022)
-        for(let bar=0;bar<6;bar++)pad(root,anodized,vent,-0.206-bar*0.01,-0.512,width-0.008,0.004,0.009).rotation.x=-0.23
+        if(flatSix)outlet992(root,side,trim992)
+        else for(let bar=0;bar<6;bar++)pad(root,anodized,vent,-0.206-bar*0.01,-0.512,width-0.008,0.004,0.009).rotation.x=-0.23
         pad(root,alloy,vent+0.014,-0.233,-0.507,0.036,0.007,0.008)
       }
       const outboard=flatSix&&side>0||classic&&side<0
@@ -6430,8 +8362,16 @@ export function cockpit(car,bonnet){
       }else{
         const unit=new T.Group();root.add(unit)
         const side=rotary?-1:1
-        unit.position.set(side*0.367,-0.176,-0.487);unit.rotation.y=-side*0.205
-        pad(unit,carbon,0,0,0,0.222,0.154,0.023,0.011)
+        unit.position.set(side*0.367,-0.176,-0.487)
+        if(modern){
+          const angle=car.id===6?0.36:0.305
+          unit.rotation.set(-0.108,-side*angle,0,'YXZ')
+          for(const edge of [-1,1]){
+            const bracket=add(unit,roundedPad(0.023,0.09,0.065,1,0.004),carbon,edge*0.083,-0.061,-0.04)
+            bracket.rotation.x=0.24
+          }
+        }else unit.rotation.y=-side*0.205
+        pad(unit,carbon,0,modern?-.005:0,0,0.222,modern?.164:.154,0.023,0.011)
         const colors=[red,yellow,basic(0x2ae6ad),basic(0x50b4ff)]
         for(const side of [-1,1])for(const end of [-1,1])disc(unit,anodized,side*0.102,end*0.068,0.012,0.003,0.004)
         if(modern){
@@ -6440,7 +8380,8 @@ export function cockpit(car,bonnet){
           display.position.set(0,0.022,0.014)
           pad(display,anodized,0,0,0,0.197,0.106,0.007,0.003)
           pad(display,black,0,0,0.004,0.19,0.102,0.004,0.002)
-          pad(display,carbon,0,0.053,0.01,0.198,0.004,0.024,0.001)
+          screenBezel(display,anodized,0.185,0.0925,0.0065)
+          add(display,roundedPad(0.198,0.004,0.020,1,0.001),carbon,0,0.053,0.008).rotation.x=-0.108
           add(display,new T.PlaneGeometry(0.185,0.0925),new T.MeshBasicMaterial({map:panel.console.map,toneMapped:false}),0,0,0.0065)
           batch(display)
         }
@@ -6450,9 +8391,9 @@ export function cockpit(car,bonnet){
           disc(unit,anodized,across,level,0.015,0.016,0.008)
           disc(unit,colors[index%4],across,level,0.02,0.012,0.004)
           disc(unit,index%4?rubber:red,across,level,0.023,0.009,0.005)
-          inscription(unit,word,across,level-0.021,0.012,0.035,0.01)
+          inscription(unit,word,across,level-0.022,0.01168,0.035,0.01)
         }
-        batch(unit)
+        batch(unit,true,colorBatch(colors.slice(1)))
         tube(root,rubber,[[side*0.481,-0.212,-0.473],[side*0.517,-0.159,-0.485],[side*0.506,-0.123,-0.541],[side*0.486,-0.149,-0.603]],0.005)
         tube(root,thread,[[side*0.481,-0.221,-0.473],[side*0.525,-0.164,-0.494],[side*0.511,-0.125,-0.531],[side*0.491,-0.149,-0.602]],0.002)
       }
@@ -6651,33 +8592,103 @@ export function cockpit(car,bonnet){
       }
       batch(stack)
     }else if(huayra){
-      const stack=new T.Group();root.add(stack);stack.position.set(0.366,-0.176,-0.55);stack.rotation.y=-0.23
-      const satin=metal(0xbfbab1,0.76,0.23)
+      const stack=new T.Group();root.add(stack);stack.name='center-console'
+      stack.position.set(.366,-.176,-.553);stack.rotation.set(-.105,-.23,0)
+      const satin=metal(0xbfbab1,.76,.23)
       panel.console=instrumentPanel(car,'console')
-      pad(stack,carbon,0,-0.022,-0.026,0.247,0.231,0.084,0.039)
-      pad(stack,satin,0,-0.041,0.015,0.213,0.164,0.023,0.011)
-      pad(stack,black,0,-0.016,0.026,0.19,0.104,0.008)
-      add(stack,new T.PlaneGeometry(0.178,0.092),new T.MeshBasicMaterial({map:panel.console.map,toneMapped:false}),0,-0.016,0.0305)
-      for(const side of [-1,1]){
-        for(const offset of [0.032,0.093]){
-          const across=side*offset,height=offset===0.032?0.077:0.065
-          disc(stack,satin,across,height,0.022,0.031,0.034)
-          disc(stack,black,across,height,0.039,0.026,0.004)
-          for(let line=-2;line<=2;line++)pad(stack,anodized,across,height+0.008*line,0.042,2*Math.sqrt(0.024**2-(0.008*line)**2),0.002,0.006,0.001)
-          add(stack,new T.TorusGeometry(0.027,0.002,8,48),satin,across,height,0.042)
-          disc(stack,satin,across,height,0.045,0.007,0.007)
+      const outline=[[.001,-.18],[.027,-.172],[.054,-.154],[.073,-.125],[.097,-.062],[.107,-.013],[.109,.044],[.097,.079],[.075,.103],[.039,.111],[.001,.111]]
+      const body=add(stack,new T.LatheGeometry(outline.map(p=>new T.Vector2(...p)),36),carbon,0,0,-.009)
+      body.scale.z=.365
+      pad(stack,black,0,-.009,.025,.166,.089,.014,.006)
+      add(stack,new T.PlaneGeometry(.155,.0802),new T.MeshBasicMaterial({map:panel.console.map,toneMapped:false}),0,-.009,.0325)
+      // Three tapered vanes turn in the open ends of four jet-like nozzles.
+      function vent(parent,x,y,z,scale,turn){
+        const housing=new T.Group();housing.position.set(x,y,z);housing.scale.setScalar(scale)
+        housing.rotation.set(-.085,turn,0)
+        const barrel=[[.025,-.042],[.031,-.032],[.032,.003],[.031,.01],[.028,.012],[.026,.01],[.024,-.021]]
+        add(housing,new T.LatheGeometry(barrel.map(p=>new T.Vector2(...p)),36),anodized).rotation.x=Math.PI/2
+        disc(housing,black,0,0,-.015,.026,.01,32)
+        add(housing,new T.TorusGeometry(.029,.001,5,32),satin,0,0,.011)
+        for(let i=0;i<3;i++){
+          const a=i*Math.PI*2/3
+          const blade=add(housing,new T.BoxGeometry(.003,.025,.009),anodized,Math.sin(a)*.014,Math.cos(a)*.014,.004)
+          blade.rotation.set(.08,.21,-a,'ZXY')
         }
-        const arch=[[0,-0.103,-0.649],[side*0.093,-0.075,-0.644],[side*0.17,-0.118,-0.622],[side*0.21,-0.208,-0.601]]
-        tube(root,carbon,arch,0.023)
-        tube(root,alloy,arch.map(([east,up,south])=>[east,up-0.007,south+0.022]),0.002)
+        disc(housing,alloy,0,0,.007,.004,.009,16)
+        housing.updateMatrix()
+        for(const piece of [...housing.children]){piece.applyMatrix4(housing.matrix);parent.add(piece)}
       }
-      for(let index=-3;index<=3;index++){
-        const across=index*0.025
-        disc(stack,anodized,across,-0.087,0.027,0.009,0.011)
-        disc(stack,index?black:red,across,-0.087,0.033,0.006,0.004)
-        tube(stack,satin,[[across,-0.087,0.036],[across,-0.081,0.054]],0.0025)
+      for(const side of [-1,1]){
+        vent(stack,.038*side,.081,.028,1,-.09*side)
+        const edge=outline.slice(0,-1).map(([x,y])=>[x*side,y,.012])
+        tube(stack,accentHide,edge,.0088)
+        tube(stack,satin,edge.map(([x,y,z])=>[x*.934,y,z+.005]),.00125)
+        const arch=[[0,-.103,-.649],[side*.093,-.075,-.647],[side*.17,-.112,-.639],[side*.21,-.208,-.636]]
+        tube(root,carbon,arch,.023)
+        tube(root,alloy,arch.map(([east,up,south])=>[east,up-.007,south+.022]),.002)
+        const x=side<0?-.299:.646,z=side<0?-.551:-.471
+        pad(root,carbon,x,-.181,z-.037,.163,.129,.088,.032)
+        vent(root,x,-.108,z,.881,-side*.288)
+        const cutout=new T.Shape()
+        cutout.moveTo(-side*.03,.029)
+        cutout.bezierCurveTo(side*.008,.029,side*.042,.015,side*.042,-.002)
+        cutout.bezierCurveTo(side*.042,-.021,side*.009,-.028,-side*.024,-.029)
+        cutout.quadraticCurveTo(-side*.034,-.029,-side*.035,-.022)
+        cutout.lineTo(-side*.039,.018);cutout.quadraticCurveTo(-side*.039,.028,-side*.03,.029)
+        add(root,new T.ShapeGeometry(cutout,9),black,x,-.181,z+.009)
+        const points=cutout.getSpacedPoints(36).map(p=>new T.Vector3(p.x,p.y,0));points.pop()
+        const lip=new T.CatmullRomCurve3(points,true)
+        add(root,new T.TubeGeometry(lip,48,.003,6,true),accentHide,x,-.181,z+.01)
       }
+      const buttonRow=add(stack,new T.SphereGeometry(.088,32,12),satin,0,.042,.022)
+      buttonRow.scale.set(1,.162,.14)
+      for(let i=-3;i<=3;i++){
+        const x=i*.022
+        disc(stack,anodized,x,.042,.032,.009,.008,18)
+        disc(stack,i?black:red,x,.042,.037,.006,.005,16)
+      }
+      inscription(stack,'△',0,.042,.04,.008,.007,'#fff','#b3201a')
+      pad(stack,black,0,-.077,.018,.133,.039,.009,.004)
+      for(let i=0;i<8;i++){
+        const x=(i-3.5)*.0157
+        disc(stack,satin,x,-.068,.024,.006,.009,14)
+        disc(stack,black,x,-.068,.03,.004,.004,12)
+        const pin=add(stack,new T.CylinderGeometry(.0015,.0027,.016,8),satin,x,-.081,.032)
+        pin.rotation.x=-.87
+      }
+      disc(stack,satin,0,-.124,.018,.023,.009,32)
+      disc(stack,anodized,0,-.124,.024,.021,.006,32)
+      disc(stack,black,0,-.124,.028,.018,.005,32)
+      pad(stack,alloy,0,-.111,.031,.002,.006,.001)
       batch(stack)
+      const passenger=new T.Group();passenger.position.set(.54,-.163,-.508);passenger.rotation.y=-.292
+      pad(passenger,carbon,0,0,-.025,.203,.159,.086,.031)
+      pad(passenger,black,0,.018,.018,.147,.085,.009,.004)
+      pad(passenger,facing,0,.018,.022,.14,.078,.005,.002)
+      pad(passenger,grille,0,.018,.0246,.128,.067,.001,.0005)
+      tube(passenger,anodized,[[-.091,-.034,.017],[-.018,-.037,.019],[.039,-.034,.019],[.097,-.03,.012]],.0018)
+      tube(passenger,accentHide,[[-.085,-.074,.014],[-.03,-.075,.018],[.063,-.071,.014],[.098,-.064,.007]],.0035)
+      inscription(passenger,'Huayra',-.046,-.05,.019,.061,.014,'#b7ada1',null)
+      passenger.updateMatrix()
+      for(const piece of [...passenger.children]){piece.applyMatrix4(passenger.matrix);root.add(piece)}
+      const shift=new T.Group();root.add(shift);shift.position.set(.338,-.363,-.394)
+      pad(shift,accentHide,0,-.058,.034,.181,.094,.342,.037)
+      pad(shift,carbon,0,-.022,.043,.113,.028,.272,.012)
+      for(const side of [-1,1]){
+        const ridge=[[.069*side,-.014,-.073],[.063*side,-.009,-.034],[.061*side,-.01,.068],[.059*side,-.014,.167]]
+        tube(shift,black,ridge,.0042)
+        tube(shift,thread,ridge.map(([x,y,z])=>[x+side*.006,y-.001,z]),.00085)
+      }
+      const pivot=add(shift,new T.SphereGeometry(.052,32,16),satin)
+      pivot.scale.set(.74,.33,1.26)
+      add(shift,new T.CylinderGeometry(.006,.008,.075,20),anodized,0,.042,0)
+      add(shift,new T.SphereGeometry(.021,24,16),black,0,.082,0)
+      add(shift,new T.TorusGeometry(.019,.001,6,32),satin,0,.089,0).rotation.x=Math.PI/2
+      for(const side of [-1,1]){
+        tube(shift,anodized,[[.017*side,.014,-.013],[.012*side,.035,-.008],[.006*side,.054,0]],.0022)
+        add(shift,new T.SphereGeometry(.004,12,6),black,.016*side,.016,-.012)
+      }
+      batch(shift)
     }else if(cvt){
       const plate=new T.Group(),outer=fit?0.262:0.238
       plate.name='center-console';root.add(plate)
@@ -6710,8 +8721,101 @@ export function cockpit(car,bonnet){
       tube(root,leather,lip,0.031)
       tube(root,anodized,lip.map(([east,up,south])=>[east,up+0.004,south+0.031]),0.002)
       if(fit)tube(root,rubber,[[-0.544,-0.221,-0.665],[-0.46,0.04,-0.634],[-0.36,0.279,-0.579]],0.016)
+    }else if(car.id===34){
+      // The passenger-side branch of the 458 dash has a wide, tapered vent
+      // below the vertical outlet. Its bright edge wraps into the instrument pod.
+      const fascia=leather.clone();fascia.color.setHex(0x3f3b39)
+      const saddle=leather.clone();saddle.color.setHex(0x996045)
+      const wing=[[.296,-.108,-.584],[.352,-.122,-.576],[.468,-.136,-.558],[.635,-.117,-.495],[.816,-.092,-.462]]
+      tube(root,fascia,wing,.046)
+      tube(root,anodized,wing.map(([x,y,z])=>[x,y-.038,z+.025]),.005)
+      for(const row of [.013,.018])tube(root,thread,wing.map(([x,y,z])=>[x,y-row,z+.046-row*.14]),.00067)
+      tube(root,fascia,[[.312,-.221,-.573],[.444,-.231,-.545],[.668,-.208,-.486]],.032)
+      tube(root,saddle,[[-.614,-.266,-.362],[-.543,-.265,-.415],[-.458,-.271,-.462],[-.317,-.27,-.497]],.032)
+      inscription(root,'458  Italia',.493,-.13,-.495,.102,.021,'#ecece6',null).rotation.y=-.29
+      function outlet(x,y,z,angle,span,rise,rake,taper,rows){
+        // Form the opening and its tapered blades from the same section at t.
+        const point=(u,v,depth)=>new T.Vector3(span*u*(1+v*taper)+v*rake,rise*v,depth)
+        const profile=new T.Shape(),radius=.115
+        profile.moveTo(-.5+radius,-.5)
+        profile.lineTo(.5-radius,-.5);profile.quadraticCurveTo(.5,-.5,.5,-.5+radius)
+        profile.lineTo(.5,.5-radius);profile.quadraticCurveTo(.5,.5,.5-radius,.5)
+        profile.lineTo(-.5+radius,.5);profile.quadraticCurveTo(-.5,.5,-.5,.5-radius)
+        profile.lineTo(-.5,-.5+radius);profile.quadraticCurveTo(-.5,-.5,-.5+radius,-.5)
+        const contour=profile.getPoints(5).map(({x,y})=>point(x,y,0))
+        const outline=new T.Shape(contour.map(v=>new T.Vector2(v.x,v.y)))
+        const pieces=new T.Group();pieces.position.set(x,y,z);pieces.rotation.y=angle
+        add(pieces,new T.ExtrudeGeometry(outline,{depth:.039,bevelSize:.005,bevelThickness:.003,bevelSegments:2}),black,0,0,-.042)
+        const rim=new T.CatmullRomCurve3(contour.slice(0,-1),true)
+        add(pieces,new T.TubeGeometry(rim,52,.00285,6,true),alloy,0,0,.002)
+        for(let i=0;i<rows;i++){
+          const v=(i+.5)/rows-.5
+          const p=point(0,v,.003)
+          add(pieces,new T.BoxGeometry(span*(1+v*taper)-.006,.0028,.008),anodized,p.x,p.y,p.z).rotation.x=-.22
+        }
+        pad(pieces,alloy,.002,0,.009,.021,.005,.006,.0016)
+        pieces.updateMatrix()
+        for(const child of [...pieces.children]){child.applyMatrix4(pieces.matrix);root.add(child)}
+      }
+      for(const side of [-1,1]){
+        tube(root,fascia,[[side*.203,-.083,-.614],[side*.234,-.103,-.579],[side*.258,-.173,-.557],[side*.272,-.237,-.531]],.037)
+        outlet(side*.238,-.136,-.525,-side*.27,.051,.1,-side*.009,-.13,8)
+        tube(root,alloy,[[side*.174,-.2,-.564],[side*.208,-.19,-.547],[side*.209,-.136,-.533],[side*.202,-.089,-.541]],.0026)
+        const x=.231*side
+        disc(root,anodized,x,-.215,-.51,.023,.022)
+        disc(root,alloy,x,-.215,-.496,.019,.009)
+        disc(root,black,x,-.215,-.489,.016,.007)
+        pad(root,alloy,x,-.204,-.484,.0015,.006,.0014,.0006)
+      }
+      outlet(.323,-.18,-.504,-.254,.104,.051,.018,.25,5)
+      pad(root,black,.168,-.221,-.547,.085,.059,.079,.02)
+      disc(root,anodized,.168,-.221,-.507,.018,.008,36)
+      add(root,new T.TorusGeometry(.014,.0013,6,32),alloy,.168,-.221,-.502)
+      disc(root,black,.168,-.221,-.502,.012,.005,32)
+      pad(root,alloy,.168,-.221,-.499,.006,.016,.0018,.0007).rotation.z=.31
+      pad(root,black,.168,-.221,-.4979,.002,.011,.0007,.0003).rotation.z=.31
+      const panelBody=new T.Group();root.add(panelBody);panelBody.name='climate-controls'
+      panelBody.position.set(.302,-.263,-.478);panelBody.rotation.set(-.18,-.242,0)
+      pad(panelBody,carbon,0,0,-.011,.19,.069,.043,.018)
+      pad(panelBody,black,0,0,.009,.18,.054,.008,.004)
+      for(let i=-2;i<=2;i++){
+        const x=i*.036,r=i%2===0?.017:.01
+        disc(panelBody,alloy,x,0,.016,r,.009,24)
+        disc(panelBody,anodized,x,0,.022,r-.002,.008,24)
+        disc(panelBody,black,x,0,.026,r-.004,.003,24)
+        pad(panelBody,alloy,x,r-.005,.028,.0015,.005,.001,.0005)
+        if(i%2===0)for(let n=0;n<16;n++){
+          const a=n*Math.PI/8
+          add(panelBody,new T.BoxGeometry(.001,.00135,.005),anodized,x+r*Math.cos(a),r*Math.sin(a),.016).rotation.z=a
+        }
+      }
+      batch(panelBody)
+      const bridge=new T.Group();root.add(bridge);bridge.position.set(.321,-.351,-.393);bridge.rotation.x=-.947
+      pad(bridge,leather,0,0,-.025,.15,.244,.061,.024)
+      pad(bridge,carbon,0,.014,.003,.129,.183,.016,.008)
+      for(const [i,word] of ['R','AUTO','LAUNCH'].entries()){
+        const x=(i-1)*.039,y=.048-.009*(i-1)**2
+        disc(bridge,alloy,x,y,.014,.017,.008,24);disc(bridge,black,x,y,.019,.0145,.004,24)
+        inscription(bridge,word,x,y,.0214,.024,.008)
+      }
+      pad(bridge,red,0,-.008,.016,.026,.018,.009,.003)
+      inscription(bridge,'△',0,-.008,.021,.016,.012,'#fff6ee','#cb1015')
+      batch(bridge)
     }else if(laFerrari){
       const bridge=new T.Group();root.add(bridge)
+      const panelRail=[[.194,-.204,-.569],[.287,-.204,-.546],[.55,-.178,-.502],[.712,-.17,-.44]]
+      tube(root,accentHide,panelRail,.049)
+      tube(root,carbon,panelRail.map(([x,y,z])=>[x,y+.059,z-.012]),.021)
+      tube(root,alloy,panelRail.map(([x,y,z])=>[x,y+.056,z+.01]),.002)
+      tube(root,accentHide,[[-.564,-.229,-.422],[-.37,-.205,-.497],[-.25,-.207,-.54],[-.15,-.215,-.572]],.04)
+      inscription(root,'LaFerrari',.46,-.19,-.45,.087,.017,'#ddd6cd',null).rotation.y=-.18
+      disc(root,anodized,-.271,-.221,-.503,.022,.02)
+      disc(root,black,-.271,-.221,-.491,.019,.011)
+      pad(root,alloy,-.271,-.21,-.485,.002,.008,.001)
+      for(let i=-2;i<=2;i++){
+        const angle=i*.47
+        add(root,new T.BoxGeometry(.0012,.0025,.0006),alloy,-.271+.016*Math.sin(angle),-.221+.016*Math.cos(angle),-.4854).rotation.z=-angle
+      }
       bridge.position.set(0.31,-0.211,-0.492);bridge.rotation.x=-0.56;bridge.rotation.y=-0.17
       pad(bridge,carbon,0,-0.055,-0.012,0.092,0.228,0.038,0.016)
       pad(bridge,black,0,-0.055,0.009,0.069,0.207,0.009,0.004)
@@ -6723,13 +8827,18 @@ export function cockpit(car,bonnet){
       }
       batch(bridge)
       for(const side of [-1,1]){
-        const brow=[[0,-0.069,-0.597],[side*0.132,-0.077,-0.601],[side*0.177,-0.118,-0.576],[side*0.222,-0.213,-0.556],[side*0.332,-0.211,-0.535],[side*0.545,-0.159,-0.451]]
+        const brow=[[0,-.061,-.597],[side*.132,-.066,-.607],[side*.183,-.118,-.58],[side*0.222,-0.213,-0.556],[side*0.332,-0.211,-0.535],[side*0.545,-0.159,-0.451]]
         tube(root,carbon,brow,0.021)
         tube(root,thread,brow.map(([east,up,south])=>[east,up+0.002,south+0.021]),0.0012)
         const pod=new T.Group();root.add(pod);pod.position.set(side*0.241,-0.157,-0.539);pod.rotation.y=-side*0.21
         disc(pod,carbon,0,0,0,0.047,0.059)
         disc(pod,black,0,0,0.029,0.042,0.006)
-        add(pod,new T.TorusGeometry(0.041,0.0025,10,56),red,0,0,0.033)
+        add(pod,new T.TorusGeometry(.041,.0025,8,56),anodized,0,0,.033)
+        add(pod,new T.TorusGeometry(.038,.0009,6,56),alloy,0,0,.036)
+        for(let i=-3;i<=3;i++){
+          const a=i*.53
+          add(pod,new T.BoxGeometry(.002,.004,.004),black,.041*Math.sin(a),.041*Math.cos(a),.0342).rotation.z=-a
+        }
         for(let fin=-3;fin<=3;fin++){
           const rise=fin*0.01
           pad(pod,anodized,0,rise,0.034,2*Math.sqrt(0.037**2-rise**2),0.003,0.007,0.001)
@@ -6836,25 +8945,27 @@ export function cockpit(car,bonnet){
       pad(center,leather,0,-0.055,-0.038,width+0.036,0.265,0.066,0.014)
       pad(center,anodized,0,0,-0.007,width+0.019,height+0.021,0.018,0.006)
       pad(center,black,0,0,0.002,width+0.014,height+0.016,0.006,0.002)
+      media992(center,trim992)
       add(center,new T.PlaneGeometry(width,height),new T.MeshBasicMaterial({map:panel.console.map,toneMapped:false}),0,0,0.0055)
-      for(const side of [-1,1]){
-        pad(center,black,side*0.061,-0.113,0.003,0.111,0.04,0.018,0.006)
-        for(let fin=-2;fin<=2;fin++)pad(center,anodized,side*0.061,-0.113+fin*0.007,0.013,0.105,0.002,0.009)
-        pad(center,alloy,side*0.061,-0.113,0.018,0.026,0.006,0.006)
-        disc(center,rubber,side*0.111,-0.082,0.009,0.011,0.016)
-        add(center,new T.TorusGeometry(0.009,0.001,6,28),anodized,side*0.111,-0.082,0.017)
-      }
-      for(let index=-2;index<=2;index++)pad(center,anodized,0.032*index,-0.082,0.01,0.03,0.015,0.013,0.002)
+      const ignition=mountIgnition(root,pad,add,black,anodized,alloy,red)
+      ignition.userData.offline992='ignition'
+      batch(ignition)
+      const air=offlineTrim(center,'air'),keys=offlineTrim(center,'keys')
+      const leftDial=offlineTrim(center,'leftDial'),rightDial=offlineTrim(center,'rightDial')
+      mountConsoleAir(center,pad,black,anodized,alloy,air)
+      mountConsoleControls(center,pad,add,black,anodized,alloy,keys,leftDial,rightDial)
+      for(const group of [air,keys,leftDial,rightDial])batch(group)
       inscription(center,'△',0,-0.082,0.017,0.021,0.012,'#fd5449')
       batch(center)
       const bridge=new T.Group();bridge.name='pdk-selector';root.add(bridge)
       bridge.position.set(0.332,-0.329,-0.404);bridge.rotation.x=0.35
       pad(bridge,leather,0,-0.032,0,0.172,0.071,0.236,0.024)
-      pad(bridge,anodized,0,0,0,0.107,0.014,0.151,0.007)
-      for(let fold=0;fold<5;fold++)add(bridge,new T.CylinderGeometry(0.043-fold*0.007,0.05-fold*0.007,0.012,26),leather,0,0.012+fold*0.009,0)
-      pad(bridge,leather,0,0.073,0,0.042,0.068,0.052,0.016)
-      pad(bridge,anodized,0,0.091,0.021,0.034,0.024,0.011,0.004)
-      inscription(bridge,gt3?'GT3 RS':'GT3',0,0.091,0.027,0.025,0.011)
+      pad(bridge,anodized,0,0,0,.132,.012,.172,.006)
+      pad(bridge,lining,0,.002,0,.122,.011,.161,.005)
+      selector992(bridge,trim992)
+      pdkGrip(bridge,lining,anodized,black,alloy,thread)
+      pad(bridge,black,0,-.006,.089,.054,.024,.012,.003)
+      inscription(bridge,gt3?'GT3 RS':'GT3',0,-.005,.0954,.04,.012,gtTouring?'#e6e6e2':'#f5da69','#111215')
       batch(bridge)
       const band=[[-0.57,-0.202,-0.47],[-0.311,-0.201,-0.527],[-0.192,-0.226,-0.556],[0,-0.237,-0.575],[0.192,-0.226,-0.556],[0.23,-0.213,-0.565]]
       tube(root,leather,band,0.022);tube(root,anodized,band.map(([east,up,depth])=>[east,up+0.003,depth+0.022]),0.002)
@@ -7028,57 +9139,76 @@ export function cockpit(car,bonnet){
       batch(lever);batch(gate)
       manualShift(panel,gate,lever,nsx?-1:1,true,false,shiftBoot(gate,bootMaterial,false),mx5)
     }else if(chiron){
-      const saddle=leather.clone(),polished=metal(0xe3e8ed,0.82,0.229)
-      saddle.color.set(0x955c39)
+      const saddle=accentHide,polished=metal(0xe3e8ed,.82,.229)
       const center=new T.Group();root.add(center)
-      center.position.set(0.344,-0.102,-0.5);center.rotation.y=-0.26;center.rotation.x=0.044;center.scale.setScalar(0.735)
-      pad(center,saddle,0,-0.089,-0.017,0.129,0.306,0.073,0.029)
-      pad(center,polished,0,-0.083,0.014,0.103,0.292,0.025,0.011)
-      pad(center,black,0,-0.083,0.023,0.094,0.284,0.014,0.006)
-      disc(center,polished,0,0.013,0.032,0.041,0.019)
-      disc(center,black,0,0.013,0.043,0.0365,0.008)
-      for(let bar=-3;bar<=3;bar++){
-        const across=bar*0.0088
-        pad(center,anodized,across,0.013,0.048,0.003,2*Math.sqrt(0.035**2-across**2),0.005,0.001)
+      center.name='climate-spine';center.position.set(.351,-.154,-.509);center.rotation.set(-.674,-.16,0,'YXZ');center.scale.setScalar(.856)
+      // The narrow raised alloy strip sits inside a continuous carbon bridge.
+      pad(center,carbon,0,-.091,-.019,.137,.442,.066,.027)
+      pad(center,polished,0,-.097,.014,.069,.425,.014,.006)
+      for(const side of [-1,1]){
+        const edge=[[side*.044,-.292,.016],[side*.051,-.178,.013],[side*.056,-.017,.01],[side*.059,.11,.006]]
+        tube(center,anodized,edge,.003)
       }
-      pad(center,polished,0,0.013,0.052,0.061,0.004,0.005,0.002)
-      disc(center,polished,0,0.013,0.055,0.009,0.005)
-      const dialMaps=[]
-      for(const [index,word] of ['RPM','G','GAS','BRK'].entries()){
-        const up=-0.057-index*0.049
-        disc(center,anodized,0,up,0.034,0.023,0.01)
-        disc(center,polished,0,up,0.042,0.021,0.014)
-        disc(center,black,0,up,0.049,0.017,0.004)
+      for(const [side,x,z,yaw] of [[-1,-.307,-.478,.31],[-1,.255,-.533,-.143],[1,.447,-.495,-.27],[1,.648,-.422,-.345]]){
+        const holder=new T.Group();holder.position.set(x,-.161,z);holder.rotation.y=yaw
+        const edge=[[-.001,-.048,0],[side*.011,-.04,.002],[side*.015,-.012,.004],[side*.013,.027,.002],[side*.005,.044,0],[-side*.002,.047,0]]
+        tube(holder,polished,edge,.0125)
+        tube(holder,black,edge.map(([x,y,z])=>[x,y,z+.006]),.0085)
+        tube(holder,anodized,edge.map(([x,y,z])=>[x,y,z+.014]),.0011)
+        pad(holder,alloy,side*.014,-.004,.02,.004,.019,.005,.001)
+        holder.updateMatrix()
+        for(const piece of [...holder.children]){piece.applyMatrix4(holder.matrix);root.add(piece)}
+      }
+      panel.dials=instrumentPanel(car,'dials')
+      const dialScreens=new T.MeshBasicMaterial({map:panel.dials.map,toneMapped:false})
+      for(let index=0;index<4;index++){
+        const up=.003-index*.055
+        disc(center,black,0,up,.026,.017,.014,24)
+        disc(center,anodized,0,up,.034,.023,.01,32)
+        disc(center,polished,0,up,.042,.021,.014,32)
+        disc(center,black,0,up,.049,.017,.004,32)
         for(let ridge=0;ridge<20;ridge++){
           const angle=ridge*Math.PI/10
-          add(center,new T.BoxGeometry(0.0014,0.0012,0.008),anodized,0.0208*Math.cos(angle),up+0.0208*Math.sin(angle),0.044).rotation.z=angle
+          add(center,new T.BoxGeometry(.0014,.0012,.008),anodized,.0208*Math.cos(angle),up+.0208*Math.sin(angle),.044).rotation.z=angle
         }
-        const map=texture(128,128,()=>{});map.minFilter=T.LinearFilter;map.generateMipmaps=false
-        add(center,new T.CircleGeometry(0.0165,36),new T.MeshBasicMaterial({map,toneMapped:false}),0,up,0.0515)
-        dialMaps.push({map,word,last:''})
+        const discFace=new T.CircleGeometry(.0165,36),uv=discFace.attributes.uv
+        for(let i=0;i<uv.count;i++)uv.setX(i,(index+uv.getX(i))/4)
+        add(center,discFace,dialScreens,0,up,.0515)
       }
-      panel.dials={update(sim){
-        const readings=[Math.round(sim.rev*car.rpm),(Math.hypot(sim.lateral,sim.accel)/9.81).toFixed(2),Math.round(driveRequest(sim)*100)+'%',Math.round(brakeRequest(sim)*100)+'%']
-        dialMaps.forEach((dial,index)=>{
-          if(dial.last===readings[index])return
-          dial.last=readings[index]
-          const ctx=dial.map.image.getContext('2d')
-          ctx.fillStyle='#090b10';ctx.fillRect(0,0,128,128);ctx.textAlign='center';ctx.textBaseline='middle'
-          ctx.fillStyle='#91cef7';ctx.font='bold 26px Arial';ctx.fillText(dial.word,64,37)
-          ctx.fillStyle='#f7fbff';ctx.font='bold 40px Arial';ctx.fillText(dial.last,64,80,104)
-          dial.map.needsUpdate=true
-        })
-      },dispose(){for(const dial of dialMaps)dial.map.dispose()}}
-      const hood=[[-0.306,-0.246,-0.599],[-0.237,-0.147,-0.619],[-0.105,-0.1,-0.63],[0,-0.09,-0.636],[0.121,-0.102,-0.63],[0.235,-0.145,-0.616],[0.3,-0.233,-0.602]]
-      tube(root,leather,hood,0.031)
-      tube(root,polished,hood.map(([east,up,south])=>[east,up-0.011,south+0.03]),0.0026)
-      for(const side of [-1,1]){
-        const arc=[[side*0.058,-0.227,0.007],[side*0.058,-0.101,0.009],[side*0.055,0.029,0.01],[side*0.038,0.064,0.009],[0,0.073,0.006]]
-        tube(center,saddle,arc,0.009);tube(center,polished,arc.map(([east,up,south])=>[east,up+0.002,south+0.009]),0.0028)
+      // Continue the tan leather over the top of the instrument binnacle.
+      // The flat front opening is scalloped at each side screen.
+      const crest=t=>-.077-.038*t*t-.095*t**6
+      const wrap=new T.PlaneGeometry(1,1,48,7),{uv,position}=wrap.attributes
+      for(let i=0;i<position.count;i++){
+        const t=uv.getX(i)*2-1,u=uv.getY(i)
+        position.setXYZ(i,t*(.228+.02*u),crest(t)-.014*u+.006*Math.sin(Math.PI*u),-.558-.121*u+.009*t*t)
       }
+      wrap.computeVertexNormals();add(root,wrap,saddle)
+      const brim=Array.from({length:35},(_,i)=>{const t=i/17-1;return [.228*t,crest(t),-.558+.009*t*t]})
+      const edgeCurve=(material,points,radius)=>add(root,new T.TubeGeometry(new T.CatmullRomCurve3(points.map(p=>new T.Vector3(...p))),42,radius,6),material)
+      edgeCurve(saddle,brim,.01)
+      edgeCurve(thread,brim.map(([x,y,z])=>[x,y+.002,z+.0098]),.00062)
+      edgeCurve(anodized,brim.map(([x,y,z])=>[x,y-.009,z+.005]),.0019)
+      disc(center,anodized,0,-.203,.022,.012,.006,24)
+      disc(center,black,0,-.203,.025,.01,.004,24)
+      inscription(center,'△',0,-.203,.0274,.014,.014,'#ff5042','#151618')
+      disc(center,polished,0,-.253,.025,.033,.013)
+      disc(center,black,0,-.253,.033,.03,.009)
+      const lever=add(center,new T.SphereGeometry(.023,28,15),saddle,0,-.245,.083)
+      lever.scale.set(.86,1.39,1.4)
+      const neck=add(center,new T.CylinderGeometry(.012,.019,.061,24),polished,0,-.251,.058)
+      neck.rotation.x=Math.PI/2
+      tube(center,polished,[[0,-.22,.073],[0,-.216,.094],[0,-.233,.114],[0,-.258,.113],[0,-.272,.094]],.0048)
       batch(center)
-      const brow=[[0.374,-0.102,-0.504],[0.478,-0.17,-0.531],[0.572,-0.158,-0.511],[0.656,-0.141,-0.486]]
-      tube(root,saddle,brow,0.029);tube(root,polished,brow.map(([east,up,south])=>[east,up+0.013,south+0.026]),0.0025)
+      tube(root,saddle,[[.19,-.158,-.612],[.258,-.167,-.589],[.304,-.178,-.564]],.054)
+      const dash=[[.405,-.14,-.568],[.474,-.126,-.576],[.568,-.124,-.531],[.69,-.137,-.486]]
+      tube(root,carbon,dash,.059)
+      tube(root,polished,dash.map(([x,y,z])=>[x,y+.044,z+.04]),.0032)
+      tube(root,saddle,dash.map(([x,y,z])=>[x,y-.051,z+.004]),.067)
+      tube(root,thread,dash.map(([x,y,z])=>[x,y-.026,z+.0665]),.00087)
+      tube(root,anodized,dash.map(([x,y,z])=>[x,y-.071,z+.068]),.0017)
+      tube(root,saddle,[[-.587,-.231,-.419],[-.505,-.229,-.454],[-.39,-.189,-.516],[-.266,-.168,-.556]],.055)
+      tube(root,polished,[[-.573,-.205,-.369],[-.518,-.187,-.414],[-.409,-.164,-.47],[-.314,-.152,-.492]],.0027)
     }else{
     const trim=[[0.29,-0.162,-0.537],[0.394,-0.172,-0.528],[0.493,-0.179,-0.502],[0.585,-0.164,-0.474]]
     tube(root,carbon,trim,0.011)
@@ -7110,7 +9240,7 @@ export function cockpit(car,bonnet){
     const [trackWidth,wheelWidth,frontRadius]=car.wheels?.[0]??[car.width-0.32,0.32,car.wheelRadius??0.36]
     const rest=frontRadius-car.height*0.801
     const bodywork=metal(mp44?0xf6f3ea:car.color,mp44?0.18:0.46,0.237)
-    if(bonnet)panel.bonnet=visibleBonnet(root,car,centerline,black,null,bonnet)
+    if(bonnet)panel.bonnet=visibleBonnet(root,car,centerline,black,null,bonnet,native)
     for(const side of [-1,1]){
       const hub=new T.Group(),axle=new T.Group()
       root.add(hub);hub.add(axle)
@@ -7158,6 +9288,7 @@ export function cockpit(car,bonnet){
         pad(halo,anodized,east*0.976,up,south,0.028,0.052,0.047,0.007)
         for(const offset of [-0.014,0.014]){
           const fastener=add(halo,new T.CylinderGeometry(0.004,0.004,0.0018,8),alloy,east*0.976,up+offset,south+0.024)
+          fastener.geometry.userData.byCorner=true
           fastener.rotation.x=Math.PI/2
         }
       }
@@ -7194,11 +9325,11 @@ export function cockpit(car,bonnet){
         disc(cluster,alloy,side*0.055,sign*0.03,0.0071,0.0025,0.001)
         add(cluster,new T.CylinderGeometry(0.0012,0.0012,0.001,6),black,side*0.055,sign*0.03,0.0073).rotation.x=Math.PI/2
       }
-      for(let row=0;row<3;row++)disc(cluster,anodized,side*0.055,0.021-row*0.009,0.0068,0.003,0.001)
     }
+    screenBezel(cluster,anodized,width,height,0.0075)
     add(cluster,new T.PlaneGeometry(width,height),screen,0,0,0.0075)
+    panel.alerts=formulaWarnings(cluster,marshals,anodized)
     batch(cluster)
-    panel.alerts=formulaWarnings(cluster,marshals)
   }else if(jesko){
     wheel.add(cluster);cluster.position.set(0,0.095,-0.009)
     pad(cluster,carbon,0,-0.054,-0.009,0.051,0.115,0.019,0.007)
@@ -7253,10 +9384,10 @@ export function cockpit(car,bonnet){
       hinge.rotation.x+=T.MathUtils.clamp(goal-hinge.rotation.x,-rate,rate)
       previous=sim.clock;reset=sim.resetSerial;player=sim.player
     }
-    panel.flip=sim=>{
+    panel.flip=(sim,frame)=>{
       panel.advance(sim)
-      if(hinge.rotation.x<Math.PI/2)panel.update(sim)
-      if(hinge.rotation.x>0)panel.slim.update(sim)
+      if(hinge.rotation.x<Math.PI/2)panel.update(sim,frame)
+      if(hinge.rotation.x>0)panel.slim.update(sim,frame)
     }
   }else if(racer){
     const width=modern?[0.297,0.3,0.315,0.282,0.287][car.id-6]:[0.352,0.327,0.312,0.336,0.326,0.303,0.329,0.317][car.id-15]??0.32
@@ -7264,7 +9395,14 @@ export function cockpit(car,bonnet){
     cluster.position.set(0,-0.129,-0.589)
     pad(cluster,carbon,0,-0.019,-0.019,width+0.039,height+0.081,0.033,0.011)
     pad(cluster,black,0,0,-0.003,width+0.017,height+0.013,0.009,0.004)
-    pad(cluster,rubber,0,0.073,0.003,0.156,0.014,0.012,0.006)
+    screenBezel(cluster,anodized,width,height,0.002,car.id===6?0.0025:0.001)
+    const shelf=height*.5+.011
+    add(cluster,roundedPad(.151,.074-shelf,.018,1,.002),carbon,0,(shelf+.074)*.5,-.009)
+    add(cluster,roundedPad(.156,.014,.013,1,.004),rubber,0,.073,.003)
+    for(const side of [-1,1]){
+      disc(cluster,anodized,side*.071,.073,.0096,.0025,.0016,12)
+      add(cluster,new T.CylinderGeometry(.0012,.0012,.0007,6),black,side*.071,.073,.0106).rotation.x=Math.PI/2
+    }
     add(cluster,new T.PlaneGeometry(width,height),screen,0,0,0.002)
     for(const side of [-1,1]){
       pad(cluster,anodized,side*0.104,-0.101,-0.047,0.026,0.111,0.051,0.005)
@@ -7276,12 +9414,11 @@ export function cockpit(car,bonnet){
       }
       for(const edge of [-1,1]){
         const across=side*(width/2+0.012),rise=edge*height/2
-        disc(cluster,alloy,across,rise,-0.001,0.0038,0.005)
-        disc(cluster,black,across,rise,0.002,0.0016,0.001)
+        disc(cluster,alloy,across,rise,-0.001,0.0038,0.005,20)
+        add(cluster,new T.CylinderGeometry(.0016,.0016,.001,6),black,across,rise,.002).rotation.x=Math.PI/2
       }
     }
-    batch(cluster)
-    if(!modern)panel.alerts=gtWarnings(cluster,width/2+0.012,height*0.197)
+    if(!modern)panel.alerts=gtWarnings(cluster,width/2+0.012,height*0.197,anodized)
   }else if(ioniq){
     cluster.position.set(0,-0.135,-0.599)
     const width=12.3*0.0254/Math.hypot(1,0.4)
@@ -7339,11 +9476,12 @@ export function cockpit(car,bonnet){
     }
     batch(cluster)
   }else if(laFerrari){
-    const scale=12.3*0.0254/Math.hypot(1440,416)
+    const {width,height}=panel.map.image,scale=12.3*.0254/Math.hypot(width,height)
+    panel.driveWindows=[[-390*scale,19*scale,.003,224*scale,96*scale],[0,-14*scale,.003,105*scale,106*scale]]
     cluster.position.set(0,-0.133,-0.602)
     pad(cluster,carbon,0,-0.036,-0.032,0.338,0.167,0.059,0.02)
     pad(cluster,black,0,0,-0.003,0.315,0.104,0.011,0.005)
-    add(cluster,new T.PlaneGeometry(1440*scale,416*scale),screen,0,0,0.003)
+    add(cluster,new T.PlaneGeometry(width*scale,height*scale),screen,0,0,.003)
     batch(cluster)
   }else if(suv||manualSport||gti||supra||revuelto||avant){
     const width=range?0.318:cayenne?0.307:civic?0.267:gti?0.246:supra?0.254:revuelto||avant?0.2933:0.302,height=width*(cayenne?416/1440:440/1200)
@@ -7468,14 +9606,18 @@ export function cockpit(car,bonnet){
       outlet.position.set(0.372,-0.044,0.019);outlet.rotation.y=-0.39
       pad(cluster,leather,0.283,-0.037,-0.036,0.137,0.099,0.076,0.011)
       pad(outlet,leather,0,0,-0.028,0.11,0.103,0.072,0.019)
-      disc(outlet,black,0,0,0.009,0.041,0.003)
-      add(outlet,new T.TorusGeometry(0.038,0.004,12,48),rubber,0,0,0.013)
-      add(outlet,new T.TorusGeometry(0.0344,0.001,8,48),anodized,0,0,0.015)
-      for(const offset of [-0.016,0,0.016]){
-        const span=Math.sqrt(0.035**2-offset**2)
-        tube(outlet,anodized,[[offset,-span,0.014],[offset,0,0.018],[offset,span,0.014]],0.0015)
+      disc(outlet,black,0,0,.009,.041,.003)
+      const rim=[[.041,.007],[.042,.01],[.042,.015],[.041,.018],[.039,.019],[.035,.019],[.034,.018],[.034,.01]]
+      add(outlet,new T.LatheGeometry(rim.map(([size,depth])=>new T.Vector2(size,depth)),48),rubber).rotation.x=Math.PI/2
+      add(outlet,new T.TorusGeometry(.0346,.00085,6,48),anodized,0,0,.0185)
+      for(const offset of [-.024,-.012,0,.012,.024]){
+        const span=Math.sqrt(.035**2-offset**2)
+        const fin=add(outlet,roundedPad(.0027,2*span,.0068,1,.0009),anodized,offset,0,.0146)
+        fin.rotation.y=-.29
       }
-      tube(outlet,anodized,[[-0.035,0,0.014],[0,0,0.018],[0.035,0,0.014]],0.0015)
+      add(outlet,roundedPad(.069,.0031,.0037,1,.001),anodized,0,0,.0181)
+      add(outlet,roundedPad(.014,.0075,.0062,1,.0017),rubber,0,0,.022)
+      for(let tooth=-2;tooth<=2;tooth++)add(outlet,new T.BoxGeometry(.00072,.005,.001),anodized,tooth*.002,0,.025)
       batch(outlet)
       const switchLegend=texture(1024,64,ctx=>{
         ctx.fillStyle='#171819';ctx.fillRect(0,0,1024,64)
@@ -7498,6 +9640,7 @@ export function cockpit(car,bonnet){
         for(let index=0;index<4;index++){
           const east=side*(0.088+index*0.038),up=index===0?-0.043:-0.073
           const plate=new T.PlaneGeometry(0.032,0.012),uv=plate.attributes.uv,tile=side<0?3-index:4+index
+          plate.userData.byCorner=true
           for(let vertex=0;vertex<uv.count;vertex++)uv.setX(vertex,(tile+uv.getX(vertex))/8)
           add(cluster,plate,engraving,east,-0.038,0.0228)
           disc(cluster,anodized,east,-0.058,0.0233,0.0102,0.0015)
@@ -7529,12 +9672,12 @@ export function cockpit(car,bonnet){
         material.name='kurzheck-lamp-'+lamps.length
         const lens=add(cluster,new T.SphereGeometry(0.018,24,12),material,east,up,0.003)
         lens.scale.z=0.47
-        inscription(cluster,word,east,up,0.0116,0.026,0.015,'#ffe498','rgba(0,0,0,0)').material.transparent=true
+        inscription(cluster,word,east,up,0.0116,0.026,0.015,'#ffe498',null)
         lamps.push(material)
       }
       panel.sweep=sim=>{
-        lamps[0].emissive.setHex(sim.wheels.some(wheel=>brakeHeatLevel(sim,wheel.brakeTemp))?0xff7002:0)
-        lamps[1].emissive.setHex(panel.engine.fuel<0.1?0xff1503:0)
+        lamps[0].emissive.setHex(sim.wheels.some(wheel=>brakeHeatLevel(sim,wheel.brakeTemp,wheel))?0xff7002:0)
+        lamps[1].emissive.setHex(panel.engine.lowFuel?0xff1503:0)
         lamps[2].emissive.setHex(sim.rev>=0.94?0xff1503:0)
         lamps[3].emissive.setHex(sim.rev>=0.98?0xff1503:0)
         lamps[4].emissive.setHex(panel.gauges[2].fraction<0.09?0x00ae42:0)
@@ -7580,11 +9723,16 @@ export function cockpit(car,bonnet){
       const {radius}=gauge,[east,up]=layout[index]
       const dial=new T.CircleGeometry(radius,72),uv=dial.attributes.uv
       for(let vertex=0;vertex<uv.count;vertex++)uv.setX(vertex,(index+uv.getX(vertex))/panel.gauges.length)
-      disc(cluster,black,east,up,-0.002,radius+0.005,0.01)
-      add(cluster,dial,screen,east,up,0.0031)
+      if(gt40){
+        const gasket=[[0.0056,-0.0034],[0.0056,0.0015],[0.0051,0.0028],[0.0045,0.003],[0,0.003]]
+        const seat=new T.LatheGeometry(gasket.map(([offset,depth])=>new T.Vector2(radius+offset,depth)),48)
+        add(cluster,seat,black,east,up,0).rotation.x=Math.PI/2
+      }else disc(cluster,black,east,up,-0.002,radius+0.005,0.01)
+      add(cluster,dial,screen,east,up,dialFaceDepth)
       const rim=[[0.0048,0.001],[0.0048,0.007],[0.0041,0.0083],[0.0034,0.0089],[0.0019,0.0089],[0.0001,0.0077],[-0.0004,0.0066],[-0.0004,0.0031]]
       const flush=gt40&&index>=5
-      const seating=depth=>flush&&depth>0.0031?0.0031+(depth-0.0031)*0.51:depth
+      const seating=depth=>flush&&depth>dialFaceDepth?dialFaceDepth+(depth-dialFaceDepth)*0.51:depth
+      gauge.rimDepth=seating(0.0077)
       const bezel=new T.LatheGeometry(rim.map(([offset,depth])=>new T.Vector2(radius+offset,seating(depth))),64)
       add(cluster,bezel,berlinetta||car.id===12&&index?alloy:anodized,east,up,0).rotation.x=Math.PI/2
       const lip=seating(0.0071),rise=flush?0.0057:0.0045
@@ -7594,7 +9742,8 @@ export function cockpit(car,bonnet){
       }).reverse(),48)
       add(cluster,lens,crystal,east,up,0).rotation.x=Math.PI/2
       const needle=gauge.needle=new T.Group();cluster.add(needle)
-      needle.name='gauge-'+index;needle.position.set(east,up,0.005)
+      // Set the blade lower under flush auxiliary glass to preserve tip clearance.
+      needle.name='gauge-'+index;needle.position.set(east,up,dialFaceDepth+bladeHeight-bladeDepth/2-(flush?0.00045:0))
       needle.userData.radius=radius
       const blade=new T.Shape(),width=Math.min(0.002,radius*0.047)
       gauge.bladeWidth=width
@@ -7607,16 +9756,20 @@ export function cockpit(car,bonnet){
       blade.lineTo(0.91*radius,-width*0.29);blade.lineTo(0.11*radius,-width)
       if(shoulder){blade.lineTo(shoulder,-width);blade.lineTo(shoulder,-width*1.55)}
       blade.closePath()
-      add(needle,new T.ExtrudeGeometry(blade,{depth:0.0008,bevelEnabled:false}),tint)
+      add(needle,new T.ExtrudeGeometry(blade,{depth:bladeDepth,bevelEnabled:false}),tint)
       if(car.id===12&&!index){
         const peak=gauge.peak=new T.Group();cluster.add(peak)
         peak.name='peak-rpm';peak.position.set(east,up,0.004)
         add(peak,new T.ExtrudeGeometry(blade,{depth:0.0006,bevelEnabled:false}),metal(0xe73a29,0.04,0.43))
       }
-      disc(cluster,car.id===12&&!index?alloy:black,east,up,0.007,radius*0.141,0.003)
+      if(gt40){
+        const boss=[[.082,.0026],[.082,.0038],[.061,.0042],[.061,.0061],[.141,.0061],[.141,.0079],[.132,.0085],[.061,.0085]]
+        const sleeve=new T.LatheGeometry(boss.map(([size,depth])=>new T.Vector2(size*radius,depth)),20)
+        add(cluster,sleeve,black,east,up,0).rotation.x=Math.PI/2
+      }else disc(cluster,car.id===12&&!index?alloy:black,east,up,0.007,radius*0.141,0.003)
       const finish=car.id===12&&!index?alloy:anodized,cap=radius*0.071
-      disc(cluster,finish,east,up,0.00887,cap,0.00148)
-      disc(cluster,black,east,up,0.00963,cap*0.99,0.00006)
+      disc(cluster,finish,east,up,0.00887,cap,0.00148,gt40?20:42)
+      disc(cluster,black,east,up,0.00963,cap*0.99,0.00006,gt40?20:42)
       const notch=Math.asin(0.00035/cap)
       for(const rotation of [0,Math.PI]){
         const shape=new T.Shape()
@@ -7626,32 +9779,96 @@ export function cockpit(car,bonnet){
       }
     })
     batch(cluster)
-  }else if(huayra){
-    const scale=0.000295
-    cluster.position.set(0,-0.155,-0.607)
-    pad(cluster,carbon,0,-0.026,-0.039,0.349,0.141,0.066,0.026)
-    for(const offset of [-350,350]){
-      const dial=new T.CircleGeometry(203*scale,96),uv=dial.attributes.uv
-      for(let index=0;index<uv.count;index++)uv.setXY(index,(720+offset+(uv.getX(index)-0.5)*406)/1440,0.5+(uv.getY(index)-0.5)*406/416)
-      disc(cluster,anodized,offset*scale,0,-0.017,0.065,0.039)
-      add(cluster,dial,screen,offset*scale,0,0.003)
-      for(const radius of [0.061,0.064])add(cluster,new T.TorusGeometry(radius,0.0017,10,88),alloy,offset*scale,0,0.004)
+  }else if(panel.roadDials){
+    // One static scale texture, one dynamic atlas and one cover material. The
+    // latter remains a single draw even across the separated Chiron displays.
+    const face=new T.MeshBasicMaterial({map:panel.dialMap,toneMapped:false})
+    const cover=new T.MeshBasicMaterial({name:'dial-crystal',color:italia?0x374253:0x445566,transparent:true,opacity:.132,depthWrite:false,toneMapped:false})
+    const paint=panel.needlePaint=basic(italia?0x241c12:chiron?0xff4d36:0xa31322)
+    screen.userData.behindCrystal=true
+    const scale=huayra ? .000286 : chiron ? .000298 : .000304
+    cluster.position.set(0,huayra?-.155:chiron?-.154:-.151,huayra?-.607:-.591)
+    pad(cluster,huayra?carbon:black,0,-.028,-.039,italia?.379:.344,.147,.065,.025)
+    const atlas=(geometry,x,y,width,height)=>{
+      const uv=geometry.attributes.uv,image=panel.map.image
+      for(let i=0;i<uv.count;i++)uv.setXY(i,(x+width*uv.getX(i))/image.width,1-(y+height*(1-uv.getY(i)))/image.height)
+      return geometry
     }
-    const display=new T.PlaneGeometry(272*scale,280*scale),uv=display.attributes.uv
-    for(let index=0;index<uv.count;index++)uv.setXY(index,(584+272*uv.getX(index))/1440,(68+280*uv.getY(index))/416)
-    pad(cluster,anodized,0,0,0,0.088,0.091,0.009)
-    add(cluster,display,screen,0,0,0.005)
-    batch(cluster)
-  }else if(chiron){
-    pad(cluster,black,0,-0.041,-0.04,0.336,0.128,0.059,0.029)
-    const scale=0.44/1440
-    for(const offset of [-341,341,0]){
-      const radius=offset?160:205,south=offset?0.002:0.008
-      const dial=new T.CircleGeometry(radius*scale,96),uv=dial.attributes.uv
-      for(let index=0;index<uv.count;index++)uv.setXY(index,(720+offset+(uv.getX(index)-0.5)*2*radius)/1440,0.5+(uv.getY(index)-0.5)*2*radius/416)
-      disc(cluster,black,offset*scale,0,south-0.022,(radius+13)*scale,0.043)
-      add(cluster,dial,screen,offset*scale,0,south)
-      add(cluster,new T.TorusGeometry((radius+4)*scale,0.0019,10,96),offset?anodized:alloy,offset*scale,0,south+0.001)
+    if(huayra){
+      // The brushed fasteners break up the long dark side cheeks of the binnacle.
+      for(const side of [-1,1]){
+        const wing=new T.Shape()
+        wing.moveTo(.096*side,.053)
+        wing.bezierCurveTo(.172*side,.053,.239*side,.025,.239*side,-.002)
+        wing.bezierCurveTo(.239*side,-.025,.18*side,-.04,.114*side,-.043)
+        wing.lineTo(.096*side,.053)
+        const cheek=new T.ExtrudeGeometry(wing,{depth:.015,bevelSize:.0016,bevelThickness:.0015,bevelSegments:2,curveSegments:12})
+        add(cluster,cheek,anodized,0,0,-.018)
+        const seam=wing.getSpacedPoints(40).map(p=>new T.Vector3(p.x,p.y,-.001));seam.pop()
+        add(cluster,new T.TubeGeometry(new T.CatmullRomCurve3(seam,true),52,.00125,6,true),alloy)
+        disc(cluster,black,.202*side,-.001,-.001,.011,.007,24)
+        disc(cluster,alloy,.202*side,-.001,.0025,.008,.003,24)
+        disc(cluster,anodized,.202*side,-.001,.004,.0035,.001,6)
+      }
+      pad(cluster,anodized,0,0,-.001,.087,.091,.009)
+      pad(cluster,black,0,0,.003,.082,.087,.002)
+      add(cluster,new T.PlaneGeometry(.079,.0835),screen,0,0,.00435)
+      add(cluster,new T.PlaneGeometry(.079,.0835),cover,0,0,.0054)
+      panel.driveWindows=[[0,.0124,.00435,.05,.021],[-.0262,-.0178,.00435,.013,.014]]
+    }else{
+      for(const side of [-1,1]){
+        const east=side*(italia ? .121 : .114)
+        if(chiron){
+          const r=.0472
+          disc(cluster,anodized,east,0,-.018,r+.003,.038)
+          const dial=atlas(new T.CircleGeometry(r,72),side<0?4:328,4,320,320)
+          add(cluster,dial,screen,east,0,.00155)
+          add(cluster,dialLens(r),cover,east,0,-.0056).rotation.x=Math.PI/2
+          add(cluster,new T.TorusGeometry(r+.0003,.0015,6,72),anodized,east,0,.0027)
+        }else{
+          pad(cluster,anodized,east,0,-.004,.116,.085,.012,.005)
+          pad(cluster,black,east,0,.0011,.113,.082,.003,.0014)
+          add(cluster,atlas(new T.PlaneGeometry(.1098,.078),side<0?4:368,4,360,256),screen,east,0,.0029)
+          add(cluster,new T.PlaneGeometry(.1098,.078),cover,east,0,.004)
+        }
+      }
+      const w=italia?104:120,h=italia?103:68
+      const window=atlas(new T.PlaneGeometry(w*scale,h*scale),italia?732:656,italia?7:5,w,h)
+      const level=-(italia?99:87)*scale,depth=dialFaceDepth+.00027
+      add(cluster,window,screen,0,level,depth)
+      panel.driveWindows=italia?
+        [[-.121,-.004,.0029,.065,.028],[0,level,depth,.02,.022]]:
+        [[0,level,depth,.031,.014],[-.114,-.0047,.00155,.019,.021]]
+    }
+    for(const [index,dial] of panel.roadDials.entries()){
+      const radius=dial.small ? .0265 : 208*scale
+      const side=index%2===0?-1:1
+      const east=huayra?side*(dial.small ? .172 : .108):0,up=dial.small?-.074:0
+      const segments=dial.small?48:96
+      const dialFace=new T.CircleGeometry(radius,segments),uv=dialFace.attributes.uv
+      for(let i=0;i<uv.count;i++)uv.setX(i,(index+uv.getX(i))/panel.roadDials.length)
+      disc(cluster,black,east,up,-.014,radius+.0038,.033,segments/2)
+      add(cluster,dialFace,face,east,up,dialFaceDepth)
+      const lip=[[.004,-.004],[.004,.0059],[.0031,.0084],[.0018,.0091],[-.0002,.0091],[-.0015,.0081],[-.0015,.0031]]
+      add(cluster,new T.LatheGeometry(lip.map(([x,z])=>new T.Vector2(radius+x,z)),segments),italia?anodized:alloy,east,up).rotation.x=Math.PI/2
+      add(cluster,new T.TorusGeometry(radius+.0017,.00066,6,segments),huayra?anodized:alloy,east,up,.0091)
+      add(cluster,dialLens(radius-.0009),cover,east,up).rotation.x=Math.PI/2
+      const needle=dial.needle=new T.Group();cluster.add(needle)
+      needle.name=dial.name+'-needle';needle.userData.length=.91*radius
+      needle.position.set(east,up,dialFaceDepth+bladeHeight-bladeDepth/2)
+      const width=dial.small ? .00097 : italia ? .00163 : .00138,tail=.21
+      Object.assign(dial,{radius,bladeWidth:width,rimDepth:.0081,tail,shoulder:0})
+      const blade=new T.Shape()
+      for(const [station,girth] of [[-tail,-1.55],[.11,-1],[.91,-.29],[.91,.29],[.11,1],[-tail,1.55]]){
+        if(station===-tail&&girth<0)blade.moveTo(station*radius,girth*width)
+        else blade.lineTo(station*radius,girth*width)
+      }
+      blade.closePath()
+      add(needle,new T.ExtrudeGeometry(blade,{depth:bladeDepth,bevelEnabled:false}),paint)
+      disc(cluster,anodized,east,up,.0065,radius*.141,.0024,32)
+      disc(cluster,alloy,east,up,.008,radius*.111,.0012,32)
+      disc(cluster,italia?black:anodized,east,up,.0089,radius*.089,.0009,28)
+      if(huayra)disc(cluster,alloy,east,up,.0095,radius*.048,.00055,16)
     }
     batch(cluster)
   }else if(panel.rallyDials){
@@ -7712,7 +9929,7 @@ export function cockpit(car,bonnet){
       add(cluster,new T.CylinderGeometry(lip,lip,0.004,64,1,true),anodized,east,0,0.0058).rotation.x=Math.PI/2
     }
     if(f1){
-      mclarenStalks()
+      columnStalks()
       for(const dial of panel.mclarenDials){
         dial.needle=pointer(dial.name+'-needle',(dial.east-720)*scale,(dial.radius-7)*scale,0x211d1d,(208-dial.down)*scale)
       }
@@ -7798,48 +10015,51 @@ export function cockpit(car,bonnet){
       }
     }
   }else if(flatSix){
+    columnStalks(true)
+    binnacle992(cluster,trim992)
     const scale=7*0.0254/Math.hypot(493,343),width=493*scale,height=343*scale
+    // One cover material, so the three pieces batch into a single draw.
+    // Keeping the LCD and the physical needle behind it lets the reflected
+    // steering wheel move over both as the driver turns into a corner.
+    const crystal=new T.MeshBasicMaterial({name:'dial-crystal',color:0x344054,transparent:true,opacity:0.145,depthWrite:false,toneMapped:false})
+    screen.userData.behindCrystal=true
     for(const side of [-1,1]){
       const offset=side*461.5*scale,up=-2.5*scale
       pad(cluster,anodized,offset,up,-0.003,width+0.006,height+0.006,0.009,0.003)
       const display=new T.PlaneGeometry(width,height),uv=display.attributes.uv
       for(let index=0;index<uv.count;index++)uv.setXY(index,((side<0?12:935)+493*uv.getX(index))/1440,(34+343*uv.getY(index))/416)
       add(cluster,display,screen,offset,up,0.002)
+      add(cluster,new T.PlaneGeometry(width,height),crystal,offset,up,0.0037)
     }
     const dial=new T.CircleGeometry(0.0624,112),uv=dial.attributes.uv
     for(let index=0;index<uv.count;index++)uv.setXY(index,0.5+(uv.getX(index)-0.5)*408/1440,0.5+(uv.getY(index)-0.5)*408/416)
     disc(cluster,black,0,0,-0.002,0.064,0.01)
     add(cluster,dial,screen,0,0,0.0035)
-    add(cluster,new T.TorusGeometry(0.0625,0.0019,12,112),anodized,0,0,0.005)
-    add(cluster,new T.TorusGeometry(0.0645,0.0009,10,112),alloy,0,0,0.005)
+    const rim=[[.0649,.001],[.0649,.007],[.0638,.0092],[.0622,.0092],[.061,.0085],[.0594,.0053],[.0592,.0034]]
+    add(cluster,new T.LatheGeometry(rim.map(([radius,z])=>new T.Vector2(radius,z)),112),anodized).rotation.x=Math.PI/2
+    add(cluster,new T.TorusGeometry(0.0641,0.00057,6,112),alloy,0,0,0.0087)
+    add(cluster,dialLens(0.0612),crystal).rotation.x=Math.PI/2
     const tach=new T.Group();tach.name='tach-needle';cluster.add(tach);tach.position.z=0.006
     const enamel=basic(gtTouring?0xf5f7f9:0xffdc34)
-    const pointer=add(tach,new T.ConeGeometry(0.00113,0.0612,7),enamel,0.0225,0,0)
-    pointer.rotation.z=-Math.PI/2
-    pad(tach,enamel,0.024,0,0,0.049,0.00078,0.001,0.0003)
-    pad(tach,anodized,-0.006,0,0.0005,0.009,0.0036,0.0012,0.0005)
-    disc(cluster,alloy,0,0,0.0078,0.00455,0.002)
-    disc(cluster,black,0,0,0.009,0.00378,0.001)
-    const lamps=new T.InstancedMesh(new RoundedBoxGeometry(0.0039,0.0059,0.0011,2,0.00048),basic(0xffffff),14)
-    const bulb=new T.Object3D(),lampTint=new T.Color()
-    lamps.name='tach-shift-strips';lamps.instanceMatrix.setUsage(T.StaticDrawUsage)
-    for(const side of [-1,1])for(let index=0;index<7;index++){
-      const angle=(index-3)*0.12
-      bulb.position.set(side*Math.cos(angle)*238*scale,-Math.sin(angle)*250*scale,0.00275)
-      bulb.rotation.z=-side*angle;bulb.updateMatrix()
-      lamps.setMatrixAt(index+(side>0?7:0),bulb.matrix)
+    // Two tapered layers distinguish the luminous core and the dark blade,
+    // including the short counterweight on the far side of the spindle.
+    for(const lit of [false,true]){
+      const tip=lit ? .049 : .052,tail=lit ? -.008 : -.0126
+      const w=lit ? .0009 : .00155,end=lit ? .00033 : .00068
+      const blade=new T.Shape()
+      blade.moveTo(tail,-w);blade.lineTo(.002,-w);blade.lineTo(tip,-end)
+      blade.lineTo(tip,end);blade.lineTo(.002,w);blade.lineTo(tail,w);blade.closePath()
+      const geometry=new T.ExtrudeGeometry(blade,{depth:lit ? .00034 : .00091,bevelEnabled:false})
+      add(tach,geometry,lit?enamel:anodized,0,0,lit ? .00045 : -.0005)
     }
-    let lastCount=-1
+    pad(tach,anodized,-0.011,0,0.0003,0.0035,0.0038,0.0014,0.0005)
+    disc(cluster,anodized,0,0,0.0078,0.00455,0.0017)
+    const pin=add(cluster,new T.SphereGeometry(.00397,32,12),alloy,0,0,.00864)
+    pin.scale.z=.226
+    const {lamps,update:updateShiftStrips}=tachShiftStrips()
     panel.tach=sim=>{
       tach.rotation.z=-Math.PI*(0.875+Math.min(1.111,sim.rev)*1.125)
-      const count=T.MathUtils.clamp(Math.floor((sim.rev-0.69)/0.042)+1,0,7)
-      if(count===lastCount)return
-      lastCount=count
-      for(let index=0;index<7;index++){
-        lampTint.setHex(6-index>=count?0x273039:index<2?0xff453d:index<4?0xffc93c:0x26e070)
-        lamps.setColorAt(index,lampTint);lamps.setColorAt(index+7,lampTint)
-      }
-      lamps.instanceColor.needsUpdate=true
+      updateShiftStrips(sim.rev)
     }
     batch(tach);batch(cluster)
     cluster.add(lamps)
@@ -7943,6 +10163,7 @@ export function cockpit(car,bonnet){
     ]
     const [top,bottom,count,dials,tint]=layout[grandPrix?[1,2,4].indexOf(car.id):car.id-(modern?6:15)]??layout[0]
     const enamel=basic(tint),controlColors=[enamel,yellow,basic(0x52ceff),basic(0x89eb7d)]
+    wheelPalette=colorBatch(controlColors)
     const mapping=car.type==='G'?[
       ['PIT RAD WIP ABS','FLA TC ACK LIM','TC ABS MAP'],
       ['RAD LIM WIP','FLA TC OK','ABS TC'],
@@ -7953,7 +10174,16 @@ export function cockpit(car,bonnet){
       ['LIM PIT RAD N','FLA DRK ACK TC','ABS TC'],
       ['PIT WIP RAD','ACK FLA LIM','TC ABS BB']
     ][car.id-15].map(row=>row.split(' ')):null
-    pad(wheel,carbon,0,(top-bottom)/2,-0.007,0.216,top+bottom-0.015,0.024,0.011)
+    pad(wheel,carbon,0,(top-bottom)/2,-0.007,grandPrix?0.234:0.216,top+bottom-0.015,0.024,0.011)
+    const buttonSeat=new T.LatheGeometry([
+      [0.013,0.001],[0.013,0.0088],[0.0125,0.0101],[0.0117,0.0108],[0.0106,0.0108]
+    ].map(point=>new T.Vector2(...point)),28)
+    const buttonCap=new T.LatheGeometry([
+      [0.009,0.012],[0.009,0.0167],[0.0086,0.01755],[0.008,0.018],[0,0.018]
+    ].map(point=>new T.Vector2(...point)),28)
+    const indicatorRing=new T.LatheGeometry([
+      [0.011,0.009],[0.011,0.0141],[0.0105,0.015],[0.00945,0.015],[0.0093,0.0146],[0.0093,0.011]
+    ].map(point=>new T.Vector2(...point)),28)
     if(grandPrix)pad(wheel,black,0,0.066,0.009,0.121,0.013,0.012,0.004)
     else if(car.id===17){
       disc(wheel,black,0,0.018,0.009,0.031,0.009)
@@ -7971,52 +10201,89 @@ export function cockpit(car,bonnet){
       inscription(wheel,car.name,0,0.004,0.011,0.072,0.014)
     }
     for(const side of [-1,1]){
-      const grip=[[side*0.079,top-0.019,0],[side*0.134,top-0.015,0],[side*0.153,0.03,0.004],[side*0.147,-0.035,0.005],[side*0.122,-bottom+0.017,0],[side*0.075,-bottom+0.016,0]]
-      tube(wheel,rubber,grip,0.019)
-      tube(wheel,enamel,grip.map(([east,up,south])=>[east*0.941,up*0.927,south+0.017]),0.001)
+      const grip=[[side*.086,top-.021,-.009],[side*.134,top-.015,0],[side*.153,.03,.004],[side*.147,-.035,.005],[side*.122,-bottom+.017,0],[side*.086,-bottom+.021,-.009]]
+      const spine=new T.CatmullRomCurve3(grip.map(point=>new T.Vector3(...point)))
+      const handle=new T.TubeGeometry(spine,36,.019,14)
+      if(racer&&side>0){
+        const path=spine.getSpacedPoints(12),segments=[]
+        for(let step=1;step<path.length;step++){
+          const {x,y}=path[step-1],dx=path[step].x-x,dy=path[step].y-y
+          segments.push({x,y,dx,dy,inverse:1/(dx*dx+dy*dy)})
+        }
+        wheel.userData.racingProfile={top,bottom:-bottom,grip:segments,paddles}
+      }
+      const {position,normal}=handle.attributes,indices=Array.from(handle.index.array)
+      const thread=[]
+      for(let station=0;station<=36;station++){
+        const center=spine.getPointAt(station/36)
+        const tangent=handle.tangents[station]
+        const forward=new T.Vector3(0,0,1).addScaledVector(tangent,-tangent.z).normalize()
+        const across=new T.Vector3().crossVectors(forward,tangent)
+        const shoulder=T.MathUtils.smoothstep(Math.abs(center.x),.096,.132)
+        const thickness=.008+.011*shoulder
+        for(let step=0;step<=14;step++){
+          const angle=step*Math.PI/7
+          const direction=forward.clone().multiplyScalar(Math.cos(angle)).addScaledVector(across,Math.sin(angle))
+          normal.setXYZ(station*15+step,direction.x,direction.y,direction.z)
+          const sample=direction.multiplyScalar(thickness).add(center)
+          position.setXYZ(station*15+step,sample.x,sample.y,sample.z)
+        }
+        if(Math.abs(center.x)>.107)thread.push(new T.Vector3().fromBufferAttribute(position,station*15+(side>0?13:1)))
+      }
+      for(let step=1;step<13;step++)indices.push(0,step,step+1,540,541+step,540+step)
+      handle.setIndex(indices)
+      add(wheel,handle,rubber)
+      add(wheel,new T.TubeGeometry(new T.CatmullRomCurve3(thread),34,.001,6),enamel)
       const labels=mapping?mapping[side<0?0:1]:grandPrix?(side<0?['PIT','RAD','N','OV']:['DRS','+1','ACK','−1']):side<0?['PIT','RAD','WIP','HYB']:['FLA','TC','ACK','LIM']
       for(let index=0;index<count;index++){
-        const across=side*((grandPrix?0.093:0.082)+Math.sin(index*Math.PI/(count-1))*0.011)
+        const base=grandPrix?.093:index===count-1&&dials===4?.091:.082
+        const across=side*(base+Math.sin(index*Math.PI/(count-1))*.011)
         const rise=top-0.026-index*(top+bottom-0.068)/(count-1)
-        disc(wheel,black,across,rise,0.007,0.013,0.008)
+        add(wheel,buttonSeat,black,across,rise,0).rotation.x=Math.PI/2
+        let mount=wheel,x=across,y=rise
+        let ring=controlColors[side>0?3-index:index]
         if(grandPrix&&labels[index]==='DRS'){
-          const status=basic(0x43454b);status.name='drs-indicator'
-          disc(wheel,status,across,rise,0.012,0.011,0.006)
-          panel.dragIndicator=sim=>status.color.setHex(wingLamp(sim))
-          const button=new T.Group();button.name='drs-switch';wheel.add(button)
-          button.position.set(across,rise,0)
-          disc(button,black,0,0,0.016,0.009,0.004)
-          inscription(button,labels[index],0,0,0.0185,0.015,0.007)
-          continue
-        }else disc(wheel,controlColors[side>0?3-index:index],across,rise,0.012,0.011,0.006)
-        disc(wheel,black,across,rise,0.016,0.009,0.004)
-        inscription(wheel,labels[index],across,rise,0.0185,0.015,0.007)
+          ring=basic(0x43454b);ring.name='drs-indicator'
+          panel.dragIndicator=sim=>ring.color.setHex(wingLamp(sim))
+          mount=new T.Group();mount.name='drs-switch';wheel.add(mount)
+          mount.position.set(across,rise,0);x=0;y=0
+        }
+        add(wheel,indicatorRing,ring,across,rise,0).rotation.x=Math.PI/2
+        add(mount,buttonCap,black,x,y,0).rotation.x=Math.PI/2
+        inscription(mount,labels[index],x,y,0.01816,0.014,0.0068)
       }
-      const paddle=new T.Group();wheel.add(paddle);paddle.position.set(side*0.117,-0.016,-0.033)
+      const paddle=new T.Group();wheel.add(paddle);paddle.position.set(side*0.117,-0.016,-0.04)
       paddleBlade(paddle,carbon,side,0.037,0.029,0.103,0.011,0.141)
       batch(paddle);paddles.push({paddle,side})
     }
+    const dialSeat=new T.LatheGeometry([
+      [0.0175,0.003],[0.0175,0.0098],[0.017,0.011],[0.0135,0.011]
+    ].map(point=>new T.Vector2(...point)),36)
+    const selector=new T.LatheGeometry([
+      [0.0117,0.013],[0.0117,0.0154],[0.0106,0.0199],[0.0098,0.0205],[0,0.0205]
+    ].map(point=>new T.Vector2(...point)),60)
+    const {position}=selector.attributes
+    for(let vertex=0;vertex<position.count;vertex++){
+      const across=position.getX(vertex),depth=position.getZ(vertex)
+      const ridge=1+0.064*Math.cos(15*Math.atan2(across,depth))
+      position.setX(vertex,across*ridge);position.setZ(vertex,depth*ridge)
+    }
+    selector.computeVertexNormals()
+    const majorTick=new T.BoxGeometry(0.0026,0.0015,0.0006)
+    const minorTick=new T.BoxGeometry(0.0018,0.0008,0.0006)
     for(let index=0;index<dials;index++){
       const east=(index-(dials-1)/2)*0.039,up=0.032-bottom
-      disc(wheel,anodized,east,up,0.006,0.017,0.01)
+      add(wheel,dialSeat,anodized,east,up,0).rotation.x=Math.PI/2
       disc(wheel,controlColors[index],east,up,0.012,0.014,0.006)
-      const knob=new T.CylinderGeometry(0.0106,0.0117,0.009,60,2)
-      const {position}=knob.attributes
-      for(let vertex=0;vertex<position.count;vertex++){
-        const across=position.getX(vertex),depth=position.getZ(vertex)
-        const ridge=1+0.064*Math.cos(15*Math.atan2(across,depth))
-        position.setX(vertex,across*ridge);position.setZ(vertex,depth*ridge)
-      }
-      knob.computeVertexNormals()
-      add(wheel,knob,black,east,up,0.016).rotation.x=Math.PI/2
+      add(wheel,selector,black,east,up,0).rotation.x=Math.PI/2
       for(let tick=0;tick<12;tick++){
         const angle=tick*Math.PI/6
-        add(wheel,new T.BoxGeometry(tick%3?0.002:0.003,tick%3?0.0008:0.0015,0.001),alloy,east+0.0155*Math.cos(angle),up+0.0155*Math.sin(angle),0.0113).rotation.z=angle
+        add(wheel,tick%3?minorTick:majorTick,alloy,east+0.0155*Math.cos(angle),up+0.0155*Math.sin(angle),0.0111).rotation.z=angle
       }
       const rotation=(index-1)*Math.PI/6
       pad(wheel,anodized,east,up,0.021,0.0054,0.019,0.0036,0.0014).rotation.z=rotation
       add(wheel,new T.BoxGeometry(0.0016,0.007,0.00055),controlColors[index],east-0.0052*Math.sin(rotation),up+0.0052*Math.cos(rotation),0.0229).rotation.z=rotation
-      inscription(wheel,(mapping?mapping[2]:grandPrix?['DIFF','ERS','MAP','BB']:['TC','ERS','MAP','BB'])[index],east,up+0.023,0.006,0.024,0.008)
+      inscription(wheel,(mapping?mapping[2]:grandPrix?['DIFF','ERS','MAP','BB']:['TC','ERS','MAP','BB'])[index],east,up+0.023,0.00516,0.024,0.008)
     }
   }else if(ultra){
     for(const side of [-1,1]){
@@ -8030,12 +10297,16 @@ export function cockpit(car,bonnet){
     sculptRim(wheel,roadRimRadius,lining,basic(0xe4dac7),null,{slim:true})
   }else if(flatSix){
     sculptRim(wheel,roadRimRadius,lining,thread,gtTouring?null:yellow)
+    wheel992(wheel,trim992)
   }else if(!sport||analogue){
     const marker=!italia&&!chiron&&!f1&&!mx5&&!nsx&&!spyder&&!range&&!huayra&&!classic&&!sedan&&!lotus
-    const flatten=italia||revuelto||urus?0.019:avant||gti||nismo?0.013:0
-    const gripMaterial=classic||vintage||nsx?null:rally?brushedFabric():rubber
-    if(rally)panel.suede=gripMaterial.map
-    sculptRim(wheel,roadRimRadius,leather,thread,marker?yellow:null,{gripMaterial,flatten,crown:italia?carbon:null,slim:classic||vintage})
+    const flatten=laFerrari ? .025 : italia ? .022 : revuelto||urus ? .019 : avant||gti||nismo||huayra||chiron ? .013 : 0
+    const gripMaterial=classic||vintage||nsx?null:rally||huayra||laFerrari?brushedFabric():chiron?accentHide:rubber
+    if(rally||huayra||laFerrari)panel.suede=gripMaterial.map
+    const composite=italia||huayra||chiron?carbon:null
+    sculptRim(wheel,roadRimRadius,chiron?accentHide:leather,thread,marker?yellow:null,{
+      gripMaterial,flatten,upperFlatten:laFerrari ? .013 : 0,crown:composite,lower:composite,collar:chiron?alloy:null,slim:classic||vintage
+    })
   }else{
     for(const side of [-1,1])tube(wheel,leather,[[0.072*side,0.055,0],[0.146*side,0.062,0],[0.157*side,0.025,0.004],[0.141*side,-0.068,0],[0.097*side,-0.088,0]],0.022)
   }
@@ -8101,22 +10372,24 @@ export function cockpit(car,bonnet){
     }
     const paddle=new T.Group()
     wheel.add(paddle);paddle.position.set(side*0.117,-0.022,-0.026)
-    if(laFerrari){
-      paddle.position.set(side*0.129,-0.042,-0.041)
+    if(italia){
+      paddle.position.set(side*.129,-.042,-.041)
       pad(paddle,anodized,-side*0.046,0.003,-0.006,0.096,0.023,0.018,0.007)
       pad(paddle,alloy,side*0.013,0.059,0.001,0.003,0.136,0.004,0.001).rotation.z=-side*0.148
     }
     if(huayra)paddle.position.set(side*0.139,-0.05,-0.026)
     if(flatSix){
       paddle.name=side<0?'pdk-downshift':'pdk-upshift'
-      paddle.position.y=-0.033
+      paddle.position.set(side*.117,-.033,-.034)
     }
-    const length=laFerrari?0.161:chiron||range||huayra||revuelto?0.13:0.098
-    paddleBlade(paddle,chiron||huayra||revuelto?alloy:gtTouring?anodized:carbon,side,laFerrari?0.05:0.043,0.033,length,0.011,0.148)
+    const length=laFerrari?.161:car.id===34?.147:chiron||range||huayra||revuelto?.13:.098
+    paddleBlade(paddle,chiron||huayra||revuelto||car.id===34?alloy:gtTouring?anodized:carbon,side,italia?.05:.043,.033,length,.011,.148)
     if(range)pad(paddle,paddleEdge,side*0.015,0.043,0.005,0.003,0.118,0.003,0.001).rotation.z=-side*0.148
     batch(paddle);paddles.push({paddle,side})
-    pad(wheel,anodized,side*0.107,-0.003,-0.005,0.141,0.064,0.022,0.012).rotation.z=side*0.042
-    pad(wheel,black,side*0.103,-0.002,0.005,0.085,0.055,0.019,0.011)
+    if(!huayra&&!italia&&!flatSix){
+      pad(wheel,chiron?alloy:anodized,side*.107,-.003,-.005,.141,chiron ? .052 : .064,.022,.011).rotation.z=side*.042
+      pad(wheel,chiron?carbon:black,side*.103,-.002,.005,.085,chiron ? .044 : .055,.019,.009)
+    }
     if(avant){
       pad(wheel,alloy,side*0.039,-0.1,0,0.029,0.147,0.014,0.006).rotation.z=-side*0.124
       pad(wheel,black,side*0.039,-0.1,0.007,0.021,0.139,0.007).rotation.z=-side*0.124
@@ -8159,15 +10432,39 @@ export function cockpit(car,bonnet){
       continue
     }
     if(huayra){
-      pad(wheel,alloy,side*0.042,-0.103,-0.003,0.022,0.161,0.016,0.007).rotation.z=-side*0.187
-      pad(wheel,carbon,side*0.104,-0.002,0.012,0.081,0.047,0.009)
-      for(const level of [-1,1]){
-        disc(wheel,alloy,side*0.119,level*0.012,0.018,0.009,0.004)
-        disc(wheel,level===1?red:black,side*0.119,level*0.012,0.021,0.006,0.004)
+      // A pair of tapered pods carry the two metal keys on either side of
+      // the leather centre. The lower tongue is a single open carbon fork.
+      if(side<0){
+        for(const branch of [-1,1]){
+          const link=[[branch*.019,-.054,.006],[branch*.018,-.084,.008],[branch*.008,-.122,.007],[0,-.132,.006]]
+          tube(wheel,carbon,link,.008)
+          tube(wheel,anodized,link.map(([x,y,z])=>[x,y,z+.007]),.00155)
+        }
+        tube(wheel,carbon,[[0,-.129,.006],[0,-.15,.004],[0,-.172,0]],.008)
       }
-      disc(wheel,anodized,side*0.086,0,0.021,0.014,0.013)
-      add(wheel,new T.TorusGeometry(0.014,0.0013,7,32),alloy,side*0.086,0,0.027)
-      pad(wheel,alloy,side*0.086,0.009,0.028,0.002,0.006,0.001)
+      const blade=new T.Shape()
+      blade.moveTo(.045*side,.031)
+      blade.bezierCurveTo(.09*side,.026,.157*side,.014,.162*side,-.001)
+      blade.bezierCurveTo(.162*side,-.015,.091*side,-.024,.045*side,-.026)
+      blade.closePath()
+      pad(wheel,carbon,side*.111,-.002,-.006,.145,.028,.018,.008)
+      const shape=new T.ExtrudeGeometry(blade,{depth:.012,bevelSize:.0021,bevelThickness:.002,bevelSegments:3,curveSegments:9})
+      add(wheel,shape,anodized,0,0,.003)
+      const face=add(wheel,new T.ShapeGeometry(blade,9),black,.013*side,0,.0172)
+      face.scale.set(.84,.7,1)
+      for(const x of [.084,.112]){
+        disc(wheel,anodized,side*x,0,.018,.009,.004,20)
+        const key=add(wheel,new T.SphereGeometry(.0067,16,10),alloy,side*x,0,.02)
+        key.scale.z=.68
+      }
+      disc(wheel,anodized,side*.087,-.041,.004,.019,.024,24)
+      disc(wheel,black,side*.087,-.041,.017,.0165,.006,24)
+      add(wheel,new T.TorusGeometry(.011,.0015,6,24),alloy,side*.087,-.041,.02)
+      pad(wheel,alloy,side*.087,-.034,.021,.002,.005,.001)
+      for(let i=-2;i<=2;i++){
+        const angle=i*.567
+        disc(wheel,i===(side>0?2:-2)?red:alloy,side*.087+Math.sin(angle)*.0143,-.041+Math.cos(angle)*.0143,.02,.0015,.001,10)
+      }
       continue
     }
     if(suv){
@@ -8211,43 +10508,79 @@ export function cockpit(car,bonnet){
       continue
     }
     if(italia){
-      pad(wheel,carbon,side*0.057,-0.071,-0.005,0.034,0.166,0.02,0.012).rotation.z=-side*0.564
-      pad(wheel,red,side*0.113,0.006,0.017,0.029,0.013,0.009)
-      inscription(wheel,side===1?'▶':'◀',side*0.113,0.006,0.022,0.022,0.01,'#f8e8d0','#bf1614')
-      const switchX=side*0.074
-      disc(wheel,anodized,switchX,-0.028,0.011,0.03,0.023)
-      disc(wheel,black,switchX,-0.028,0.022,0.027,0.009)
+      // Wings support the switches and sweep down towards the single centre spoke.
       if(side<0){
-        disc(wheel,red,switchX,-0.028,0.026,0.019,0.011)
-        inscription(wheel,'START',switchX,-0.028,0.032,0.028,0.009,'#fff5e7','#ca1612')
+        pad(wheel,carbon,0,-.119,-.005,.067,.102,.023,.009)
+        pad(wheel,carbon,0,-.12,.004,.056,.091,.013,.006)
+        if(laFerrari){
+          pad(wheel,alloy,0,-.16,.017,.063,.012,.003,.0014)
+          inscription(wheel,'LaFerrari',0,-.16,.0187,.054,.009,'#313434','#d6d8d6')
+        }
+      }
+      const cheek=new T.Shape()
+      cheek.moveTo(.033*side,.032)
+      cheek.bezierCurveTo(.103*side,.04,.124*side,.021,.175*side,.023)
+      cheek.lineTo(.18*side,-.009)
+      cheek.quadraticCurveTo(.121*side,-.013,.117*side,-.043)
+      cheek.quadraticCurveTo(.116*side,-.087,.093*side,-.092)
+      cheek.lineTo(.021*side,-.102);cheek.closePath()
+      const geometry=new T.ExtrudeGeometry(cheek,{depth:.019,curveSegments:10,bevelThickness:.003,bevelSize:.004,bevelSegments:3})
+      add(wheel,geometry,laFerrari?carbon:anodized,0,0,-.011)
+      const x=side*.123
+      pad(wheel,black,x,.004,.015,.029,.025,.013,.005)
+      inscription(wheel,side>0?'▶':'◀',x,.004,.0217,.017,.01,'#f4f4ec','#141518')
+      const switchX=side*.088,y=-.056
+      disc(wheel,alloy,switchX,y,.012,.028,.019,42)
+      disc(wheel,black,switchX,y,.021,.0255,.007,42)
+      if(side<0){
+        disc(wheel,red,switchX,y,.026,.0205,.011)
+        inscription(wheel,'ENGINE',switchX,y+.004,.0318,.026,.007,'#ffe5e3','#ca1612')
+        inscription(wheel,'START',switchX,y-.004,.0318,.028,.009,'#fff5e7','#ca1612')
+        disc(wheel,anodized,-.1,-.015,.015,.014,.012,24)
+        disc(wheel,black,-.1,-.015,.023,.011,.006,24)
+        pad(wheel,alloy,-.101,-.014,.0263,.0023,.009,.001).rotation.z=.48
       }else{
         for(let notch=0;notch<5;notch++){
-          const angle=notch*0.63+0.31
-          pad(wheel,notch<2?red:alloy,switchX+Math.cos(angle)*0.022,-0.028+Math.sin(angle)*0.022,0.028,0.004,0.004,0.003)
+          const a=notch*.63+.31
+          pad(wheel,notch<2?red:alloy,switchX+Math.cos(a)*.022,y+Math.sin(a)*.022,.025,.004,.004,.003,.001)
         }
-        disc(wheel,red,switchX,-0.028,0.027,0.015,0.014)
-        pad(wheel,red,switchX-0.004,-0.024,0.033,0.011,0.033,0.006).rotation.z=0.786
+        disc(wheel,red,switchX,y,.027,.0135,.014)
+        pad(wheel,red,switchX-.004,y+.004,.033,.011,.033,.006).rotation.z=.786
+        pad(wheel,black,.1,-.015,.015,.024,.021,.011,.004)
+        inscription(wheel,'+  −',.1,-.015,.0208,.018,.008,'#f5eee4','#16171a')
       }
       continue
     }
     for(const level of [-1,1]){
-      pad(wheel,anodized,side*0.101,level*0.014,0.016,0.027,0.016,0.008)
-      inscription(wheel,level<0?'▼':'▲',side*0.101,level*0.014,0.021,0.022,0.011)
+      pad(wheel,anodized,side*0.101,level*0.014,flatSix?.0147:.016,flatSix?.024:.027,flatSix?.013:.016,.008)
+      inscription(wheel,level<0?'▼':'▲',side*0.101,level*0.014,flatSix?.0191:.021,0.022,0.011)
     }
-    pad(wheel,alloy,side*0.129,0,0.017,0.012,0.023,0.008)
-    for(let ridge=0;ridge<5;ridge++)pad(wheel,black,side*0.129,0.004*(ridge-2),0.021,0.012,0.001,0.001)
+    if(flatSix){
+      const roller=offlineTrim(wheel,side<0?'leftRoller':'rightRoller')
+      mountThumbRoller(roller,side,pad,add,black,anodized,alloy)
+      batch(roller,true,wheelPalette)
+    }
+    else{
+      pad(wheel,alloy,side*0.129,0,0.017,0.012,0.023,0.008)
+      for(let ridge=0;ridge<5;ridge++)pad(wheel,black,side*0.129,0.004*(ridge-2),0.021,0.012,0.001,0.001)
+    }
     if(!sport)pad(wheel,gtTouring?anodized:carbon,side*0.027,-0.104,-0.007,0.033,0.116,0.016).rotation.z=side*0.15
+    const wheelDial=(word,x,y,z,redFace=false)=>{
+      // The shallow inner cylinders support both the offline and GLB shells.
+      disc(wheel,black,x,y,z+.018,.0237,.0206)
+      disc(wheel,anodized,x,y,z+.03,.01984,.007)
+      disc(wheel,redFace?red:rubber,x,y,z+.034,.01586,.007)
+      const trim=offlineTrim(wheel,'dial-'+word)
+      trim.position.set(x,y,z)
+      mountWheelDial(trim,add,pad,anodized,alloy,red,redFace)
+      batch(trim,true,wheelPalette)
+      inscription(wheel,word,x,y,z+.038,.027,.011,'#f7fafc',redFace?'#ad1512':'#121418')
+    }
     if(gtTouring||gtStandard){
       pad(wheel,black,side*0.027,-0.104,0.002,0.022,0.115,0.005).rotation.z=side*0.15
       if(side>0){
         pad(wheel,black,0.091,-0.041,0.003,0.041,0.077,0.025,0.009).rotation.z=0.3
-        disc(wheel,anodized,0.099,-0.055,0.018,0.023,0.02)
-        disc(wheel,rubber,0.099,-0.055,0.03,0.019,0.009)
-        for(let step=0;step<24;step++){
-          const angle=step*Math.PI/12
-          pad(wheel,alloy,0.099+0.021*Math.cos(angle),-0.055+0.021*Math.sin(angle),0.028,0.002,0.001,0.002).rotation.z=angle
-        }
-        inscription(wheel,'MODE',0.099,-0.055,0.035,0.027,0.011)
+        wheelDial('MODE',.099,-.055,-.0028)
       }
       continue
     }
@@ -8258,6 +10591,9 @@ export function cockpit(car,bonnet){
         pad(wheel,black,east-side*0.009,up+0.023,0.003,0.046,0.084,0.025,0.009).rotation.z=side*0.389
         if(side<0&&level>0){
           pad(wheel,black,-0.136,-0.056,0.009,0.057,0.032,0.028,0.009)
+          const guard=offlineTrim(wheel,'guard')
+          mountDrsGuard(guard,pad,add,black,anodized,alloy)
+          batch(guard,true,wheelPalette)
           const button=new T.Group();button.name='drs-switch';wheel.add(button)
           button.position.set(-0.14,-0.056,0)
           pad(button,rubber,0,0,0.023,0.029,0.014,0.006,0.003)
@@ -8267,6 +10603,9 @@ export function cockpit(car,bonnet){
           add(wheel,new T.TorusGeometry(0.005,0.0014,8,24),status,-0.14,-0.0445,0.024)
           panel.dragIndicator=sim=>status.color.setHex(sim.airbrake>0.1?0xff4938:wingLamp(sim))
         }
+        const word=side>0?(level>0?'MODE':'ESC TC'):(level>0?'PASM':'PTV+')
+        wheelDial(word,east,up,0,side>0&&level<0)
+        continue
       }
       disc(wheel,black,east,up,0.018,0.024,0.021)
       disc(wheel,anodized,east,up,0.03,0.02,0.007)
@@ -8339,10 +10678,34 @@ export function cockpit(car,bonnet){
     if(electric){
       inscription(wheel,car.brand.toUpperCase(),0,0.01,0.034,0.068,0.018,'#eceff4','#202127')
       if(ultra)inscription(wheel,'ULTRA',0,-0.009,0.034,0.046,0.012,'#ffe130','#202127')
+    }else if(huayra){
+      wheel.userData.hubRadius=.068
+      disc(wheel,anodized,0,0,.012,.068,.024,64)
+      const boss=add(wheel,new T.SphereGeometry(.064,40,16),accentHide,0,0,.025)
+      boss.scale.z=.24
+      add(wheel,new T.TorusGeometry(.065,.0034,7,64),black,0,0,.028)
+      add(wheel,new T.TorusGeometry(.061,.0007,5,56),thread,0,0,.03)
+      inscription(wheel,'P A G A N I',0,0,.0406,.046,.008,'#531522',null)
+    }else if(chiron){
+      const boss=add(wheel,new T.SphereGeometry(.052,36,14),accentHide,0,0,.027)
+      boss.scale.set(.92,1,.234)
+      add(wheel,new T.TorusGeometry(.036,.0015,7,56),alloy,0,0,.036)
+      inscription(wheel,'B U G A T T I',0,0,.04,.056,.011,'#c3c5bd',null)
     }else if(italia){
-      disc(wheel,anodized,0,0.001,0.033,0.023,0.004)
-      disc(wheel,yellow,0,0.001,0.036,0.02,0.003)
-      inscription(wheel,laFerrari?'V12':'458',0,0.001,0.038,0.029,0.015,'#161716','#ffc622')
+      wheel.userData.hubRadius=.069
+      const cushion=new T.SphereGeometry(1,48,26),points=cushion.attributes.position
+      const soften=n=>Math.sign(n)*Math.pow(Math.abs(n),.68)
+      for(let index=0;index<points.count;index++){
+        const t=soften(points.getY(index))
+        points.setXYZ(index,soften(points.getX(index))*(.071+.014*t),.077*t-.012,.026*soften(points.getZ(index)))
+      }
+      cushion.computeVertexNormals()
+      add(wheel,cushion,leather,0,0,.016)
+      disc(wheel,anodized,0,.002,.039,.029,.009,44)
+      add(wheel,new T.TorusGeometry(.024,.0024,7,48),black,0,.002,.044)
+      disc(wheel,yellow,0,.002,.044,.0215,.003)
+      inscription(wheel,laFerrari?'V12':'458',0,.002,.0459,.03,.015,'#161716','#ffc622')
+      inscription(wheel,'AIRBAG',0,-.044,.0413,.034,.007,'#2f2d2c',null).rotation.x=.086
     }else if(nsx||civic){
       const badge=metal(0xe3e3dc,0.63,0.24)
       const cap=add(wheel,new T.SphereGeometry(0.022,48,24),red,0,0,0.031)
@@ -8374,18 +10737,36 @@ export function cockpit(car,bonnet){
         disc(wheel,anodized,east,up,0.033,0.004,0.002)
         add(wheel,new T.CylinderGeometry(0.0016,0.0016,0.0004,6),black,east,up,0.0342).rotation.x=Math.PI/2
       }
-    }else inscription(wheel,gt3?'GT3 RS':flatSix?'GT3':car.brand.toUpperCase(),0,0.006,0.032,0.061,0.018)
+    }else if(flatSix){
+      inscription(wheel,'AIRBAG',0,-.028,.03178,.024,.006,'#5c5d60','#191a1d')
+    }else inscription(wheel,car.brand.toUpperCase(),0,0.006,0.032,0.061,0.018)
   }
   if(sport)wheel.scale.setScalar(0.87)
   if(mp44){wheel.scale.setScalar(0.729);wheel.position.y=-0.201}
   if(lotus)wheel.position.y=-0.196
   if(classic||rotary){wheel.scale.setScalar(1);wheel.position.y=-0.214}
   if(panel.rallyDials)wheel.position.y=-0.207
+  let updateLights
+  if(italia)updateLights=ferrariShiftLamps(wheel,anodized,black)
+  else if(!analogue&&!electric&&!flatSix&&!chiron&&!senna&&!f1&&!mx5&&!nsx&&!spyder&&!jesko&&!suv&&!huayra&&!blackwing&&!compact&&!revuelto&&!nismo&&!sedan){
+    const mount=yoke||grandPrix?wheel:cluster
+    const lights=revStrip(mount,car.id,offset=>{
+      return [offset*(grandPrix?0.0075:0.008),valkyrie?0.079:one?0.094:grandPrix?0.066:0.073,yoke?0.025:grandPrix?0.017:0.011]
+    },0.0023)
+    lights.name='shift-lights';updateLights=mount.userData.updateLights
+    if(grandPrix||racer||yoke)lampSockets(mount,anodized,lights)
+  }
+  if(racer)batch(cluster)
   const sightline=mx5||nsx||f1||spyder||nismo?fitDialControls(wheel,cluster,car):null
+  if(panel.driveWindows){
+    wheel.userData.spokePorts={holes:[],switches:true,halfWidth:huayra ? .023 : .029,lowerWidth:huayra ? .012 : .041}
+    panel.displayEdge=driveWindowSightline(cluster,wheel,panel.driveWindows)
+  }
   const speedPointer=cvt&&cluster.getObjectByName('speed-needle')
-  const displayEdge=panel.gauges&&car.id!==12?dialSightline(wheel,cluster,panel.gauges[1]):
+  const speedGauge=panel.gauges&&car.id!==12?panel.gauges[1]:null
+  const displayEdge=speedGauge?dialEdge(cluster,speedGauge.needle.position,0.89*speedGauge.radius,wheel,true):
     speedPointer?dialEdge(cluster,speedPointer.position,speedPointer.userData.length,wheel):
-    sightline?null:panel.displayEdge??displaySightline(cluster,screen,cluster.parent===wheel?null:wheel)
+    sightline?null:panel.displayEdge??displaySightline(cluster,screen,cluster.parent===wheel?null:wheel,panel.driveCenter)
   if(grandPrix){wheel.position.y=-0.165;wheel.scale.setScalar(0.963)}
   if(flatSix){wheel.scale.setScalar(0.918);wheel.position.y=-0.207;cluster.position.y=-0.15}
   if(yoke){wheel.scale.setScalar(0.92);wheel.position.y=valkyrie?-0.163:ep9?-0.219:-0.237}
@@ -8394,8 +10775,9 @@ export function cockpit(car,bonnet){
   if(nevera||taycan||ioniq)wheel.position.y=-0.217
   if(ultra)wheel.position.y=-0.198
   if(huayra)wheel.position.y=-0.218
+  if(chiron||car.id===34)wheel.position.y=chiron?-.212:-.211
   if(laFerrari){wheel.position.y=-0.201;wheel.scale.setScalar(0.913)}
-  if(laFerrari||jesko){
+  if(italia||jesko){
     const column=new T.Group();root.add(column);column.name='steering-column'
     column.position.copy(wheel.position);column.scale.copy(wheel.scale)
     for(const {paddle,side} of paddles){
@@ -8407,16 +10789,9 @@ export function cockpit(car,bonnet){
   const hands=gloves(root,wheel,!yoke&&!plaid&&(!sport||analogue),car,rubber,thread,paddles,bonnet?.suit,panel.shift?.side)
   const base=competition||classic||formula?null:windscreenBase(root,car,f1?0:mirrorSide,rubber,pane)
   const updateTrim=closeTrim?cabinTrim():null
-  batch(root);batch(wheel)
-  let updateLights
-  if(!analogue&&!electric&&!flatSix&&!chiron&&!senna&&!f1&&!mx5&&!nsx&&!spyder&&!jesko&&!suv&&!huayra&&!blackwing&&!compact&&!revuelto&&!nismo&&!sedan){
-    const mount=italia||yoke||grandPrix?wheel:cluster
-    const lights=revStrip(mount,car.id,offset=>{
-      const angle=offset*0.034
-      return italia?[roadRimRadius*Math.sin(angle),roadRimRadius*Math.cos(angle),0.019]:[offset*(grandPrix?0.0075:0.008),valkyrie?0.079:one?0.094:grandPrix?0.066:0.073,yoke?0.025:grandPrix?0.017:0.011]
-    },0.0023)
-    lights.name='shift-lights';updateLights=mount.userData.updateLights
-  }
+  finishLegends()
+  batch(root);batch(wheel,true,wheelPalette)
+  if(flatSix)batchWheelTrim(wheel)
   const hud=electric&&!plaid&&!quad||blackwing||cooper?instrumentPanel(car,'projection'):null
   function readout(map,depthTest){
     map.generateMipmaps=false;map.minFilter=T.LinearFilter
@@ -8429,7 +10804,7 @@ export function cockpit(car,bonnet){
     headUp=readout(hud.map,true)
     headUp.scale.set(1.34,1.14,1);headUp.position.set(-0.392,0.043,-0.931)
     if(cooper){headUp.scale.set(0.82,0.85,1);headUp.position.set(0,-0.104,-0.58);headUp.rotation.x=-0.19}
-    else if(innerGlass)projectInsideGlass(headUp,innerGlass)
+    else if(innerGlass)projectInsideGlass(headUp,innerGlass.plane)
     hudEdge=faceSightline(headUp,wheel)
   }
   function auxiliaryReadout(){
@@ -8491,7 +10866,7 @@ export function cockpit(car,bonnet){
       const wing=panel.dragIndicator?drsStatus(sim):''
       if(wing==='OPENING'||wing==='CLOSING'){
         caption=wingCaption[wing];tint='#ffdf74';level=sim.trim
-      }else if(manual&&shift!==null&&sim.manualHold<=1){
+      }else if(manual&&!sim.manualLatched&&shift!==null&&sim.manualHold<=1){
         caption='转自动 '+(Math.ceil(sim.manualHold*10)/10).toFixed(1)+' s';tint='#92d5ff'
       }else if(wing){
         caption=wingCaption[wing];tint=wing==='DRS OPEN'?'#62ffaa':'#ffdf74'
@@ -8513,24 +10888,62 @@ export function cockpit(car,bonnet){
     driverView?.updateWorldMatrix(true,false)
     return Math.max(crossing,sightline?.(driverSeat,driverView)??0,displayEdge?.(driverView)??0)
   }
-  const rain=windshield(pane,wipers,formula,panel.bonnet,car,eyeOffset,glassShape,glassShape?bonnet.screenSample:undefined,panel.visor),cracks=formula?null:crackedGlass(root,mirrorSide,rain,car,bonnet?.screenSample)
+  let readoutClock=-1,readoutReset,readoutPlayer,readoutLevel=0,readoutTarget=0
+  function readoutVisibility(sim,target,oneShot){
+    const elapsed=sim.clock-readoutClock
+    const fresh=readoutClock<0||elapsed<0||elapsed>0.2||readoutReset!==sim.resetSerial||readoutPlayer!==sim.player
+    // A high-refresh display can draw the same physics tick more than once.
+    const changedView=elapsed===0&&target!==readoutTarget
+    readoutClock=sim.clock;readoutReset=sim.resetSerial;readoutPlayer=sim.player;readoutTarget=target
+    if(fresh||changedView||oneShot||externalSpeed||reducedMotion?.matches)readoutLevel=target
+    else readoutLevel=Math.max(target,readoutLevel-elapsed/0.14)
+    return readoutLevel
+  }
+  const rain=windshield(pane,wipers,formula,panel.bonnet,car,eyeOffset,glassShape,glassShape?bonnet.screenSample:undefined,panel.visor,native),cracks=formula?null:crackedGlass(root,mirrorSide,rain,car,bonnet?.screenSample)
+  let disposed=false
   root.userData.releaseMirrorTargets=()=>{rain.releaseFrame();mirror.releaseMirrorTargets()}
   lighting.displays(panel,hud)
-  let shifted=-1,shiftSide=0,previousPaddle,paddleReset,paddleClock=-1,paddlePlayer
+  let previousPaddle,paddleReset,paddleClock=-1,paddlePlayer
+  const signals={faults:null}
+  const screens=[panel.console,panel.passenger,panel.lower,panel.wheel,panel.tires,panel.dials].filter(Boolean)
+  const pulls=paddles.map(({paddle,side})=>({paddle,side,start:-1,initial:0}))
+  function paddlePull(pull,clock){
+    const age=clock-pull.start
+    if(pull.start<0||age<0||age>=0.15)return 0
+    if(age<0.054)return T.MathUtils.lerp(pull.initial,1,T.MathUtils.smoothstep(age,0,0.054))
+    return 1-T.MathUtils.smoothstep(age,0.075,0.15)
+  }
   function trackPaddles(sim){
     if(!paddles.length)return
     if(paddleClock<0||sim.resetSerial!==paddleReset||sim.clock<paddleClock||sim.player!==paddlePlayer){
-      shifted=-1;shiftSide=0
+      for(const pull of pulls){pull.start=-1;pull.initial=0}
     }else{
       const request=sim.lastPaddle!==previousPaddle?sim.lastPaddle?.direction:0
-      if(request===1||request===-1){shiftSide=request;shifted=sim.clock}
+      for(const pull of pulls)if(request===pull.side){
+        pull.initial=paddlePull(pull,sim.clock);pull.start=sim.clock
+      }
     }
     previousPaddle=sim.lastPaddle
     paddleReset=sim.resetSerial;paddleClock=sim.clock;paddlePlayer=sim.player
   }
   let awaySince=null,suspended=false,gaugeOwner,reusedMirror=false
+  // Return the driver's eye displacement caused by looking around the neck.
+  // The vector is expressed in cockpit/vehicle-local coordinates so callers
+  // can add it directly to the local cabin camera position. Keep the neutral
+  // pose exactly at zero and clamp malformed input because this method is
+  // also used while the loading camera is being reset.
+  const headRest=new T.Vector3(0,0.104,-0.074),headPose=new T.Vector3()
+  const headEuler=new T.Euler(0,0,0,'YXZ'),headTurn=new T.Quaternion()
+  function headOffset(yaw=0,pitch=0,target){
+    const east=Number.isFinite(yaw)?T.MathUtils.clamp(yaw,-0.78,0.78):0
+    const lift=Number.isFinite(pitch)?T.MathUtils.clamp(pitch,-0.38,0.38):0
+    headTurn.setFromEuler(headEuler.set(lift,east,0))
+    headPose.copy(headRest).applyQuaternion(headTurn).sub(headRest)
+    return (target??new T.Vector3()).copy(headPose)
+  }
   return {
-    root,eyeOffset,eyeHeight:eyeHeight(car),eyeDepth:eyeDepth(car),fov:mirror.fov,
+    root,hood:panel.bonnet?.hood,eyeOffset,eyeHeight:eyeHeight(car),eyeDepth:eyeDepth(car),fov:mirror.fov,headOffset,
+    prepareMarshalDisplay:marshals.prepare,
     wiperBlades:wipers.map(({arm,angle,angleSpan,direction,length})=>({
       plane:pane===root?null:pane.matrix.elements,
       east:arm.position.x,up:arm.position.y,south:arm.position.z,angle,angleSpan,direction,length
@@ -8539,9 +10952,9 @@ export function cockpit(car,bonnet){
       sim.windscreenShape=glassShape
       sim.roofPoints=roofPoints
       sim.openTop=!!bonnet?.openTop
-      mirror.quality(sim.settings.quality)
+      mirror.quality(sim.settings)
       if(!inCabin){
-        sliding=''
+        sliding='';readoutClock=-1
         rejoin.leave(sim)
         panel.advance?.(sim);panel.moveLever?.(sim,false);hands.advanceThumb?.(sim);trackPaddles(sim)
       }
@@ -8555,10 +10968,13 @@ export function cockpit(car,bonnet){
         awaySince=null;suspended=false
       }
       else if(!suspended){
+        // Keep the loading pass's targets resident at fixed 4K. Re-uploading a
+        // full wet frame and allocating the mirrors together stalls camera cuts.
+        const keepWarm=sim.settings.resolution===3840&&sim.settings.quality>=1.5&&!sim.settings.reducedCabin
         if(awaySince===null||sim.clock<awaySince)awaySince=sim.clock
-        if(sim.clock-awaySince>=0.75){
+        if(!keepWarm&&sim.clock-awaySince>=0.75){
           rain.releaseFrame();mirror.releaseMirrorTargets();suspended=true
-        }else if(!sim.settings.wet||sim.settings.quality<1.5)rain.releaseFrame()
+        }else if(!sim.settings.wet||sim.settings.quality<1.5||sim.settings.reducedCabin)rain.releaseFrame()
       }
       const stroke=rain.updateWipers(sim,inCabin)
       if(!inCabin){
@@ -8572,17 +10988,22 @@ export function cockpit(car,bonnet){
       moveDriver(sim)
       updateTrim?.(sim.settings.quality)
       marshals.update(sim)
-      mirror.quality(sim.settings.quality)
+      mirror.quality(sim.settings)
       wheel.rotation.z=steeringAngle(car,sim.steer)
       panel.level?.(wheel.rotation.z)
       panel.moveLever?.(sim)
       panel.moveTag?.(sim)
-      panel.flip?.(sim)
+      signals.faults=null
+      panel.flip?.(sim,signals)
+      trackPaddles(sim)
+      if(paddleEdge)paddleEdge.color.setHex(upshiftLight(sim)?0xff3429:upshiftLight(sim,0.84)?0xffae33:0xdcbc92)
+      for(const pull of pulls)pull.paddle.rotation.x=paddlePull(pull,sim.clock)*0.145
+      hands.update(panel.shift,sim,driverSeat)
       const obstruction=readoutObstruction(Math.abs(wheel.rotation.z))
       const mechanical=panel.gauges&&!externalSpeed&&car.id!==12
       const notice=mechanical||obstruction>0.01?readoutShift[shiftCaption(sim)]:''
-      const visibility=mechanical&&notice?1:obstruction
-      if(hud){headUp.visible=true;hud.update(sim)}
+      const visibility=readoutVisibility(sim,mechanical&&notice?1:obstruction,oneShot)
+      if(hud){headUp.visible=true;hud.update(sim,signals)}
       if(!overlay&&visibility>0.01)auxiliaryReadout()
       if(overlay)overlay.visible=visibility>0.01
       if(overlay?.visible){
@@ -8595,22 +11016,12 @@ export function cockpit(car,bonnet){
         hub.rotation.y=-suspension.steer;hub.position.y=rest+T.MathUtils.clamp(suspension.bump-sim.heave,-0.052,0.05)
         axle.rotation.x=suspension.spin;align()
       })
-      trackPaddles(sim)
-      const elapsed=sim.clock-shifted
-      const travel=elapsed>0&&elapsed<0.15?Math.sin(Math.PI*elapsed/0.15):0
-      if(paddleEdge)paddleEdge.color.setHex(upshiftLight(sim)?0xff3429:upshiftLight(sim,0.84)?0xffae33:0xdcbc92)
-      for(const {paddle,side} of paddles)paddle.rotation.x=side===shiftSide?travel*0.145:0
-      hands.update(panel.shift,sim)
-      if(!panel.flip)panel.update(sim)
-      const cover=sim.path?.track?shelter(sim.path.track,sim.progress,sim.side):0
-      const illuminate=lighting.update(sim,rain.material,base,cover)
-      panel.console?.update(sim)
-      panel.passenger?.update(sim)
-      panel.lower?.update(sim)
-      panel.wheel?.update(sim)
-      panel.tires?.update(sim)
-      panel.dials?.update(sim)
+      if(!panel.flip)panel.update(sim,signals)
+      // Set the spindle angle before sampling the projected blade shadow.
       panel.tach?.(sim)
+      const cover=sim.path?.track?shelter(sim.path.track,sim.progress,sim.side):0
+      const illuminate=lighting.update(sim,rain.material,base,cover,panel.bonnet)
+      for(const screen of screens)screen.update(sim,signals)
       panel.dragIndicator?.(sim)
       panel.alerts?.update(sim,oneShot)
       panel.stopwatch?.update(sim)
@@ -8633,15 +11044,18 @@ export function cockpit(car,bonnet){
       reusedMirror=false
       if(overlay?.visible)overlay.material.color.setScalar(output)
     },
-    renderMirror(renderer,scene,view,vehicle,now,seat,cabinView,sim,oneShot=false){
+    renderMirror(renderer,scene,view,vehicle,now,seat,cabinView,sim,oneShot=false,opponents){
       if(oneShot)mirror.refresh()
-      if(sim){mirror.quality(sim.settings.quality);moveDriver(sim);rejoin.prepare(sim)}
+      if(sim){mirror.quality(sim.settings);moveDriver(sim);rejoin.prepare(sim)}
       lighting.orient(scene,vehicle)
       externalSpeed=cabinView?.fov<60
       driverView=cabinView;driverSeat=seat??cabinView?.position
-      reusedMirror=mirror.render(renderer,scene,view,vehicle,now,driverSeat,cabinView,sim,rejoin.urgent)
+      innerGlass?.track(driverSeat,driverView,base?.sheen)
+      reusedMirror=mirror.render(renderer,scene,view,vehicle,now,driverSeat,cabinView,sim,rejoin.urgent,opponents)
     },
     dispose(){
+      if(disposed)return
+      disposed=true
       cracks?.dispose()
       if(gaugeOwner&&classicGauges.get(gaugeOwner)===panel.gauges)classicGauges.delete(gaugeOwner)
       base?.dispose()
@@ -8659,7 +11073,7 @@ export function cockpit(car,bonnet){
       panel.visor?.dispose()
       panel.bonnet?.dispose()
       for(const material of [carbon,leather,rubber,grille,...letters.values()])material.map.dispose()
-      panel.map.dispose();panel.console?.map.dispose();panel.stopwatch?.map.dispose();panel.dials?.dispose();projection?.dispose();hud?.map.dispose();mirror.dispose();rain.dispose();hands.dispose()
+      panel.map.dispose();panel.console?.map.dispose();panel.stopwatch?.map.dispose();panel.dials?.map.dispose();projection?.dispose();hud?.map.dispose();mirror.dispose();rain.dispose();hands.dispose()
     }
   }
 }

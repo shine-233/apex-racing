@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23121b25'/%3E%3Cpath fill='%23fa5428' d='M3 25 16 5h5l8 20h-6l-5-13-8 13Z'/%3E%3C/svg%3E">
 <title>APEX / 极点赛车</title>
 <style>STYLES</style>
 <body>
@@ -27,9 +28,9 @@
   <section class="deck">
     <button id="pickTrack"><div><small id="trackCount"></small><h2 id="circuit"></h2><span id="location"></span></div><canvas width="360" height="180" id="outline"></canvas><i>↗</i></button>
     <div class="options"><button id="mode"><small>比赛模式</small><b></b><i>⇄</i></button><button id="conditions"><small id="conditionsLabel">路况与辅助</small><b></b><i>↗</i></button></div>
-    <button class="primary" id="go"><span>开始驾驶</span><span class="arrow">⟶</span></button>
+    <button class="primary" id="go"><span class="race-entry"><span id="goLabel">开始比赛</span><small id="goDetails"></small></span><span class="arrow">⟶</span></button>
   </section>
-  <footer><span id="detail"></span><div class="push"></div><button id="about">操作与数据说明</button></footer>
+  <footer><span id="detail"></span><div class="push"></div><small id="pack"></small><button id="about">操作与数据说明</button></footer>
 </main>
 <section id="viewer" hidden>
   <div><b id="inspectTitle"></b><div id="measure"></div></div><button id="leave">返回车库　×</button>
@@ -37,16 +38,18 @@
   <nav><button data-angle="-0.94">透视</button><button data-angle="0">正面</button><button data-angle="-1.57079633">侧面</button><button data-angle="3.14159265">尾部</button><button data-angle="top">俯视</button><button id="wing" data-angle="wing">尾翼特写</button><button id="closer">＋</button><button id="further">−</button></nav>
 </section>
 <section id="hud" hidden>
+  <span id="frameRate" hidden></span>
   <div class="top"><div><small id="raceName"></small><b id="lap"></b></div><div><small>本圈时间</small><strong id="timer"></strong></div><div><small>最佳单圈</small><strong id="best"></strong></div></div>
   <div class="actions"><button title="重置 R" id="reset" data-icon="reset"></button><button title="视角 C" id="camera" data-icon="cam"></button><button title="暂停 Esc" id="pause" data-icon="pause"></button></div>
   <canvas id="map" width="480" height="360"></canvas><div id="hint"></div><div id="toast"></div>
-  <div id="corner"></div><button id="heat" title="胎压、胎温、制动温度与磨耗 T"></button><span id="damage"></span><span id="signal" role="status"></span>
+  <div id="corner"></div><button id="heat" title="胎压、胎温、制动温度与磨耗 T"></button><span id="damage"></span><span id="signal" aria-hidden="true"></span>
+  <span id="signalAnnouncement" role="status" aria-atomic="true" style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0"></span>
   <div class="speed"><div id="tach"><div></div></div><div class="digits"><strong id="velocity"></strong><small>KM/H</small><b id="gear"></b></div><div class="meter"><div id="brake"></div><div id="gas"></div></div><small id="revs"></small><div id="energy"></div></div>
   <div class="touch"><button data-key="KeyA">◀</button><button data-key="KeyD">▶</button><div class="push"></div><button data-key="KeyS">刹车</button><button data-key="KeyW">油门</button></div>
 </section>
-<section id="photo" hidden><button id="photoExit">返回暂停菜单　×</button><span id="photoInfo"></span><select id="photoLens" aria-label="拍照焦距"><option value="24">24 mm</option><option value="35" selected>35 mm</option><option value="55">55 mm</option></select><button id="photoSave">保存照片　↓</button></section>
+<section id="photo" hidden><button id="photoExit">返回暂停菜单　×</button><span id="photoInfo"></span><select id="photoLens" aria-label="拍照焦距"><option value="24">24 mm</option><option value="35" selected>35 mm</option><option value="55">55 mm</option></select><button id="photoTraceToggle" type="button" aria-pressed="false">静态车漆光追　关</button><span id="photoTraceStatus" aria-live="polite"></span><button id="photoSave">保存照片　↓</button></section>
 <dialog id="dialog"><div class="bar"><h2 id="title"></h2><button id="close" aria-label="关闭">×</button></div><div id="contents"></div></dialog>
 <template id="graphicsNotice"><dialog id="graphics" aria-labelledby="graphicsTitle"><div class="bar"><h2 id="graphicsTitle">画面中断</h2></div><div style="padding:24px"><p>正在等待浏览器恢复图形渲染。恢复后可继续操作。</p><p>长时间未恢复时可重新载入，当前比赛进度将丢失。</p><button id="reload" class="primary">重新载入游戏</button></div></dialog></template>
-<div id="loading"><div class="logo">APEX</div><span>正在装载车库…</span></div>
+<div id="loading" role="status" aria-live="polite"><div class="logo">APEX</div><div id="gridBrief" hidden><strong id="gridVenue"></strong><small id="gridSummary"></small><div id="gridStages" aria-hidden="true"><i></i><i></i><i></i><i></i></div><small id="gridTip"></small></div><span id="loadingText">正在装载车库…</span></div>
 <script>SCRIPT</script>
 </body></html>

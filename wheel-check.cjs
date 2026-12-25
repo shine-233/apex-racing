@@ -3366,7 +3366,7 @@ async function check(){
        let radial=0,vertices=0,halfWidth=0,periodTread=0
        let seatInside=Infinity,seatOutside=-Infinity,wallInside=Infinity,wallOutside=-Infinity
        const grooveEdges=[],grooveDepth=tyreMeshes[0].material.userData.deflection.grooveDepth
-       let wearVertices=0
+       const wearCandidates=[]
        axle.updateMatrixWorld(true)
        const axleInverse=axle.matrixWorld.clone().invert(),local=new Vector3()
        if(formula)measureFormula(axle,id,front,depth,radius,axleInverse)
@@ -3384,7 +3384,7 @@ async function check(){
            const distance=Math.hypot(up,south)
            if(id===3&&Math.abs(distance-radius+0.002)<0.00001)periodTread=Math.max(periodTread,2*Math.abs(east))
            if(grooveDepth&&Math.abs(radius-distance-grooveDepth)<0.0001&&Math.abs(east)<depth*0.315&&!grooveEdges.some(edge=>Math.abs(edge-east)<0.00005))grooveEdges.push(east)
-           if(grooveDepth&&Math.abs(radius-distance-grooveDepth+0.0016)<0.0001&&Math.abs(east)<depth*0.315)wearVertices++
+           if(grooveDepth&&Math.abs(radius-distance-grooveDepth+0.0016)<0.0001&&Math.abs(east)<depth*0.315)wearCandidates.push(east)
            radial=Math.max(radial,distance);vertices++
            halfWidth=Math.max(halfWidth,Math.abs(east))
            if(seatWidth&&Math.abs(distance-(rim-0.004))<0.0001){
@@ -3512,7 +3512,10 @@ async function check(){
              if(Math.abs(center-ratio*depth/2)>0.00005)throw Error(car.name+' incorrect asymmetric groove position')
            }
          }
-         if(wearVertices!==8*3*grooveEdges.length)throw Error(car.name+' missing wear indicators')
+         // Shoulder cuts may share the radial height of a wear bar. Each bar spans both groove edges.
+         const counts=grooveEdges.map(edge=>wearCandidates.filter(x=>Math.abs(edge-x)<.00005).length)
+         const wearVertices=counts.reduce((a,b)=>a+b,0)
+         if(counts.some(count=>count!==8*3)||wearVertices!==8*3*grooveEdges.length)throw Error(car.name+' wear indicator vertices '+wearVertices+' expected '+(8*3*grooveEdges.length)+' front '+front)
        }
        if(seatWidth){
          if(Math.abs(seatOutside-seatInside-seatWidth)>0.0005)throw Error(car.name+' incorrect bead width')

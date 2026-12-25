@@ -203,7 +203,9 @@ function location(path,lat,lon,heading,north,east){
   const start=path.get(0),rad=Math.PI/180
   const dx=(east-lon)*Math.cos((lat+north)*rad*.5),dy=north-lat
   const distance=Math.hypot(dx,dy)*rad*6371000
-  const bearing=Math.atan2(dx,dy)-heading*rad
+  // The geographic heading follows the timing line, while world yaw starts
+  // at -Z. Shanghai's grid points along +X, a quarter turn from that axis.
+  const bearing=Math.atan2(dx,dy)-heading*rad+(start.yaw??0)
   const x=Math.sin(bearing),z=-Math.cos(bearing)
   let outer=0
   for(const point of path.points)outer=Math.max(outer,(point.x-start.x)*x+(point.z-start.z)*z)

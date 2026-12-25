@@ -9,7 +9,7 @@ import {traceSpielbergFacilities} from './ray-drive-facilities.js'
 import {traceTrackSensors} from './ray-drive-track-sensors.js'
 import {montereyCopingProfile} from './monterey-barrier-profile.js'
 import {traceCurvePaint} from './curve-paint-rays.js'
-import {Color,Vector3,Vector4} from 'three'
+import {Color,Matrix4,Vector3,Vector4} from 'three'
 import {sarthePublicRoad,traceSarthePaint} from './sarthe-paint-rays.js'
 import {lagunaKerbColor,lagunaGravelEdge,lagunaShoulder,lipBands,lipProfile} from './laguna.js'
 import {concreteWall,guardrailPaint,hasCatchFence,lagunaGravel,paddedSpan,pitShoulder,kerbDivisions,kerbProfile,railInset,roadHeight,shoulderLevel,speedwayWall} from './surface.js'
@@ -89,6 +89,34 @@ function crossing(path,progress,project,batch,inverse,parts,transfers){
     }
   }
   if(layers)slab(layers)
+}
+
+// Both views trace the same deck, ribs and pitched gallery sections. The
+// photo hierarchy is centred on the car but retains world axes. Never send
+// the road strip, paint, or the driving worker's mutable hierarchy with it.
+export function capturePhotoCrossing(path,progress,center,transfers=[],triangleBudget=24000){
+  const parts=[],buffers=[]
+  if(!path?.track||!path.get||!Number.isFinite(progress)||!(triangleBudget>0))return {parts,triangles:0}
+  const project=(x,y,z)=>[x-center.x,y-center.y,z-center.z]
+  // Only geometry matters for photographic parallax and visibility. Merge
+  // the tunnel's many material groups into one pair of transferable arrays.
+  let packet
+  function batch(){return packet??=roadBatch()}
+  if(path.track.id==='MC'){
+    // A glossy ray reaches 72 m. Include the receiver and the end of the
+    // last six-metre section to avoid a gap near the two portals.
+    traceGallery(path,progress,true,project,batch,80)
+  }else{
+    const inverse=path.track.id==='FR'?new Matrix4().makeTranslation(-center.x,-center.y,-center.z):null
+    crossing(path,progress,project,batch,inverse,parts,buffers)
+  }
+  packet?.finish(parts,buffers,new Color(0x969898).multiplyScalar(.72).toArray())
+  const triangles=parts.reduce((n,p)=>n+(p.indices?.length??p.vertices.length/3)/3,0)
+  // Keep the deck atomic. Cutting a span at the budget boundary can leak
+  // sunlight through one side of the road. Only commit its private copies.
+  if(triangles>triangleBudget)return {parts:[],triangles:0}
+  transfers.push(...buffers)
+  return {parts,triangles}
 }
 
 export function driveRoadPatch(sim,inverse,transfers=[],reach=18,center=sim.progress){

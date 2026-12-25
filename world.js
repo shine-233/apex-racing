@@ -2606,9 +2606,12 @@ ${wet?`        float coverage=1.-smoothstep(stripeWidth+.055-edgeWidth,stripeWid
     if(splices)geo.setAttribute('splice',splices)
     if(colors)geo.setAttribute('color',colors)
     geo.setIndex(new T.BufferAttribute(indices,1));ribbonNormals(geo)
-    // surface.js writes roadWear to both copies of the same station. Wet
-    // gradients and deformable rails have independent per-quad attributes.
-    const share=!wet&&!colors&&!splices&&(mat===road||stripe||mat.nativeShoulder)
+    // Keep wet pavement with its later water-gradient attributes separate.
+    // Paint and shoulders use sampleRoad, checked by smoothRibbon before
+    // reusing a vertex. The later paintCover is a function of those same
+    // coordinates. Keep the CPU layout for all physical queries.
+    const share=!colors&&!splices&&(
+      mat===road?!wet:stripe||mat.nativeShoulder)
     if(mat===road||mat===apron||stripe||mat===railFace||mat===railFold)smoothRibbon(geo,share)
     // Only the three static corrugations differ by a vertical translation.
     // The top cap and independently deformable Glen rails stay separate.
@@ -3010,6 +3013,11 @@ ${wet?`        float coverage=1.-smoothstep(stripeWidth+.055-edgeWidth,stripeWid
       for(const {mesh,center,limit} of kerbTiles)mesh.visible=(east-center.x)**2+(south-center.z)**2<limit
     }
   }
+  // The race scene stays at the world origin. Seed manually positioned
+  // meshes on the first traversal, then let moving children propagate their
+  // own transforms without forcing every static track batch to multiply.
+  scene.matrixAutoUpdate=false
+  scene.matrixWorldNeedsUpdate=true
   return scene
 }
 

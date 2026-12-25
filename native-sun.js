@@ -380,6 +380,9 @@ function casterMaterial(material,source,side){
 function casterView(world){
   const depthScene=new Scene(),roots=depthScene.children
   depthScene.matrixWorldAutoUpdate=false
+  // Keep the track instance layout and light-frustum GPU culling on the
+  // borrowed view. Do not bring over the world's lights or render hooks.
+  if(world.userData?.sun)depthScene.userData.sun=world.userData.sun
   let count=0,warming=false
   function visit(object){
     if(!object.visible)return

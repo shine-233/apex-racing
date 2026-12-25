@@ -21,6 +21,7 @@ import {createLapCoach, mountLapCoach} from './lap-coach.ts'
 import {createLapPacer} from './lap-ghost-car.ts'
 import {eventLaps,gridColors} from './race-format.js'
 import {RaceQuality,delivery} from './runtime.ts'
+import {createNativeFrames} from './native-frames.ts'
 import {updateRaceFinish} from './vehicle-finish.js'
 import {featureReport,consumed} from './gpu-features.ts'
 import {testFeatures} from './feature-lab.ts'
@@ -7581,36 +7582,9 @@ let soundPending=false,gameReady=false
 let nativeFrames=null
 function beginNativeFrames(){
   adaptive.useTimer(renderer.passTimer?.stats)
-  const device=renderer.backend.device
-  const stats={submitted:0,completed:0,skipped:0,queueDepth:0,physicsSteps:0}
-  let deferred=0
-  function completed(){
-    stats.queueDepth--
-    stats.completed++
-    if(canvas.frameStats===stats&&settings.showFps&&!paused&&!loading&&!graphicsLost)updateFrameRate(performance.now())
-  }
-  function failed(error){
-    stats.queueDepth--
-    if(canvas.frameStats!==stats||graphicsLost||rendererLost())return
-    stopNativeFrames(error)
-  }
-  canvas.frameStats=stats
-  nativeFrames={stats,draw(elapsed,input){
-    // Bound the render queue only. Input, audio and 120 Hz driving continue
-    // while the two earlier frames are still being processed by the GPU.
-    if(stats.queueDepth>=2){
-      stats.skipped++
-      deferred+=elapsed
-      return
-    }
-    adaptive.frame(performance.now())
-    renderer.passTimer?.begin()
-    try{drawRace(Math.min(.15,deferred+elapsed),input)}finally{renderer.passTimer?.end();adaptive.drawn(performance.now())}
-    deferred=0
-    stats.submitted++
-    stats.queueDepth++
-    device.queue.onSubmittedWorkDone().then(completed,failed)
-  }}
+  nativeFrames=createNativeFrames(canvas,renderer.backend.device,adaptive,renderer.passTimer,drawRace,
+    ()=>{if(settings.showFps&&!paused&&!loading&&!graphicsLost)updateFrameRate(performance.now())},
+    error=>{if(!graphicsLost&&!rendererLost())stopNativeFrames(error)})
 }
 function stopNativeFrames(error){
   adaptive.useTimer(undefined)

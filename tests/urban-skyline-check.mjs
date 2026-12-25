@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import {Scene,FogExp2,Vector3} from 'three'
 import {tracks,route} from '../catalog.js'
+import {routeRegions} from '../landscape-routes.js'
 import {installUrbanSkyline} from '../urban-skyline.js'
 
 const expected={AZ:2,SG:2,SA:1,BH:1,QA:1,AE:2,US2:1,US3:1,ES2:1,CN:1}
@@ -25,7 +26,15 @@ for(const [id,count] of Object.entries(expected)){
     const material=root.children[0].material
     material.addEventListener('dispose',()=>disposed++)
     let triangles=0
+    const start=path.get(0),[lat,lon]=root.userData.origin
+    const anchors=new Map()
     for(const mesh of root.children){
+      // The terrain survey records the bearing of world -Z independently of
+      // the grid direction. Both layers should agree even on Shanghai's +X grid.
+      const {reference:[north,east],anchorDistance}=mesh.userData
+      const azimuth=Math.atan2((east-lon)*Math.cos((north+lat)*Math.PI/360),north-lat)
+      const bearing=azimuth-routeRegions[id][0]
+      anchors.set(mesh,{x:start.x+anchorDistance*Math.sin(bearing),z:start.z-anchorDistance*Math.cos(bearing)})
       const geometry=mesh.geometry
       assert.equal(mesh.material,material)
       assert.equal(geometry.index.count%3,0,id+' indices')
@@ -48,6 +57,10 @@ for(const [id,count] of Object.entries(expected)){
         const range=Math.hypot(position.x-point.x,position.z-point.z)
         assert.ok(range>540&&range<=1250.001,id+' radial bounds')
         assert.ok(scale.x>0&&scale.x<=1&&scale.x===scale.y&&scale.y===scale.z)
+        // Undo range compression. Site headings round to 0.001 degrees.
+        const anchor=anchors.get(mesh)
+        const x=point.x+(position.x-point.x)/scale.x,z=point.z+(position.z-point.z)/scale.z
+        assert.ok(Math.hypot(x-anchor.x,z-anchor.z)<.25,mesh.name+' terrain alignment at sample '+station)
         const {center,radius}=geometry.boundingSphere
         assert.ok(range+(center.length()+radius)*scale.x<2600,id+' clip plane')
         assert.ok(geometry.drawRange.count>0,id+' draw count')

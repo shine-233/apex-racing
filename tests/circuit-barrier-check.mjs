@@ -8,10 +8,22 @@ const context=new Proxy({createLinearGradient:gradient,createRadialGradient:grad
   getImageData:(east,south,width,height)=>blank(width,height)}, {get:(target,key)=>target[key]??noop})
 globalThis.document={createElement:()=>({getContext:()=>context})}
 const {racetrack}=await import('../world.js')
+// Compare a normal draw with a forced traversal, including manually placed
+// track signs on first use and decals attached during a collision.
+function checkWorldTransforms(scene){
+  scene.updateMatrixWorld()
+  const poses=new Map()
+  scene.traverse(node=>poses.set(node,node.matrixWorld.clone()))
+  scene.updateMatrixWorld(true)
+  for(const [node,pose] of poses)assert.ok(pose.equals(node.matrixWorld),node.name||node.type)
+}
 for(const [id,circuit,turns] of [['JP','suzuka',[2,5,8,11,14,17]],['GB','silverstone',[2,5,11,14,17]]]){
   const path=route(tracks.find(track=>track.id===id))
   for(const quality of [1,2])for(const wet of [false,true]){
     const settings={quality,wet,race:false},scene=racetrack(path,settings)
+    assert.equal(scene.matrixAutoUpdate,false)
+    assert.equal(scene.matrixWorldAutoUpdate,true)
+    checkWorldTransforms(scene)
     const walls=scene.children.filter(mesh=>mesh.name===circuit+'-tire-wall')
     let columns=0,impacts=0
     for(const wall of walls){
@@ -39,7 +51,7 @@ for(const [id,circuit,turns] of [['JP','suzuka',[2,5,8,11,14,17]],['GB','silvers
       })
       const road=path.get(index),side=(center.x-road.x)*road.rx+(center.z-road.z)*road.rz
       const sim={path,settings,car:cars[15],road,index,progress:index*path.step,x:center.x,y:center.y,z:center.z,yaw:road.yaw,
-        damage:{total:0},side,speed:42,lat:0,clock:0,impact:0}
+        damage:{total:0},side,speed:42,lat:0,clock:0,time:0,impact:0}
       for(const speed of [-24,42]){
         Object.assign(sim,{speed,clock:0,side,x:center.x,z:center.z})
         scene.userData.resetTrackSignal(sim);scene.userData.update(sim)
@@ -67,7 +79,7 @@ for(const [id,circuit,turns] of [['JP','suzuka',[2,5,8,11,14,17]],['GB','silvers
       const corner=path.track.landmarks[turn-1],side=corner.direction==='R'?-1:1
       const progress=corner.distance-14.34,index=Math.round(progress/path.step),road=path.get(index)
       const sim={path,settings,car:cars[15],road,index,progress,x:road.x,y:road.y,z:road.z,yaw:road.yaw,
-        damage:{total:0},side:side*(road.width+3.67),speed:41,lat:side*6,clock:0,impact:0}
+        damage:{total:0},side:side*(road.width+3.67),speed:41,lat:side*6,clock:0,time:0,impact:0}
       scene.userData.resetTrackSignal(sim)
       scene.userData.update(sim)
       const target=new Vector3(road.x+side*road.rx*(road.width+4.948),road.y,road.z+side*road.rz*(road.width+4.948))
@@ -91,6 +103,7 @@ for(const [id,circuit,turns] of [['JP','suzuka',[2,5,8,11,14,17]],['GB','silvers
       assert.ok(visible())
       sim.clock=.22;scene.userData.update(sim)
       assert.ok(changed(),`${id} T${turn} did not compress`)
+      checkWorldTransforms(scene)
       wall.getMatrixAt(slot,matrix)
       assert.ok(new Vector3().setFromMatrixColumn(matrix,2).length()<.99)
       function advance(offset){

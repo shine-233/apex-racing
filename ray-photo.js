@@ -5,13 +5,25 @@ import {photoLights,samePhotoLights} from './ray-light-pool.js'
 import {driveHierarchy} from './ray-drive-bvh.js'
 import {captureArchitectureSlices,architectureChanged} from './ray-architecture.js'
 import {captureWoodland} from './ray-drive-woodland.js'
+import {capturePhotoCrossing} from './ray-drive-road.js'
 
 // A map keeps the optional sampling path off ordinary drive materials.
 // It is populated only after a whole sample pass is ready for presentation.
 const fields=new WeakMap()
 export const photoField=surface=>fields.get(surface)
 const probeSurfaces=new WeakMap()
-export function photoProbeNormal(rig,normal,uniforms){
+const crossings=new WeakMap()
+export function photoProbeNormal(rig,normal,uniforms,sim){
+  // The forced probe at photo entry has the exact station even in a
+  // stacked crossing. A rig can outlive several tracks, so keep this
+  // frozen pose on the race scene and never retain the simulator.
+  const scene=rig.root.parent
+  if(scene){
+    if(sim?.path&&Number.isFinite(sim.progress)){
+      const prior=crossings.get(scene)
+      if(prior?.path!==sim.path||prior.progress!==sim.progress)crossings.set(scene,{path:sim.path,progress:sim.progress})
+    }else crossings.delete(scene)
+  }
   // The paint probe may already be frozen when the user first enables
   // photography. Retain only the live vectors, never its GPU resources.
   const frame=uniforms?.barrierFrame?.value,shape=uniforms?.pavementShape?.value,limits=uniforms?.barrierLimits?.value
@@ -336,6 +348,17 @@ function* geometrySnapshots(state,work){
   }
   const architecture=yield* captureArchitectureSlices(state.scene,center,work.transfers)
   yield
+  const {crossing}=state
+  // The Shanghai galleries already publish their actual floors, windows
+  // and ribs in the tagged architecture. Do not duplicate them with slabs.
+  if(crossing&&!(crossing.path.track?.id==='CN'&&architecture.state.tracked.length)){
+    const deck=capturePhotoCrossing(crossing.path,crossing.progress,center,work.transfers,24000-architecture.state.triangles)
+    if(deck.triangles){
+      architecture.parts.push(...deck.parts)
+      architecture.state.triangles+=deck.triangles
+      yield
+    }
+  }
   const woods=architecture.state.cache.woods
   if(woods?.length){
     const [x,y,z]=state.light
@@ -463,7 +486,7 @@ export function photoTraceFrame(renderer,scene,camera,rig,redraw){
     rig.finish.some(surface=>!surface.envMap&&!current.surfaces.has(surface))||
     Array.from(current.surfaces).some(surface=>surface.envMap||!rig.finish.includes(surface))))stop()
   camera.updateWorldMatrix(true,false);rig.root.updateWorldMatrix(true,false)
-  const probe=probeSurfaces.get(rig)
+  const probe=probeSurfaces.get(rig),crossing=crossings.get(scene)
   const size=renderer.getDrawingBufferSize(new Vector2()),light=lightAt(scene,probe?.limits?.w>0)
   if(!size.x||!size.y)return stop()
   if(!current){
@@ -483,7 +506,7 @@ export function photoTraceFrame(renderer,scene,camera,rig,redraw){
   const pavement=roadShape(probe)
   // The stand shortlist considers cast shadows. A changed sun direction
   // needs a new shortlist, while an exposure-only edit can keep the tree.
-  const sameGeometry=state.layers===camera.layers.mask&&state.body.equals(rig.root.matrixWorld)&&
+  const sameGeometry=state.crossing===crossing&&state.layers===camera.layers.mask&&state.body.equals(rig.root.matrixWorld)&&
     (!state.architecture?.cache.woods?.length||Math.abs(light[0]-state.light[0])+Math.abs(light[1]-state.light[1])+
       Math.abs(light[2]-state.light[2])<1e-6)
   const sameView=sameGeometry&&state.size.equals(size)&&state.pose.equals(camera.matrixWorld)&&
@@ -499,7 +522,7 @@ export function photoTraceFrame(renderer,scene,camera,rig,redraw){
   state.phase='waiting';state.stats=emptyStats
   if(!preserve)state.panels=state.rivals=state.captured=state.architecture=null
   state.roadNormal=roadNormal.clone();state.emitters=emitters;state.layers=camera.layers.mask;state.near=camera.near
-  state.pavement=pavement
+  state.crossing=crossing;state.pavement=pavement
   if(state.field)state.field.frame.w=0
   state.pose.copy(camera.matrixWorld);state.projection.copy(camera.projectionMatrix)
   state.body.copy(rig.root.matrixWorld)

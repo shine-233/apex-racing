@@ -189,10 +189,29 @@ function artwork(track){
   return {map,aspect}
 }
 
+// The paddock and marshal posts share the print, but animate separate cloth.
+const activePrints=new WeakMap()
+function acquirePrint(track,release){
+  let print=activePrints.get(track)
+  if(!print){
+    print={...artwork(track),users:0}
+    activePrints.set(track,print)
+  }
+  print.users++
+  let released=false
+  release.push({dispose(){
+    if(released)return
+    released=true
+    if(--print.users)return
+    activePrints.delete(track)
+    print.map.dispose()
+  }})
+  return print
+}
+
 export function flags(track,release,wet=false){
-  const {map,aspect}=artwork(track)
+  const {map,aspect}=acquirePrint(track,release)
   const bearing=-Math.atan2(rainfallWind.south,rainfallWind.east)
-  release.push(map)
   const material=new T.MeshLambertMaterial({map,side:T.DoubleSide,emissiveMap:map,emissive:wet?0x535353:0x777777})
   const width=2.88,height=width/aspect,columns=31,rows=7,step=width/columns
   const shapes=[0,1,2].map(()=>{

@@ -7,6 +7,7 @@ main.ts 是唯一的游戏入口。它负责页面事件、车辆与赛道生命
 渲染与运行时策略集中在以下模块。
 
 - runtime.ts 管理高清资源状态和 RaceQuality。它把自适应画质的结果写入场景细节、反射比例和太阳阴影尺寸。
+- native-frames.ts 管理每场比赛的 WebGPU 帧队列。最多保留两帧待完成的绘制，积压时继续处理输入、音频和 120 Hz 物理。重开或更换设备后，上一场的回调只更新旧计数。
 - adaptive-quality.ts 只负责根据已提交帧的时间窗口选择画质档位。它不创建渲染器，也不直接访问场景。
 - webgpu-device.js 负责可选的 WebGPU 计算设备。WebGPU 失败时由 main.ts 回退到 WebGL 2。
 - graphics-recovery.js 负责图形上下文丢失和恢复。

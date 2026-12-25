@@ -481,8 +481,7 @@ function crownFrame(kind){
 let projections
 function projectedBranches(){
   // The worker pool receives the same immutable stems on every circuit.
-  // A signed tile identifies the two halves of a folded spray. For bark
-  // the final vector stores the two radii instead of a cross-section.
+  // One record per flattened spray or stem. Bark stores radii instead of an axis.
   return projections??=[0,1,2,3].map(kind=>{
     const branches=[]
     specimen(kind,true,branches)
@@ -516,7 +515,7 @@ function paintWoodland(ctx,generator,frames,channels=[],singleTile){
       shelter.addColorStop(0,'#142c283a');shelter.addColorStop(.55,'#16302725');shelter.addColorStop(1,'#24352e00')
       let plane=-.21
       for(const index of order){
-        const at=index*stride,tile=Math.abs(branches[at+9]),upper=branches[at+9]<0
+        const at=index*stride,tile=branches[at+9]
         const x=128+across(at),y=250-(branches[at+1]-base)*sy
         const toX=128+across(at+3),toY=250-(branches[at+4]-base)*sy
         while(plane<.38&&depth[index]>plane*width){
@@ -540,14 +539,7 @@ function paintWoodland(ctx,generator,frames,channels=[],singleTile){
           const side=across(at+6),roll=-branches[at+7]*sy
           ctx.save();ctx.translate(x,y)
           ctx.transform(side,roll,x-toX,y-toY,0,0)
-          // Both strips meet at the same bent spine as the lit mesh (v = .56).
-          const split=249*.44
-          // Overlap the fold by a source texel so bilinear filtering cannot
-          // open a transparent seam when the projection is minified.
-          const rows=upper?split:249-split
-          const overlap=1/rows
-          ctx.drawImage(sprays,(tile-1)*256+3.5,upper?3.5:2.5+split,249,rows+1,
-            -1,upper?-1:-1-overlap,2,1+overlap)
+          ctx.drawImage(sprays,(tile-1)*256+3.5,3.5,249,249,-1,-1,2,1)
           ctx.restore()
         }
       }
@@ -775,9 +767,12 @@ function specimen(kind,detail,branches){
   }
   function stem(points,radii,sides,mid=true){
     if(branches){
-      for(let row=1;row<points.length;row++){
-        const start=points[row-1],end=points[row]
-        branches.push(start.x,start.y,start.z,end.x,end.y,end.z,radii[row-1],radii[row],0,0)
+      // Retain trunk rings and join only the surviving ends of a twig.
+      if(!mid)return
+      const stride=sides===10?1:points.length-1
+      for(let row=stride;row<points.length;row+=stride){
+        const start=points[row-stride],end=points[row]
+        branches.push(start.x,start.y,start.z,end.x,end.y,end.z,radii[row-stride],radii[row],0,0)
       }
       return
     }
@@ -833,18 +828,19 @@ function specimen(kind,detail,branches){
     const tip=base.clone().add(rise)
     let fold,midLight,midLeft,midRight,tipLeft,tipRight
     if(tile<4&&(detail||kind>=4)){
-      fold=base.clone().lerp(tip,0.56).addScaledVector(east,random()*0.28-0.14)
-      fold.y+=height*((grove?.13:-.07)-random()*.18)
+      const sweep=random()*.28-.14,arch=height*((grove?.13:-.07)-random()*.18)
       midLight=light*(.72+random()*.13)
       midLeft=random()*.12;midRight=random()*.12
       tipLeft=random()*.21-.105;tipRight=random()*.21-.105
       if(branches){
-        fold.addScaledVector(rise,(midLeft+midRight)/2)
+        // The card fades in after the fold has collapsed. Keep the random
+        // stream aligned and paint one strip between the surviving ends.
         tip.addScaledVector(rise,(tipLeft+tipRight)/2)
-        branches.push(base.x,base.y,base.z,fold.x,fold.y,fold.z,east.x,east.y,east.z,tile,
-          fold.x,fold.y,fold.z,tip.x,tip.y,tip.z,east.x,east.y,east.z,-tile)
+        branches.push(base.x,base.y,base.z,tip.x,tip.y,tip.z,east.x,east.y,east.z,tile)
         return
       }
+      fold=base.clone().lerp(tip,.56).addScaledVector(east,sweep)
+      fold.y+=arch
     }
     const normal=rise.clone().normalize()
     normal.y=Math.max(0.6,normal.y);normal.normalize()
@@ -1175,6 +1171,10 @@ function crownTransmission(native){
     }`
 }
 
+// Match the middle mesh, easing the cutoff as mip filtering averages the
+// outer leaves with the transparent rim. Both renderers use the same width.
+const crownCutoff='.44-.05*smoothstep(.027,.062,footprint)'
+
 function nativeWoodland({source,renderer,tsl},viewer,sunlight,motion){
   const material=renderer.library.fromMaterial(source)
   const {Fn,attribute,cameraPosition,diffuseColor,float,mix,normalGeometry,positionGeometry,positionLocal,
@@ -1297,13 +1297,14 @@ function nativeWoodland({source,renderer,tsl},viewer,sunlight,motion){
       rgb=mix(rgb,vec3f(.067,.047,.031),trunk*(1.-alpha));
       alpha=max(alpha,trunk);
     }
-    let cutoff=select(mix(.225,.34,detailed),.39,card)+select(0.,.085,card&&coord.x>.5&&coord.x<.75);
+    let cutoff=select(mix(.225,.34,detailed),${crownCutoff},card);
     let threshold=fract(52.982*fract(dot(pixel,vec2f(.06711056,.00583715))));
     let transition=fade.x>0.&&fade.x<1.&&(threshold<fade.x)!=card;
     let visible=alpha>=cutoff&&threshold>=fade.y&&!transition;
     return vec4f(rgb,select(0.,1.,visible));
   }`)
-  const texel=sample(map,map,frames,fades.w,fades.xyz,screenCoordinate.xy,float(detail?1:0),tint.w)
+  // Color and opacity share the same pair of atlas views.
+  const texel=sample(map,map,frames,fades.w,fades.xyz,screenCoordinate.xy,float(detail?1:0),tint.w).toVar('treeTexel')
   material.colorNode=detail?texel:vec4(texel.rgb.mul(tint.rgb),texel.a)
   if(detail){
     const leaf=treeUV.y.greaterThan(.5).and(treeUV.x.greaterThan(.25))
@@ -1490,14 +1491,12 @@ export function woodland(track,wall,piece,clear,wet=false,path){
         crown.a=max(crown.a,stem);
       }
       diffuseColor*=crown;`).replace('#include <alphatest_fragment>',`
-      // Fir sprays have sparse needles. Prevent their overlapping projections
-      // from closing every gap in the crown at small screen sizes.
+      float cutoff=${crownCutoff};
       #ifdef GROVE_DETAIL
-        float cutoff=vMapUv.y>.5?alphaTest:.39;
+        if(vMapUv.y>.5)cutoff=alphaTest;
       #else
-        float cutoff=vMapUv.y>.5?.225:alphaTest;
+        if(vMapUv.y>.5)cutoff=.225;
       #endif
-      if(vMapUv.y<.5&&vMapUv.x>.5&&vMapUv.x<.75)cutoff+=.085;
       if(diffuseColor.a<cutoff)discard;
       // Complementary coverage keeps one depth sample at overlapping pixels.
       if(groveFade.y>0.||groveFade.x>0.&&groveFade.x<1.){

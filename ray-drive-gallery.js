@@ -6,7 +6,7 @@ import {coveredSection} from './weather-cover.js'
 const white=0xe7e8df,steel=0x65727a,slate=0x293137,stone=0xb7afa0,red=0xc02722
 const faces=[[0,1,2],[4,1,2],[0,1,4],[2,1,4],[0,2,4],[1,2,4]]
 
-export function traceGallery(path,progress,detailed,project,batch){
+export function traceGallery(path,progress,detailed,project,batch,reach=23){
   const {track,step,get}=path,span=coveredSection(track,progress)
   if(!span)return
   const [center,depth]=span,lap=Math.round((progress-center)/track.length)
@@ -17,7 +17,7 @@ export function traceGallery(path,progress,detailed,project,batch){
   }
   for(let section=0;section<count;section++){
     const station=first+section*6
-    if(Math.abs(station+lap*track.length-progress)>23)continue
+    if(Math.abs(station+lap*track.length-progress)>reach)continue
     const t=station/step,index=Math.floor(t),f=t-index,a=get(index),b=get(index+1)
     const blend=(v,w)=>v+(w-v)*f
     const x=blend(a.x,b.x),z=blend(a.z,b.z),east=blend(a.rx,b.rx),south=blend(a.rz,b.rz)

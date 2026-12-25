@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {BoxGeometry,CanvasTexture,DirectionalLight,Mesh,MeshBasicMaterial,PerspectiveCamera,Scene,Texture} from 'three'
+import {BoxGeometry,CanvasTexture,DirectionalLight,InstancedMesh,Mesh,MeshBasicMaterial,PerspectiveCamera,Scene,Texture,WebGPUCoordinateSystem} from 'three'
 import {cacheSunShadow} from './sun-shadow.js'
 
 globalThis.self??=globalThis
@@ -44,6 +44,30 @@ assert.ok(check(entries[2]),'previously culled receiver rebinds on return')
 assert.ok(!check(entries[2]))
 entries[0].changed=true;assert.ok(check(entries[0]))
 assert.ok(!check({object:{receiveShadow:false}}))
+// Exercise the actual near draw after compile. Its track marker selects the
+// shared matrix stream, while only the main perspective view may use Hi-Z.
+const markers=new InstancedMesh(tree.geometry,leaf,30)
+markers.castShadow=true
+track.add(light,light.target,markers)
+track.updateMatrixWorld()
+let nearDraws=0
+Object.assign(renderer,{_compilationPromises:null,coordinateSystem:WebGPUCoordinateSystem,
+  getRenderTarget:()=>null,getActiveCubeFace:()=>0,getActiveMipmapLevel:()=>0,setRenderTarget(){},
+  render(world,camera){
+    nearDraws++
+    assert.notEqual(world,track)
+    assert.equal(world.userData.sun,light,'near depth must retain the race instance layout')
+    assert.deepEqual(world.children,[markers])
+    assert.equal(markers.parent,track)
+    assert.equal(camera,light.shadow.camera)
+    assert.ok(camera.isOrthographicCamera&&!camera.isPerspectiveCamera)
+    assert.equal(shadow.passes.get(camera),view)
+    assert.ok(view.isPerspectiveCamera)
+  }})
+track.onBeforeRender(renderer,track,view)
+assert.equal(nearDraws,1)
+assert.ok(!shadow.passes.has(light.shadow.camera))
+markers.dispose()
 shadow.release(track)
 function draw(changed){
   const previous=depth

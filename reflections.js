@@ -1474,7 +1474,8 @@ export function paintProbe(renderer,rig,quality,opponents=[]){
     camera.renderTarget=target
     const samplePosition=finish?partial.position:position,sampleNormal=finish?partial.normal:frameNormal
     camera.position.copy(samplePosition).addScaledVector(sampleNormal,1.05)
-    photoProbeNormal(rig,uniforms.roadNormal.value,uniforms)
+    // Only a forced photo capture needs the frozen race's road geometry.
+    photoProbeNormal(rig,uniforms.roadNormal.value,uniforms,force?sim:null)
     rig.root.visible=false;renderer.shadowMap.autoUpdate=false;renderer.shadowMap.needsUpdate=false
     const autoWorld=scene.matrixWorldAutoUpdate
     try{
